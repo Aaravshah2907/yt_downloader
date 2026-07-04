@@ -5,6 +5,7 @@ import subprocess
 import json
 import argparse
 import shlex
+import tempfile
 from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs
 
@@ -169,8 +170,96 @@ def load_archive(archive_path):
     return normalize_history_schema({})
 
 def save_archive(archive_path, data):
-    with open(archive_path, 'w', encoding='utf-8') as f:
-        json.dump(normalize_history_schema(data), f, indent=4, ensure_ascii=False)
+    normalized = normalize_history_schema(data)
+    os.makedirs(os.path.dirname(archive_path), exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(prefix='.history-', suffix='.tmp', dir=os.path.dirname(archive_path))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(normalized, f, indent=4, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, archive_path)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+def remove_video_ids_from_archive_txt(video_ids):
+    if not video_ids or not os.path.exists(ARCHIVE_TXT):
+        return
+    try:
+        with open(ARCHIVE_TXT, 'r', encoding='utf-8') as f:
+            lines = f.readlines()
+        with open(ARCHIVE_TXT, 'w', encoding='utf-8') as f:
+            for line in lines:
+                token = line.strip().split()[-1] if line.strip() else ''
+                if token not in video_ids:
+                    f.write(line)
+    except Exception as e:
+        print(f'Error updating archive.txt: {e}')
+
+def list_history():
+    history = load_archive(ARCHIVE_JSON)
+    entries = history['entries']
+    if not entries:
+        print('History is empty.')
+        return
+
+    print(f'History entries: {len(entries)}')
+    sorted_entries = sorted(
+        entries.items(),
+        key=lambda item: item[1].get('downloaded_at') or '',
+        reverse=True,
+    )
+    for video_id, entry in sorted_entries:
+        files = [p for p in entry.get('files', []) if isinstance(p, str)]
+        primary_file = entry.get('primary_file') or (files[0] if files else None)
+        known_paths = sorted(set(([primary_file] if primary_file else []) + files))
+        present = any(os.path.exists(p) for p in known_paths)
+        status = 'present' if present else 'missing'
+        media_kind = entry.get('media_kind') or 'unknown'
+        title = entry.get('title') or '(untitled)'
+        print(f'- {video_id} [{media_kind}] [{status}] {title}')
+        if primary_file:
+            print(f'  primary: {primary_file}')
+
+def prune_history():
+    history = load_archive(ARCHIVE_JSON)
+    entries = history['entries']
+    if not entries:
+        print('History is empty. Nothing to prune.')
+        return
+
+    removed_ids = []
+    normalized_updates = 0
+    for video_id in list(entries.keys()):
+        normalized = _normalize_entry(video_id, entries[video_id])
+        existing_files = [p for p in normalized.get('files', []) if os.path.exists(p)]
+        primary_file = normalized.get('primary_file')
+        if primary_file and not os.path.exists(primary_file):
+            primary_file = None
+        if not primary_file and existing_files:
+            primary_file = existing_files[0]
+        if primary_file and primary_file not in existing_files:
+            existing_files.append(primary_file)
+        existing_files = sorted(set(existing_files))
+
+        if not existing_files and not primary_file:
+            removed_ids.append(video_id)
+            del entries[video_id]
+            continue
+
+        normalized['files'] = existing_files
+        normalized['primary_file'] = primary_file
+        if entries[video_id] != normalized:
+            entries[video_id] = normalized
+            normalized_updates += 1
+
+    if removed_ids or normalized_updates:
+        save_archive(ARCHIVE_JSON, history)
+    if removed_ids:
+        remove_video_ids_from_archive_txt(set(removed_ids))
+
+    print(f'Pruned history: removed={len(removed_ids)}, normalized={normalized_updates}, remaining={len(entries)}')
 
 def convert_remaining_files(directory, target_ext):
     if not os.path.exists(directory): return
@@ -319,8 +408,10 @@ def parse_args():
     parser.add_argument('-p', '--playlist', action='store_true', help='Treat URL as a playlist')
     parser.add_argument('-q', '--quality', choices=['1080p', '720p', 'best'], help='Preferred quality (default tries 1080p then 720p)')
     parser.add_argument('--po-token', help='PO Token for authentication/bypass')
-    # Delete subflags
-    parser.add_argument('-d', '--delete', action='store_true', help='Delete a previously downloaded entry')
+    maintenance_group = parser.add_mutually_exclusive_group()
+    maintenance_group.add_argument('-d', '--delete', action='store_true', help='Delete a previously downloaded entry')
+    maintenance_group.add_argument('--list-history', action='store_true', help='List tracked download history')
+    maintenance_group.add_argument('--prune-history', action='store_true', help='Remove stale history entries')
     parser.add_argument('--id', dest='del_id', help='Video ID to delete')
     parser.add_argument('--url', dest='del_url', help='Video URL to delete')
     parser.add_argument('--path', dest='del_path', help='Exact file path to delete')
@@ -381,31 +472,27 @@ def delete_entry(args):
         del entries[video_id]
         save_archive(ARCHIVE_JSON, history)
         print(f'Removed entry {video_id} from download_history.json')
-    # Update archive.txt
-    if os.path.exists(ARCHIVE_TXT):
-        try:
-            with open(ARCHIVE_TXT, 'r', encoding='utf-8') as f:
-                lines = f.readlines()
-            with open(ARCHIVE_TXT, 'w', encoding='utf-8') as f:
-                for line in lines:
-                    token = line.strip().split()[-1] if line.strip() else ''
-                    if token != video_id:
-                        f.write(line)
-            print('Updated archive.txt')
-        except Exception as e:
-            print(f'Error updating archive.txt: {e}')
+    remove_video_ids_from_archive_txt({video_id})
+    print('Updated archive.txt')
 
 def main():
     args = parse_args()
-    # Fetch PO token once per session (if we are going to download)
-    po_token = None
-    if not args.delete:
-        po_token = fetch_android_po_token()
-        if po_token:
-            print("[*] PO token obtained for Android client.")
     if args.delete:
+        if not any([args.del_id, args.del_url, args.del_path]):
+            print('Provide one of --id, --url, or --path with --delete.')
+            return
         delete_entry(args)
         return
+    if args.list_history:
+        list_history()
+        return
+    if args.prune_history:
+        prune_history()
+        return
+    # Fetch PO token once per session (if we are going to download)
+    po_token = fetch_android_po_token()
+    if po_token:
+        print("[*] PO token obtained for Android client.")
     # Determine media_type code based on flags
     if args.audio and not args.playlist:
         media_type = "2"
