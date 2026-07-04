@@ -43,6 +43,7 @@ def extract_video_id_from_url(url):
     return None
 
 def build_video_format_selector(quality):
+    quality = normalize_quality_choice(quality) or '1080p'
     if quality == '720p':
         return (
             'bv*[height<=720][ext=mp4]+ba[ext=m4a]/'
@@ -140,6 +141,25 @@ def infer_output_files(info):
             if isinstance(candidate, str) and candidate.strip():
                 files.append(expand_path(candidate.strip()))
     return sorted(set(files))
+
+def normalize_quality_choice(quality):
+    if not quality:
+        return None
+    mapping = {
+        '720': '720p',
+        '1080': '1080p',
+    }
+    return mapping.get(quality, quality)
+
+def normalize_po_token(po_token):
+    if not po_token:
+        return None
+    token = po_token.strip()
+    if not token:
+        return None
+    if token.startswith('android.gvs+'):
+        return token
+    return f'android.gvs+{token}'
 
 def fetch_android_po_token():
     """Fetch a GVS PO token for the Android client using yt-dlp.
@@ -358,11 +378,14 @@ def download_youtube(url, media_type, options=None):
             'thumbnailsconvertor': ['-vf', blur_filter],
         },
     }
+    po_token_arg = normalize_po_token((options or {}).get('po_token'))
+    if po_token_arg:
+        ydl_opts['extractor_args']['youtube']['po_token'] = [po_token_arg]
 
     # Determine format based on media_type and optional quality flag
     if media_type in ["1", "3"]:
         # Video download
-        quality = (options or {}).get('quality', '1080p')
+        quality = normalize_quality_choice((options or {}).get('quality')) or '1080p'
         fmt = build_video_format_selector(quality)
         ydl_opts.update({
             'format': fmt,
@@ -406,7 +429,7 @@ def parse_args():
     group.add_argument('-a', '--audio', action='store_true', help='Download audio only')
     group.add_argument('-v', '--video', action='store_true', help='Download video only')
     parser.add_argument('-p', '--playlist', action='store_true', help='Treat URL as a playlist')
-    parser.add_argument('-q', '--quality', choices=['1080p', '720p', 'best'], help='Preferred quality (default tries 1080p then 720p)')
+    parser.add_argument('-q', '--quality', choices=['1080p', '720p', 'best', '1080', '720'], help='Preferred quality (default tries 1080p then 720p)')
     parser.add_argument('--po-token', help='PO Token for authentication/bypass')
     maintenance_group = parser.add_mutually_exclusive_group()
     maintenance_group.add_argument('-d', '--delete', action='store_true', help='Delete a previously downloaded entry')
@@ -490,7 +513,9 @@ def main():
         prune_history()
         return
     # Fetch PO token once per session (if we are going to download)
-    po_token = fetch_android_po_token()
+    po_token = args.po_token
+    if not po_token:
+        po_token = fetch_android_po_token()
     if po_token:
         print("[*] PO token obtained for Android client.")
     # Determine media_type code based on flags
@@ -508,7 +533,7 @@ def main():
         media_type = input("\n1: Video | 2: Audio | 3: Playlist Video | 4: Playlist Audio\n>> ").strip()
         options = {}
         if args.quality:
-            options["quality"] = args.quality
+            options["quality"] = normalize_quality_choice(args.quality)
         if po_token:
             options["po_token"] = po_token
         download_youtube(url, media_type, options if options else None)
@@ -517,7 +542,7 @@ def main():
     url = args.url or input("Enter URL:\n>> ").strip()
     options = {}
     if args.quality:
-        options["quality"] = args.quality
+        options["quality"] = normalize_quality_choice(args.quality)
     if po_token:
         options["po_token"] = po_token
     download_youtube(url, media_type, options if options else None)
