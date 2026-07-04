@@ -5,6 +5,8 @@ import subprocess
 import json
 import argparse
 import shlex
+from datetime import datetime, timezone
+from urllib.parse import urlparse, parse_qs
 
 def sanitize_filename(name):
     if not name: return "Unknown"
@@ -15,6 +17,128 @@ def sanitize_filename(name):
 
 def expand_path(path):
     return os.path.expanduser(path)
+
+VIDEO_DIR = expand_path('~/Documents/Personal/Yt-Videos/')
+AUDIO_DIR = expand_path('~/Documents/Personal/Yt-Music/')
+ARCHIVE_JSON = os.path.join(AUDIO_DIR, 'download_history.json')
+ARCHIVE_TXT = os.path.join(AUDIO_DIR, 'archive.txt')
+HISTORY_SCHEMA_VERSION = 2
+MEDIA_EXTENSIONS = ('.mp3', '.mp4', '.m4a', '.webm', '.mkv', '.opus', '.wav')
+SIDECAR_EXTENSIONS = ('.info.json', '.jpg', '.webp', '.png', '.jpeg', '.description', '.srt', '.vtt')
+
+def extract_video_id_from_url(url):
+    try:
+        parsed = urlparse(url.strip())
+        if parsed.netloc.endswith('youtu.be'):
+            return parsed.path.strip('/').split('/')[0] or None
+        if 'youtube.com' in parsed.netloc:
+            if parsed.path == '/watch':
+                return parse_qs(parsed.query).get('v', [None])[0]
+            parts = [p for p in parsed.path.split('/') if p]
+            if len(parts) >= 2 and parts[0] in ('shorts', 'live', 'embed'):
+                return parts[1]
+    except Exception:
+        return None
+    return None
+
+def build_video_format_selector(quality):
+    if quality == '720p':
+        return (
+            'bv*[height<=720][ext=mp4]+ba[ext=m4a]/'
+            'b[height<=720][ext=mp4]/'
+            'bv*[height<=720]+ba/b[height<=720]/best'
+        )
+    if quality == 'best':
+        return 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/best'
+    # default: prefer 1080p and gracefully fall back
+    return (
+        'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/'
+        'b[height<=1080][ext=mp4]/'
+        'bv*[height<=1080]+ba/b[height<=1080]/'
+        'bv*[height<=720]+ba/b[height<=720]/best'
+    )
+
+def collect_delete_targets(paths):
+    targets = set()
+    if not paths:
+        return targets
+
+    if isinstance(paths, str):
+        paths = [paths]
+
+    for path in paths:
+        if not path:
+            continue
+        expanded = expand_path(path)
+        targets.add(expanded)
+        base, _ = os.path.splitext(expanded)
+        for ext in MEDIA_EXTENSIONS:
+            targets.add(base + ext)
+
+    for media in list(targets):
+        media_base, _ = os.path.splitext(media)
+        for ext in SIDECAR_EXTENSIONS:
+            targets.add(media_base + ext)
+    return {p for p in targets if os.path.exists(p)}
+
+def _normalize_entry(video_id, entry):
+    if not isinstance(entry, dict):
+        entry = {}
+
+    files = []
+    for candidate in entry.get('files', []):
+        if isinstance(candidate, str) and candidate.strip():
+            files.append(expand_path(candidate.strip()))
+    if isinstance(entry.get('file'), str) and entry.get('file').strip():
+        files.append(expand_path(entry['file'].strip()))
+    files = sorted(set(files))
+    primary_file = entry.get('primary_file') or entry.get('file') or (files[0] if files else None)
+    if isinstance(primary_file, str):
+        primary_file = expand_path(primary_file)
+
+    return {
+        'video_id': str(video_id),
+        'title': entry.get('title'),
+        'files': files,
+        'primary_file': primary_file,
+        'media_kind': entry.get('media_kind'),
+        'extractor': entry.get('extractor'),
+        'uploaded_at': entry.get('uploaded_at') or entry.get('date_downloaded'),
+        'downloaded_at': entry.get('downloaded_at'),
+        'webpage_url': entry.get('webpage_url'),
+    }
+
+def normalize_history_schema(data):
+    normalized = {
+        'schema_version': HISTORY_SCHEMA_VERSION,
+        'entries': {}
+    }
+
+    if not isinstance(data, dict):
+        return normalized
+
+    if isinstance(data.get('entries'), dict):
+        source_entries = data.get('entries', {})
+    else:
+        source_entries = {k: v for k, v in data.items() if k != 'schema_version'}
+
+    for video_id, entry in source_entries.items():
+        normalized['entries'][str(video_id)] = _normalize_entry(video_id, entry)
+
+    return normalized
+
+def infer_output_files(info):
+    files = []
+    if isinstance(info.get('filepath'), str) and info.get('filepath').strip():
+        files.append(expand_path(info['filepath'].strip()))
+    if isinstance(info.get('_filename'), str) and info.get('_filename').strip():
+        files.append(expand_path(info['_filename'].strip()))
+    for item in info.get('requested_downloads') or []:
+        if isinstance(item, dict):
+            candidate = item.get('filepath')
+            if isinstance(candidate, str) and candidate.strip():
+                files.append(expand_path(candidate.strip()))
+    return sorted(set(files))
 
 def fetch_android_po_token():
     """Fetch a GVS PO token for the Android client using yt-dlp.
@@ -38,14 +162,15 @@ def load_archive(archive_path):
     if os.path.exists(archive_path):
         try:
             with open(archive_path, 'r', encoding='utf-8') as f:
-                return json.load(f)
+                data = json.load(f)
+            return normalize_history_schema(data)
         except:
-            return {}
-    return {}
+            return normalize_history_schema({})
+    return normalize_history_schema({})
 
 def save_archive(archive_path, data):
     with open(archive_path, 'w', encoding='utf-8') as f:
-        json.dump(data, f, indent=4, ensure_ascii=False)
+        json.dump(normalize_history_schema(data), f, indent=4, ensure_ascii=False)
 
 def convert_remaining_files(directory, target_ext):
     if not os.path.exists(directory): return
@@ -73,24 +198,38 @@ def download_youtube(url, media_type, options=None):
     """Download YouTube content.
     `options` may include {'quality': '1080p' or '720p'} to override format.
     """
-    path_video = expand_path('~/Documents/Personal/Yt-Videos/')
-    path_audio = expand_path('~/Documents/Personal/Yt-Music/')
+    path_video = VIDEO_DIR
+    path_audio = AUDIO_DIR
     os.makedirs(path_video, exist_ok=True)
     os.makedirs(path_audio, exist_ok=True)
 
-    archive_json = os.path.join(path_audio, 'download_history.json')
+    archive_json = ARCHIVE_JSON
     history = load_archive(archive_json)
+    history_entries = history['entries']
+    media_kind = 'audio' if media_type in ["2", "4"] else 'video'
 
     def cleanup_hook(d):
         if d['status'] == 'finished':
             # Update JSON history once finished
             info = d.get('info_dict', {})
             video_id = info.get('id')
-            if video_id and video_id not in history:
-                history[video_id] = {
-                    "title": info.get('title'),
-                    "file": info.get('_filename') or info.get('filepath'),
-                    "date_downloaded": info.get('upload_date')
+            if video_id:
+                existing = _normalize_entry(video_id, history_entries.get(video_id, {}))
+                inferred_files = infer_output_files(info)
+                merged_files = sorted(set(existing.get('files', []) + inferred_files))
+                primary_file = info.get('filepath') or info.get('_filename') or existing.get('primary_file')
+                if isinstance(primary_file, str):
+                    primary_file = expand_path(primary_file)
+                history_entries[video_id] = {
+                    'video_id': str(video_id),
+                    'title': info.get('title') or existing.get('title'),
+                    'files': merged_files,
+                    'primary_file': primary_file or (merged_files[0] if merged_files else None),
+                    'media_kind': media_kind,
+                    'extractor': info.get('extractor_key') or existing.get('extractor'),
+                    'uploaded_at': info.get('upload_date') or existing.get('uploaded_at'),
+                    'downloaded_at': datetime.now(timezone.utc).isoformat(),
+                    'webpage_url': info.get('webpage_url') or existing.get('webpage_url'),
                 }
                 save_archive(archive_json, history)
 
@@ -111,7 +250,7 @@ def download_youtube(url, media_type, options=None):
         'writethumbnail': True,
         'overwrites': False,
         # We still use the internal archive for speed, but our JSON will store the readable details
-        'download_archive': os.path.join(path_audio, 'archive.txt'),
+        'download_archive': ARCHIVE_TXT,
         'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'referer': 'https://www.google.com/',
         'extractor_args': {'youtube': {'player_client': ['android', 'web']}},
@@ -134,19 +273,8 @@ def download_youtube(url, media_type, options=None):
     # Determine format based on media_type and optional quality flag
     if media_type in ["1", "3"]:
         # Video download
-        base_format = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best'
-        if options and options.get('quality'):
-            # Map explicit quality to format string
-            qual = options['quality']
-            if qual == '1080p':
-                fmt = 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best'
-            elif qual == '720p':
-                fmt = 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best'
-            else:
-                fmt = qual  # Assume user provided a valid yt-dlp format string
-        else:
-            # Fallback logic: try 1080p then 720p via yt-dlp's format selection later
-            fmt = 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best'
+        quality = (options or {}).get('quality', '1080p')
+        fmt = build_video_format_selector(quality)
         ydl_opts.update({
             'format': fmt,
             'outtmpl': os.path.join(path_video, '%(playlist_title)s/%(title)s.%(ext)s' if media_type == "3" else '%(title)s.%(ext)s'),
@@ -202,55 +330,66 @@ def parse_args():
 
 def delete_entry(args):
     # Resolve identifier to video ID and file path
-    archive_json = os.path.join(expand_path('~/Documents/Personal/Yt-Music/'), 'download_history.json')
-    archive_txt = os.path.join(expand_path('~/Documents/Personal/Yt-Music/'), 'archive.txt')
-    history = load_archive(archive_json)
+    history = load_archive(ARCHIVE_JSON)
+    entries = history['entries']
     video_id = None
     file_path = None
     if args.del_id:
         video_id = args.del_id
     elif args.del_url:
-        try:
-            info = yt_dlp.YoutubeDL().extract_info(args.del_url, download=False)
-            video_id = info.get('id')
-        except Exception:
-            print('Failed to extract video ID from URL.')
-            return
+        video_id = extract_video_id_from_url(args.del_url)
+        if not video_id:
+            try:
+                info = yt_dlp.YoutubeDL({'quiet': True}).extract_info(args.del_url, download=False)
+                video_id = info.get('id')
+            except Exception:
+                print('Failed to extract video ID from URL.')
+                return
     elif args.del_path:
         # Find entry matching the path
-        for vid, entry in history.items():
-            if entry.get('file') == args.del_path:
+        expanded_path = expand_path(args.del_path)
+        for vid, entry in entries.items():
+            if entry.get('primary_file') == expanded_path or expanded_path in entry.get('files', []):
                 video_id = vid
-                file_path = args.del_path
+                file_path = expanded_path
                 break
     if not video_id:
         print('No matching video ID found for deletion.')
         return
     # Determine file path from history if not already known
+    file_paths = []
     if not file_path:
-        entry = history.get(video_id)
+        entry = entries.get(video_id)
         if entry:
-            file_path = entry.get('file')
-    # Delete the file(s)
-    if file_path and os.path.exists(file_path):
+            file_path = entry.get('primary_file')
+            file_paths.extend(entry.get('files', []))
+    if file_path:
+        file_paths.append(file_path)
+    deleted_any = False
+    targets = collect_delete_targets(file_paths)
+    for target in sorted(targets):
         try:
-            os.remove(file_path)
-            print(f'Deleted file: {file_path}')
+            os.remove(target)
+            deleted_any = True
+            print(f'Deleted file: {target}')
         except Exception as e:
             print(f'Error deleting file: {e}')
+    if not deleted_any and file_path:
+        print(f'No file found on disk for stored path: {file_path}')
     # Remove from JSON archive
-    if video_id in history:
-        del history[video_id]
-        save_archive(archive_json, history)
+    if video_id in entries:
+        del entries[video_id]
+        save_archive(ARCHIVE_JSON, history)
         print(f'Removed entry {video_id} from download_history.json')
     # Update archive.txt
-    if os.path.exists(archive_txt):
+    if os.path.exists(ARCHIVE_TXT):
         try:
-            with open(archive_txt, 'r', encoding='utf-8') as f:
+            with open(ARCHIVE_TXT, 'r', encoding='utf-8') as f:
                 lines = f.readlines()
-            with open(archive_txt, 'w', encoding='utf-8') as f:
+            with open(ARCHIVE_TXT, 'w', encoding='utf-8') as f:
                 for line in lines:
-                    if line.strip() != video_id:
+                    token = line.strip().split()[-1] if line.strip() else ''
+                    if token != video_id:
                         f.write(line)
             print('Updated archive.txt')
         except Exception as e:
