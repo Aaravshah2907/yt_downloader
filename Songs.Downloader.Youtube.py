@@ -22,10 +22,16 @@ def expand_path(path):
 VIDEO_DIR = expand_path('~/Documents/Personal/Yt-Videos/')
 AUDIO_DIR = expand_path('~/Documents/Personal/Yt-Music/')
 ARCHIVE_JSON = os.path.join(AUDIO_DIR, 'download_history.json')
-ARCHIVE_TXT = os.path.join(AUDIO_DIR, 'archive.txt')
+ARCHIVE_TXT_AUDIO = os.path.join(AUDIO_DIR, 'archive_audio.txt')
+ARCHIVE_TXT_VIDEO = os.path.join(VIDEO_DIR, 'archive_video.txt')
+LEGACY_ARCHIVE_TXT = os.path.join(AUDIO_DIR, 'archive.txt')
 HISTORY_SCHEMA_VERSION = 2
 MEDIA_EXTENSIONS = ('.mp3', '.mp4', '.m4a', '.webm', '.mkv', '.opus', '.wav')
 SIDECAR_EXTENSIONS = ('.info.json', '.jpg', '.webp', '.png', '.jpeg', '.description', '.srt', '.vtt')
+
+VERBOSITY_QUIET = 0
+VERBOSITY_NORMAL = 1
+VERBOSITY_VERBOSE = 2
 
 def extract_video_id_from_url(url):
     try:
@@ -161,7 +167,30 @@ def normalize_po_token(po_token):
         return token
     return f'android.gvs+{token}'
 
-def fetch_android_po_token():
+def resolve_verbosity(args):
+    if getattr(args, 'quiet', False):
+        return VERBOSITY_QUIET
+    if getattr(args, 'verbose', False):
+        return VERBOSITY_VERBOSE
+    return VERBOSITY_NORMAL
+
+def get_download_archive_path(media_kind):
+    if media_kind == 'video':
+        return ARCHIVE_TXT_VIDEO
+    return ARCHIVE_TXT_AUDIO
+
+def get_archive_cleanup_paths(media_kind=None):
+    paths = {LEGACY_ARCHIVE_TXT}
+    if media_kind == 'audio':
+        paths.add(ARCHIVE_TXT_AUDIO)
+    elif media_kind == 'video':
+        paths.add(ARCHIVE_TXT_VIDEO)
+    else:
+        paths.add(ARCHIVE_TXT_AUDIO)
+        paths.add(ARCHIVE_TXT_VIDEO)
+    return sorted(paths)
+
+def fetch_android_po_token(verbosity=VERBOSITY_NORMAL):
     """Fetch a GVS PO token for the Android client using yt-dlp.
     Returns the token string or None on failure.
     """
@@ -176,7 +205,8 @@ def fetch_android_po_token():
         token = result.stdout.strip()
         return token if token else None
     except Exception as e:
-        print(f"[!] Could not obtain PO token: {e}")
+        if verbosity >= VERBOSITY_NORMAL:
+            print(f"[!] Could not obtain PO token: {e}")
         return None
 
 def load_archive(archive_path):
@@ -203,19 +233,27 @@ def save_archive(archive_path, data):
         if os.path.exists(temp_path):
             os.remove(temp_path)
 
-def remove_video_ids_from_archive_txt(video_ids):
-    if not video_ids or not os.path.exists(ARCHIVE_TXT):
+def remove_video_ids_from_archive_files(video_ids, media_kind=None, dry_run=False):
+    archive_paths = get_archive_cleanup_paths(media_kind)
+    if not video_ids:
         return
-    try:
-        with open(ARCHIVE_TXT, 'r', encoding='utf-8') as f:
-            lines = f.readlines()
-        with open(ARCHIVE_TXT, 'w', encoding='utf-8') as f:
+    for archive_path in archive_paths:
+        if not os.path.exists(archive_path):
+            continue
+        try:
+            with open(archive_path, 'r', encoding='utf-8') as f:
+                lines = f.readlines()
+            kept_lines = []
             for line in lines:
                 token = line.strip().split()[-1] if line.strip() else ''
                 if token not in video_ids:
-                    f.write(line)
-    except Exception as e:
-        print(f'Error updating archive.txt: {e}')
+                    kept_lines.append(line)
+            if dry_run:
+                continue
+            with open(archive_path, 'w', encoding='utf-8') as f:
+                f.writelines(kept_lines)
+        except Exception as e:
+            print(f'Error updating {archive_path}: {e}')
 
 def list_history():
     history = load_archive(ARCHIVE_JSON)
@@ -242,14 +280,14 @@ def list_history():
         if primary_file:
             print(f'  primary: {primary_file}')
 
-def prune_history():
+def prune_history(args):
     history = load_archive(ARCHIVE_JSON)
     entries = history['entries']
     if not entries:
         print('History is empty. Nothing to prune.')
         return
 
-    removed_ids = []
+    removed_by_media = {'audio': set(), 'video': set(), 'unknown': set()}
     normalized_updates = 0
     for video_id in list(entries.keys()):
         normalized = _normalize_entry(video_id, entries[video_id])
@@ -264,7 +302,8 @@ def prune_history():
         existing_files = sorted(set(existing_files))
 
         if not existing_files and not primary_file:
-            removed_ids.append(video_id)
+            media_kind = normalized.get('media_kind') if normalized.get('media_kind') in ('audio', 'video') else 'unknown'
+            removed_by_media[media_kind].add(video_id)
             del entries[video_id]
             continue
 
@@ -274,12 +313,21 @@ def prune_history():
             entries[video_id] = normalized
             normalized_updates += 1
 
-    if removed_ids or normalized_updates:
-        save_archive(ARCHIVE_JSON, history)
-    if removed_ids:
-        remove_video_ids_from_archive_txt(set(removed_ids))
+    removed_count = sum(len(v) for v in removed_by_media.values())
+    if args.dry_run:
+        print(f'[dry-run] Prune would remove {removed_count} stale entries and normalize {normalized_updates} entries.')
+        return
 
-    print(f'Pruned history: removed={len(removed_ids)}, normalized={normalized_updates}, remaining={len(entries)}')
+    if removed_count or normalized_updates:
+        save_archive(ARCHIVE_JSON, history)
+    if removed_by_media['audio']:
+        remove_video_ids_from_archive_files(removed_by_media['audio'], media_kind='audio')
+    if removed_by_media['video']:
+        remove_video_ids_from_archive_files(removed_by_media['video'], media_kind='video')
+    if removed_by_media['unknown']:
+        remove_video_ids_from_archive_files(removed_by_media['unknown'], media_kind=None)
+
+    print(f'Pruned history: removed={removed_count}, normalized={normalized_updates}, remaining={len(entries)}')
 
 def convert_remaining_files(directory, target_ext):
     if not os.path.exists(directory): return
@@ -316,6 +364,7 @@ def download_youtube(url, media_type, options=None):
     history = load_archive(archive_json)
     history_entries = history['entries']
     media_kind = 'audio' if media_type in ["2", "4"] else 'video'
+    verbosity = (options or {}).get('verbosity', VERBOSITY_NORMAL)
 
     def cleanup_hook(d):
         if d['status'] == 'finished':
@@ -359,7 +408,7 @@ def download_youtube(url, media_type, options=None):
         'writethumbnail': True,
         'overwrites': False,
         # We still use the internal archive for speed, but our JSON will store the readable details
-        'download_archive': ARCHIVE_TXT,
+        'download_archive': get_download_archive_path(media_kind),
         'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'referer': 'https://www.google.com/',
         'extractor_args': {'youtube': {'player_client': ['android', 'web']}},
@@ -378,6 +427,10 @@ def download_youtube(url, media_type, options=None):
             'thumbnailsconvertor': ['-vf', blur_filter],
         },
     }
+    if verbosity == VERBOSITY_QUIET:
+        ydl_opts.update({'quiet': True, 'no_warnings': True})
+    elif verbosity >= VERBOSITY_VERBOSE:
+        ydl_opts.update({'verbose': True})
     po_token_arg = normalize_po_token((options or {}).get('po_token'))
     if po_token_arg:
         ydl_opts['extractor_args']['youtube']['po_token'] = [po_token_arg]
@@ -419,7 +472,8 @@ def download_youtube(url, media_type, options=None):
         target_ext = "mp3" if media_type in ["2", "4"] else "mp4"
         root_dir = path_audio if media_type in ["2", "4"] else path_video
         convert_remaining_files(root_dir, target_ext)
-        print('\n[*] Download sequence completed.')
+        if verbosity >= VERBOSITY_NORMAL:
+            print('\n[*] Download sequence completed.')
     except Exception as e:
         print(f"\n[!] Error: {e}")
 
@@ -431,6 +485,10 @@ def parse_args():
     parser.add_argument('-p', '--playlist', action='store_true', help='Treat URL as a playlist')
     parser.add_argument('-q', '--quality', choices=['1080p', '720p', 'best', '1080', '720'], help='Preferred quality (default tries 1080p then 720p)')
     parser.add_argument('--po-token', help='PO Token for authentication/bypass')
+    parser.add_argument('--dry-run', action='store_true', help='Preview delete/prune changes without writing files')
+    verbosity_group = parser.add_mutually_exclusive_group()
+    verbosity_group.add_argument('--quiet', action='store_true', help='Reduce output to errors only')
+    verbosity_group.add_argument('--verbose', action='store_true', help='Enable verbose yt-dlp output')
     maintenance_group = parser.add_mutually_exclusive_group()
     maintenance_group.add_argument('-d', '--delete', action='store_true', help='Delete a previously downloaded entry')
     maintenance_group.add_argument('--list-history', action='store_true', help='List tracked download history')
@@ -479,24 +537,37 @@ def delete_entry(args):
             file_paths.extend(entry.get('files', []))
     if file_path:
         file_paths.append(file_path)
+    media_kind = (entries.get(video_id, {}) or {}).get('media_kind')
+    cleanup_kind = media_kind if media_kind in ('audio', 'video') else None
     deleted_any = False
     targets = collect_delete_targets(file_paths)
+    action_word = 'Would delete' if args.dry_run else 'Deleted'
     for target in sorted(targets):
+        if args.dry_run:
+            print(f'{action_word} file: {target}')
+            deleted_any = True
+            continue
         try:
             os.remove(target)
             deleted_any = True
-            print(f'Deleted file: {target}')
+            print(f'{action_word} file: {target}')
         except Exception as e:
             print(f'Error deleting file: {e}')
     if not deleted_any and file_path:
         print(f'No file found on disk for stored path: {file_path}')
     # Remove from JSON archive
     if video_id in entries:
-        del entries[video_id]
-        save_archive(ARCHIVE_JSON, history)
-        print(f'Removed entry {video_id} from download_history.json')
-    remove_video_ids_from_archive_txt({video_id})
-    print('Updated archive.txt')
+        if args.dry_run:
+            print(f'[dry-run] Would remove entry {video_id} from download_history.json')
+        else:
+            del entries[video_id]
+            save_archive(ARCHIVE_JSON, history)
+            print(f'Removed entry {video_id} from download_history.json')
+    remove_video_ids_from_archive_files({video_id}, media_kind=cleanup_kind, dry_run=args.dry_run)
+    if args.dry_run:
+        print('[dry-run] Would update archive files')
+    else:
+        print('Updated archive files')
 
 def main():
     args = parse_args()
@@ -510,13 +581,14 @@ def main():
         list_history()
         return
     if args.prune_history:
-        prune_history()
+        prune_history(args)
         return
+    verbosity = resolve_verbosity(args)
     # Fetch PO token once per session (if we are going to download)
     po_token = args.po_token
     if not po_token:
-        po_token = fetch_android_po_token()
-    if po_token:
+        po_token = fetch_android_po_token(verbosity=verbosity)
+    if po_token and verbosity >= VERBOSITY_NORMAL:
         print("[*] PO token obtained for Android client.")
     # Determine media_type code based on flags
     if args.audio and not args.playlist:
@@ -536,6 +608,7 @@ def main():
             options["quality"] = normalize_quality_choice(args.quality)
         if po_token:
             options["po_token"] = po_token
+        options["verbosity"] = verbosity
         download_youtube(url, media_type, options if options else None)
         return
     # URL must be supplied either as positional arg or prompted
@@ -545,6 +618,7 @@ def main():
         options["quality"] = normalize_quality_choice(args.quality)
     if po_token:
         options["po_token"] = po_token
+    options["verbosity"] = verbosity
     download_youtube(url, media_type, options if options else None)
 
 if __name__ == "__main__":
