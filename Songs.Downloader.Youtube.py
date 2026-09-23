@@ -491,7 +491,7 @@ def download_youtube(url, media_type, options=None):
         'ignoreconfig': True,
         'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'referer': 'https://www.google.com/',
-        'extractor_args': {'youtube': {'player_client': ['web']}},
+        'extractor_args': {'youtube': {'player_client': ['mweb', 'android', 'ios', 'web']}},
         'postprocessor_hooks': [cleanup_hook],
         'nocheckcertificate': True,
         # Keep downloads focused on the media file itself to avoid sidecar clutter.

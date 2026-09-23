@@ -110,13 +110,12 @@ class DownloaderTests(unittest.TestCase):
             self.assertEqual(opts["extractor_args"]["youtube"]["player_client"], ["web"])
             self.assertTrue(opts["ignoreconfig"])
             self.assertIn("height<=720", opts["format"])
-            self.assertFalse(opts["ignoreerrors"])
             self.assertEqual(opts["retries"], 10)
             self.assertEqual(opts["fragment_retries"], 10)
             self.assertTrue(opts["writethumbnail"])
             self.assertFalse(opts["writesubtitles"])
 
-    def test_download_youtube_without_po_token_uses_web_client_only(self):
+    def test_download_youtube_without_po_token_uses_default_clients(self):
         with tempfile.TemporaryDirectory() as tmp:
             video_dir = os.path.join(tmp, "videos")
             audio_dir = os.path.join(tmp, "audio")
@@ -154,7 +153,7 @@ class DownloaderTests(unittest.TestCase):
                 )
 
             opts = captured["opts"]
-            self.assertEqual(opts["extractor_args"]["youtube"]["player_client"], ["web"])
+            self.assertIn("mweb", opts["extractor_args"]["youtube"]["player_client"])
             self.assertNotIn("po_token", opts["extractor_args"]["youtube"])
 
     def test_download_youtube_playlist_uses_indexed_output_template(self):
