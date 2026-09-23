@@ -58,6 +58,23 @@ class MainFlowIntegrationTests(unittest.TestCase):
         self.assertEqual(captured["opts"]["po_token"], "web.gvs+abc")
         self.assertEqual(captured["opts"]["verbosity"], SCRIPT.VERBOSITY_VERBOSE)
 
+    def test_main_download_playlist_video_flag(self):
+        args = type("Args", (), {
+            "audio": False, "video": True, "playlist": True,
+            "quality": "1080", "po_token": None, "dry_run": False,
+            "quiet": False, "verbose": False,
+            "delete": False, "list_history": False, "prune_history": False,
+            "del_id": None, "del_url": None, "del_path": None,
+            "url": "https://www.youtube.com/playlist?list=PL123",
+        })()
+        captured = {}
+        with patch.object(SCRIPT, "parse_args", return_value=args), \
+             patch.object(SCRIPT, "download_youtube", side_effect=lambda u, m, o: captured.update({"url": u, "media": m, "opts": o})):
+            SCRIPT.main()
+        self.assertEqual(captured["url"], args.url)
+        self.assertEqual(captured["media"], "3")
+        self.assertEqual(captured["opts"]["quality"], "1080p")
+
 
 if __name__ == "__main__":
     unittest.main()

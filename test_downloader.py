@@ -394,6 +394,12 @@ class DownloaderTests(unittest.TestCase):
             with open(archive_txt_audio, "r", encoding="utf-8") as f:
                 self.assertIn("vid1", f.read())
 
+    def test_parse_args_help(self):
+        with patch("sys.argv", ["script_name", "--help"]):
+            with self.assertRaises(SystemExit) as cm:
+                SCRIPT.parse_args()
+            self.assertEqual(cm.exception.code, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
