@@ -6,6 +6,7 @@ import json
 import argparse
 import shlex
 import tempfile
+import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs
 
@@ -28,10 +29,18 @@ LEGACY_ARCHIVE_TXT = os.path.join(AUDIO_DIR, 'archive.txt')
 HISTORY_SCHEMA_VERSION = 2
 MEDIA_EXTENSIONS = ('.mp3', '.mp4', '.m4a', '.webm', '.mkv', '.opus', '.wav')
 SIDECAR_EXTENSIONS = ('.info.json', '.jpg', '.webp', '.png', '.jpeg', '.description', '.srt', '.vtt')
+MIN_VALID_MEDIA_BYTES = 64 * 1024
 
 VERBOSITY_QUIET = 0
 VERBOSITY_NORMAL = 1
 VERBOSITY_VERBOSE = 2
+BASE64URL_TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]+$')
+PO_TOKEN_SPEC_RE = re.compile(r'^[a-z0-9_]+\.(gvs|player|subs)\+[A-Za-z0-9_-]+$')
+
+def is_media_path(path):
+    if not isinstance(path, str) or not path.strip():
+        return False
+    return os.path.splitext(path)[1].lower() in MEDIA_EXTENSIONS
 
 def extract_video_id_from_url(url):
     try:
@@ -96,13 +105,21 @@ def _normalize_entry(video_id, entry):
     files = []
     for candidate in entry.get('files', []):
         if isinstance(candidate, str) and candidate.strip():
-            files.append(expand_path(candidate.strip()))
+            expanded = expand_path(candidate.strip())
+            if is_media_path(expanded):
+                files.append(expanded)
     if isinstance(entry.get('file'), str) and entry.get('file').strip():
-        files.append(expand_path(entry['file'].strip()))
+        expanded = expand_path(entry['file'].strip())
+        if is_media_path(expanded):
+            files.append(expanded)
     files = sorted(set(files))
     primary_file = entry.get('primary_file') or entry.get('file') or (files[0] if files else None)
     if isinstance(primary_file, str):
         primary_file = expand_path(primary_file)
+    if not is_media_path(primary_file):
+        primary_file = None
+    if not primary_file and files:
+        primary_file = files[0]
 
     return {
         'video_id': str(video_id),
@@ -146,7 +163,7 @@ def infer_output_files(info):
             candidate = item.get('filepath')
             if isinstance(candidate, str) and candidate.strip():
                 files.append(expand_path(candidate.strip()))
-    return sorted(set(files))
+    return sorted({path for path in files if is_media_path(path)})
 
 def normalize_quality_choice(quality):
     if not quality:
@@ -163,9 +180,15 @@ def normalize_po_token(po_token):
     token = po_token.strip()
     if not token:
         return None
-    if token.startswith('android.gvs+'):
+    if token.lower() in {'na', 'none', 'null'}:
+        return None
+    # Preferred format from yt-dlp docs: CLIENT.CONTEXT+PO_TOKEN
+    if PO_TOKEN_SPEC_RE.fullmatch(token):
         return token
-    return f'android.gvs+{token}'
+    # Backward-compatible shorthand: raw token -> default to web.gvs
+    if BASE64URL_TOKEN_RE.fullmatch(token):
+        return f'web.gvs+{token}'
+    return None
 
 def resolve_verbosity(args):
     if getattr(args, 'quiet', False):
@@ -202,8 +225,12 @@ def fetch_android_po_token(verbosity=VERBOSITY_NORMAL):
     )
     try:
         result = subprocess.run(shlex.split(cmd), capture_output=True, text=True, check=True)
-        token = result.stdout.strip()
-        return token if token else None
+        token = normalize_po_token(result.stdout.strip())
+        if token:
+            return token
+        if verbosity >= VERBOSITY_NORMAL:
+            print("[!] Auto-fetched PO token was invalid/empty. Continuing without PO token.")
+        return None
     except Exception as e:
         if verbosity >= VERBOSITY_NORMAL:
             print(f"[!] Could not obtain PO token: {e}")
@@ -286,24 +313,70 @@ def prune_history(args):
     if not entries:
         print('History is empty. Nothing to prune.')
         return
+    min_valid_media_bytes = MIN_VALID_MEDIA_BYTES
+    user_min_kb = getattr(args, 'prune_min_kb', None)
+    if user_min_kb is not None:
+        min_valid_media_bytes = max(int(user_min_kb), 0) * 1024
 
     removed_by_media = {'audio': set(), 'video': set(), 'unknown': set()}
     normalized_updates = 0
+    deleted_files = 0
     for video_id in list(entries.keys()):
         normalized = _normalize_entry(video_id, entries[video_id])
-        existing_files = [p for p in normalized.get('files', []) if os.path.exists(p)]
+        original_paths = sorted(set(([normalized.get('primary_file')] if normalized.get('primary_file') else []) + normalized.get('files', [])))
+        existing_files = []
+        tiny_files = []
+        for path in normalized.get('files', []):
+            if not (os.path.exists(path) and is_media_path(path)):
+                continue
+            try:
+                if os.path.getsize(path) < min_valid_media_bytes:
+                    tiny_files.append(path)
+                else:
+                    existing_files.append(path)
+            except OSError:
+                continue
         primary_file = normalized.get('primary_file')
-        if primary_file and not os.path.exists(primary_file):
+        if primary_file and os.path.exists(primary_file) and is_media_path(primary_file):
+            try:
+                if os.path.getsize(primary_file) < min_valid_media_bytes:
+                    tiny_files.append(primary_file)
+                    primary_file = None
+            except OSError:
+                primary_file = None
+        if primary_file and (not os.path.exists(primary_file) or not is_media_path(primary_file)):
             primary_file = None
         if not primary_file and existing_files:
             primary_file = existing_files[0]
         if primary_file and primary_file not in existing_files:
             existing_files.append(primary_file)
         existing_files = sorted(set(existing_files))
+        tiny_files = sorted(set(tiny_files))
+
+        if tiny_files:
+            targets = collect_delete_targets(tiny_files)
+            if args.dry_run:
+                deleted_files += len(targets)
+                for target in sorted(targets):
+                    print(f'[dry-run] Would delete tiny invalid file: {target}')
+            else:
+                for target in sorted(targets):
+                    try:
+                        os.remove(target)
+                        deleted_files += 1
+                    except Exception as e:
+                        print(f'Error deleting tiny invalid file {target}: {e}')
 
         if not existing_files and not primary_file:
             media_kind = normalized.get('media_kind') if normalized.get('media_kind') in ('audio', 'video') else 'unknown'
             removed_by_media[media_kind].add(video_id)
+            if not args.dry_run:
+                for target in sorted(collect_delete_targets(original_paths)):
+                    try:
+                        os.remove(target)
+                        deleted_files += 1
+                    except Exception as e:
+                        print(f'Error deleting orphaned file {target}: {e}')
             del entries[video_id]
             continue
 
@@ -315,7 +388,7 @@ def prune_history(args):
 
     removed_count = sum(len(v) for v in removed_by_media.values())
     if args.dry_run:
-        print(f'[dry-run] Prune would remove {removed_count} stale entries and normalize {normalized_updates} entries.')
+        print(f'[dry-run] Prune would remove {removed_count} stale entries, normalize {normalized_updates} entries, and delete {deleted_files} files (min-size={min_valid_media_bytes} bytes).')
         return
 
     if removed_count or normalized_updates:
@@ -327,7 +400,7 @@ def prune_history(args):
     if removed_by_media['unknown']:
         remove_video_ids_from_archive_files(removed_by_media['unknown'], media_kind=None)
 
-    print(f'Pruned history: removed={removed_count}, normalized={normalized_updates}, remaining={len(entries)}')
+    print(f'Pruned history: removed={removed_count}, normalized={normalized_updates}, deleted_files={deleted_files}, remaining={len(entries)}, min_size={min_valid_media_bytes} bytes')
 
 def convert_remaining_files(directory, target_ext):
     if not os.path.exists(directory): return
@@ -378,11 +451,17 @@ def download_youtube(url, media_type, options=None):
                 primary_file = info.get('filepath') or info.get('_filename') or existing.get('primary_file')
                 if isinstance(primary_file, str):
                     primary_file = expand_path(primary_file)
+                if not is_media_path(primary_file):
+                    primary_file = None
+                if not primary_file and merged_files:
+                    primary_file = merged_files[0]
+                if not merged_files and not primary_file:
+                    return
                 history_entries[video_id] = {
                     'video_id': str(video_id),
                     'title': info.get('title') or existing.get('title'),
                     'files': merged_files,
-                    'primary_file': primary_file or (merged_files[0] if merged_files else None),
+                    'primary_file': primary_file,
                     'media_kind': media_kind,
                     'extractor': info.get('extractor_key') or existing.get('extractor'),
                     'uploaded_at': info.get('upload_date') or existing.get('uploaded_at'),
@@ -401,31 +480,28 @@ def download_youtube(url, media_type, options=None):
                             try: os.remove(f_path)
                             except: pass
 
-    blur_filter = 'split[v1][v2];[v1]scale=1000:1000:force_original_aspect_ratio=increase,crop=1000:1000,boxblur=20:10[bg];[v2]scale=1000:-1[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2'
-
     ydl_opts = {
-        'ignoreerrors': True,
+        # For single-item downloads, fail loudly instead of silently keeping partial outputs.
+        # For playlists, continue with remaining entries.
+        'ignoreerrors': media_type in ["3", "4"],
         'writethumbnail': True,
         'overwrites': False,
         # We still use the internal archive for speed, but our JSON will store the readable details
         'download_archive': get_download_archive_path(media_kind),
+        'ignoreconfig': True,
         'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'referer': 'https://www.google.com/',
-        'extractor_args': {'youtube': {'player_client': ['android', 'web']}},
+        'extractor_args': {'youtube': {'player_client': ['web']}},
         'postprocessor_hooks': [cleanup_hook],
         'nocheckcertificate': True,
-        # Enable subtitle download for video
-        'writesubtitles': True,
-        'subtitleslangs': ['en'],
+        # Keep downloads focused on the media file itself to avoid sidecar clutter.
+        'writesubtitles': False,
         'postprocessors': [
-            {'key': 'FFmpegThumbnailsConvertor', 'format': 'jpg', 'when': 'before_dl'},
-            {'key': 'EmbedThumbnail'},
             {'key': 'FFmpegMetadata', 'add_metadata': True},
-            {'key': 'FFmpegSubtitlesConvertor', 'format': 'srt'}
+            {'key': 'EmbedThumbnail', 'already_have_thumbnail': False},
         ],
-        'postprocessor_args': {
-            'thumbnailsconvertor': ['-vf', blur_filter],
-        },
+        'retries': 10,
+        'fragment_retries': 10,
     }
     if verbosity == VERBOSITY_QUIET:
         ydl_opts.update({'quiet': True, 'no_warnings': True})
@@ -433,6 +509,8 @@ def download_youtube(url, media_type, options=None):
         ydl_opts.update({'verbose': True})
     po_token_arg = normalize_po_token((options or {}).get('po_token'))
     if po_token_arg:
+        token_client = po_token_arg.split('.', 1)[0]
+        ydl_opts['extractor_args']['youtube']['player_client'] = [token_client, 'web'] if token_client != 'web' else ['web']
         ydl_opts['extractor_args']['youtube']['po_token'] = [po_token_arg]
 
     # Determine format based on media_type and optional quality flag
@@ -442,7 +520,10 @@ def download_youtube(url, media_type, options=None):
         fmt = build_video_format_selector(quality)
         ydl_opts.update({
             'format': fmt,
-            'outtmpl': os.path.join(path_video, '%(playlist_title)s/%(title)s.%(ext)s' if media_type == "3" else '%(title)s.%(ext)s'),
+            'outtmpl': os.path.join(
+                path_video,
+                '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s' if media_type == "3" else '%(title)s.%(ext)s'
+            ),
             'merge_output_format': 'mp4',
             'noplaylist': media_type == "1",
         })
@@ -456,7 +537,10 @@ def download_youtube(url, media_type, options=None):
             fmt = base_audio
         ydl_opts.update({
             'format': fmt,
-            'outtmpl': os.path.join(path_audio, '%(playlist_title)s/%(title)s.%(ext)s' if media_type == "4" else '%(title)s.%(ext)s'),
+            'outtmpl': os.path.join(
+                path_audio,
+                '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s' if media_type == "4" else '%(title)s.%(ext)s'
+            ),
             'noplaylist': media_type == "2",
         })
         ydl_opts['postprocessors'].insert(0, {
@@ -468,10 +552,6 @@ def download_youtube(url, media_type, options=None):
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
-        
-        target_ext = "mp3" if media_type in ["2", "4"] else "mp4"
-        root_dir = path_audio if media_type in ["2", "4"] else path_video
-        convert_remaining_files(root_dir, target_ext)
         if verbosity >= VERBOSITY_NORMAL:
             print('\n[*] Download sequence completed.')
     except Exception as e:
@@ -484,7 +564,7 @@ def parse_args():
     group.add_argument('-v', '--video', action='store_true', help='Download video only')
     parser.add_argument('-p', '--playlist', action='store_true', help='Treat URL as a playlist')
     parser.add_argument('-q', '--quality', choices=['1080p', '720p', 'best', '1080', '720'], help='Preferred quality (default tries 1080p then 720p)')
-    parser.add_argument('--po-token', help='PO Token for authentication/bypass')
+    parser.add_argument('--po-token', help='PO token as CLIENT.CONTEXT+TOKEN (e.g. web.gvs+...)')
     parser.add_argument('--dry-run', action='store_true', help='Preview delete/prune changes without writing files')
     verbosity_group = parser.add_mutually_exclusive_group()
     verbosity_group.add_argument('--quiet', action='store_true', help='Reduce output to errors only')
@@ -496,6 +576,7 @@ def parse_args():
     parser.add_argument('--id', dest='del_id', help='Video ID to delete')
     parser.add_argument('--url', dest='del_url', help='Video URL to delete')
     parser.add_argument('--path', dest='del_path', help='Exact file path to delete')
+    parser.add_argument('--prune-min-kb', type=int, help='For --prune-history, treat files smaller than this size as invalid')
     parser.add_argument('url', nargs='?', help='YouTube video or playlist URL')
     args = parser.parse_args()
     return args
@@ -584,12 +665,9 @@ def main():
         prune_history(args)
         return
     verbosity = resolve_verbosity(args)
-    # Fetch PO token once per session (if we are going to download)
-    po_token = args.po_token
-    if not po_token:
-        po_token = fetch_android_po_token(verbosity=verbosity)
-    if po_token and verbosity >= VERBOSITY_NORMAL:
-        print("[*] PO token obtained for Android client.")
+    po_token = normalize_po_token(args.po_token)
+    if args.po_token and not po_token and verbosity >= VERBOSITY_NORMAL:
+        print("[!] Ignoring invalid --po-token. Expected CLIENT.CONTEXT+TOKEN (e.g. web.gvs+...).")
     # Determine media_type code based on flags
     if args.audio and not args.playlist:
         media_type = "2"

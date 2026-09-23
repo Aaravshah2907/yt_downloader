@@ -22,10 +22,24 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(SCRIPT.normalize_quality_choice("720"), "720p")
         self.assertEqual(SCRIPT.normalize_quality_choice("1080"), "1080p")
         self.assertEqual(SCRIPT.normalize_quality_choice("best"), "best")
-        self.assertEqual(SCRIPT.normalize_po_token("abc"), "android.gvs+abc")
+        self.assertEqual(SCRIPT.normalize_po_token("abc"), "web.gvs+abc")
         self.assertEqual(SCRIPT.normalize_po_token("android.gvs+xyz"), "android.gvs+xyz")
+        self.assertEqual(SCRIPT.normalize_po_token("web.gvs+xyz"), "web.gvs+xyz")
+        self.assertIsNone(SCRIPT.normalize_po_token("NA"))
+        self.assertIsNone(SCRIPT.normalize_po_token("bad token"))
         self.assertEqual(SCRIPT.get_download_archive_path("audio"), SCRIPT.ARCHIVE_TXT_AUDIO)
         self.assertEqual(SCRIPT.get_download_archive_path("video"), SCRIPT.ARCHIVE_TXT_VIDEO)
+        self.assertTrue(SCRIPT.is_media_path("/tmp/a.mp4"))
+        self.assertFalse(SCRIPT.is_media_path("/tmp/a.jpg"))
+
+    def test_history_normalization_ignores_non_media_files(self):
+        normalized = SCRIPT._normalize_entry("abc123", {
+            "title": "Sample",
+            "files": ["/tmp/sample.jpg", "/tmp/sample.mp4"],
+            "primary_file": "/tmp/sample.jpg",
+        })
+        self.assertEqual(normalized["files"], ["/tmp/sample.mp4"])
+        self.assertEqual(normalized["primary_file"], "/tmp/sample.mp4")
 
     def test_schema_migration_from_legacy_shape(self):
         legacy = {
@@ -92,8 +106,143 @@ class DownloaderTests(unittest.TestCase):
 
             self.assertIn("opts", captured)
             opts = captured["opts"]
-            self.assertEqual(opts["extractor_args"]["youtube"]["po_token"], ["android.gvs+token123"])
+            self.assertEqual(opts["extractor_args"]["youtube"]["po_token"], ["web.gvs+token123"])
+            self.assertEqual(opts["extractor_args"]["youtube"]["player_client"], ["web"])
+            self.assertTrue(opts["ignoreconfig"])
             self.assertIn("height<=720", opts["format"])
+            self.assertFalse(opts["ignoreerrors"])
+            self.assertEqual(opts["retries"], 10)
+            self.assertEqual(opts["fragment_retries"], 10)
+            self.assertTrue(opts["writethumbnail"])
+            self.assertFalse(opts["writesubtitles"])
+
+    def test_download_youtube_without_po_token_uses_web_client_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video_dir = os.path.join(tmp, "videos")
+            audio_dir = os.path.join(tmp, "audio")
+            archive_json = os.path.join(audio_dir, "download_history.json")
+            archive_txt_audio = os.path.join(audio_dir, "archive_audio.txt")
+            archive_txt_video = os.path.join(video_dir, "archive_video.txt")
+            archive_txt_legacy = os.path.join(audio_dir, "archive.txt")
+
+            captured = {}
+
+            class DummyYDL:
+                def __init__(self, opts):
+                    captured["opts"] = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def download(self, _urls):
+                    return 0
+
+            with patch.object(SCRIPT, "VIDEO_DIR", video_dir), \
+                 patch.object(SCRIPT, "AUDIO_DIR", audio_dir), \
+                 patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", archive_txt_audio), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", archive_txt_video), \
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", archive_txt_legacy), \
+                 patch.object(SCRIPT.yt_dlp, "YoutubeDL", DummyYDL):
+                SCRIPT.download_youtube(
+                    "https://example.com/watch?v=123",
+                    "1",
+                    {"quality": "1080"},
+                )
+
+            opts = captured["opts"]
+            self.assertEqual(opts["extractor_args"]["youtube"]["player_client"], ["web"])
+            self.assertNotIn("po_token", opts["extractor_args"]["youtube"])
+
+    def test_download_youtube_playlist_uses_indexed_output_template(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video_dir = os.path.join(tmp, "videos")
+            audio_dir = os.path.join(tmp, "audio")
+            archive_json = os.path.join(audio_dir, "download_history.json")
+            archive_txt_audio = os.path.join(audio_dir, "archive_audio.txt")
+            archive_txt_video = os.path.join(video_dir, "archive_video.txt")
+            archive_txt_legacy = os.path.join(audio_dir, "archive.txt")
+
+            captured = {}
+
+            class DummyYDL:
+                def __init__(self, opts):
+                    captured["opts"] = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def download(self, _urls):
+                    return 0
+
+            with patch.object(SCRIPT, "VIDEO_DIR", video_dir), \
+                 patch.object(SCRIPT, "AUDIO_DIR", audio_dir), \
+                 patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", archive_txt_audio), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", archive_txt_video), \
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", archive_txt_legacy), \
+                 patch.object(SCRIPT.yt_dlp, "YoutubeDL", DummyYDL):
+                SCRIPT.download_youtube(
+                    "https://example.com/playlist?list=abc",
+                    "4",
+                    {"quality": "best"},
+                )
+
+            self.assertIn("opts", captured)
+            opts = captured["opts"]
+            self.assertTrue(opts["ignoreerrors"])
+            self.assertIn("%(playlist_index)03d - %(title)s.%(ext)s", opts["outtmpl"])
+            self.assertIn({'key': 'EmbedThumbnail', 'already_have_thumbnail': False}, opts["postprocessors"])
+
+    def test_download_youtube_video_playlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video_dir = os.path.join(tmp, "videos")
+            audio_dir = os.path.join(tmp, "audio")
+            archive_json = os.path.join(audio_dir, "download_history.json")
+            archive_txt_audio = os.path.join(audio_dir, "archive_audio.txt")
+            archive_txt_video = os.path.join(video_dir, "archive_video.txt")
+            archive_txt_legacy = os.path.join(audio_dir, "archive.txt")
+
+            captured = {}
+
+            class DummyYDL:
+                def __init__(self, opts):
+                    captured["opts"] = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def download(self, _urls):
+                    return 0
+
+            with patch.object(SCRIPT, "VIDEO_DIR", video_dir), \
+                 patch.object(SCRIPT, "AUDIO_DIR", audio_dir), \
+                 patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", archive_txt_audio), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", archive_txt_video), \
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", archive_txt_legacy), \
+                 patch.object(SCRIPT.yt_dlp, "YoutubeDL", DummyYDL):
+                SCRIPT.download_youtube(
+                    "https://example.com/playlist?list=abc",
+                    "3",
+                    {"quality": "1080p"},
+                )
+
+            self.assertIn("opts", captured)
+            opts = captured["opts"]
+            self.assertTrue(opts["ignoreerrors"])
+            self.assertFalse(opts["noplaylist"])
+            self.assertIn("%(playlist_index)03d - %(title)s.%(ext)s", opts["outtmpl"])
+            self.assertIn({'key': 'EmbedThumbnail', 'already_have_thumbnail': False}, opts["postprocessors"])
 
     def test_prune_history_removes_stale_entries_and_updates_archive_txt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -140,7 +289,8 @@ class DownloaderTests(unittest.TestCase):
             with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
                  patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", archive_txt_audio), \
                  patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", archive_txt_video), \
-                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", archive_txt_legacy):
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", archive_txt_legacy), \
+                 patch.object(SCRIPT, "MIN_VALID_MEDIA_BYTES", 1):
                 SCRIPT.prune_history(args)
 
             after = SCRIPT.load_archive(archive_json)
@@ -153,6 +303,51 @@ class DownloaderTests(unittest.TestCase):
             with open(archive_txt_video, "r", encoding="utf-8") as f:
                 txt_video = f.read()
             self.assertIn("dropid", txt_video)
+
+    def test_prune_history_removes_tiny_invalid_media_and_archive_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_json = os.path.join(tmp, "download_history.json")
+            archive_txt_audio = os.path.join(tmp, "archive_audio.txt")
+            archive_txt_video = os.path.join(tmp, "archive_video.txt")
+            archive_txt_legacy = os.path.join(tmp, "archive.txt")
+            tiny_mp4 = os.path.join(tmp, "tiny.mp4")
+            with open(tiny_mp4, "wb") as f:
+                f.write(b"tiny")
+
+            data = {
+                "schema_version": SCRIPT.HISTORY_SCHEMA_VERSION,
+                "entries": {
+                    "tinyid": {
+                        "video_id": "tinyid",
+                        "title": "Tiny",
+                        "media_kind": "video",
+                        "files": [tiny_mp4],
+                        "primary_file": tiny_mp4,
+                    },
+                },
+            }
+            SCRIPT.save_archive(archive_json, data)
+            with open(archive_txt_video, "w", encoding="utf-8") as f:
+                f.write("youtube tinyid\n")
+            with open(archive_txt_audio, "w", encoding="utf-8") as f:
+                f.write("youtube tinyid\n")
+            with open(archive_txt_legacy, "w", encoding="utf-8") as f:
+                f.write("youtube tinyid\n")
+
+            args = type("Args", (), {"dry_run": False})()
+
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", archive_txt_audio), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", archive_txt_video), \
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", archive_txt_legacy), \
+                 patch.object(SCRIPT, "MIN_VALID_MEDIA_BYTES", 32):
+                SCRIPT.prune_history(args)
+
+            after = SCRIPT.load_archive(archive_json)
+            self.assertNotIn("tinyid", after["entries"])
+            self.assertFalse(os.path.exists(tiny_mp4))
+            with open(archive_txt_video, "r", encoding="utf-8") as f:
+                self.assertNotIn("tinyid", f.read())
 
     def test_delete_dry_run_does_not_modify_files_or_history(self):
         with tempfile.TemporaryDirectory() as tmp:
