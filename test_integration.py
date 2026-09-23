@@ -55,7 +55,7 @@ class MainFlowIntegrationTests(unittest.TestCase):
         self.assertEqual(captured["url"], args.url)
         self.assertEqual(captured["media"], "2")
         self.assertEqual(captured["opts"]["quality"], "720p")
-        self.assertEqual(captured["opts"]["po_token"], "abc")
+        self.assertEqual(captured["opts"]["po_token"], "web.gvs+abc")
         self.assertEqual(captured["opts"]["verbosity"], SCRIPT.VERBOSITY_VERBOSE)
 
 
