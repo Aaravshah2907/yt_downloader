@@ -321,19 +321,23 @@ def remove_video_ids_from_archive_files(video_ids, media_kind=None, dry_run=Fals
         except Exception as e:
             print(f'Error updating {archive_path}: {e}')
 
-def list_history():
+def list_history(args=None):
     history = load_archive(ARCHIVE_JSON)
-    entries = history['entries']
+    entries = history.get('entries', {})
+    as_json = (getattr(args, 'as_json', False) or getattr(args, 'json', False)) if args else False
     if not entries:
-        print('History is empty.')
+        if as_json:
+            print("[]")
+        else:
+            print('History is empty.')
         return
 
-    print(f'History entries: {len(entries)}')
     sorted_entries = sorted(
         entries.items(),
         key=lambda item: item[1].get('downloaded_at') or '',
         reverse=True,
     )
+    items = []
     for video_id, entry in sorted_entries:
         files = [p for p in entry.get('files', []) if isinstance(p, str)]
         primary_file = entry.get('primary_file') or (files[0] if files else None)
@@ -342,9 +346,26 @@ def list_history():
         status = 'present' if present else 'missing'
         media_kind = entry.get('media_kind') or 'unknown'
         title = entry.get('title') or '(untitled)'
-        print(f'- {video_id} [{media_kind}] [{status}] {title}')
-        if primary_file:
-            print(f'  primary: {primary_file}')
+        items.append({
+            'video_id': video_id,
+            'title': title,
+            'media_kind': media_kind,
+            'status': status,
+            'primary_file': primary_file,
+            'files': files,
+            'downloaded_at': entry.get('downloaded_at'),
+            'webpage_url': entry.get('webpage_url'),
+        })
+
+    if as_json:
+        print(json.dumps(items, indent=2, ensure_ascii=False))
+        return
+
+    print(f'History entries: {len(entries)}')
+    for item in items:
+        print(f"- {item['video_id']} [{item['media_kind']}] [{item['status']}] {item['title']}")
+        if item['primary_file']:
+            print(f"  primary: {item['primary_file']}")
 
 def prune_history(args):
     history = load_archive(ARCHIVE_JSON)
@@ -622,6 +643,7 @@ def parse_args(args=None):
     parser.add_argument('--url', dest='del_url', help='Video URL to delete with --delete')
     parser.add_argument('--path', dest='del_path', help='Exact file path to delete with --delete')
     parser.add_argument('--prune-min-kb', type=int, help='For --prune-history, minimum file size in KB (smaller files are treated as invalid)')
+    parser.add_argument('--json', dest='as_json', action='store_true', help='Output history in machine-readable JSON format')
     parser.add_argument('url', nargs='?', help='YouTube video or playlist URL to download')
     return parser.parse_args(args)
 
@@ -710,7 +732,7 @@ def main(argv=None):
         success = delete_entry(args)
         return 0 if success else 1
     if getattr(args, 'list_history', False):
-        list_history()
+        list_history(args)
         return 0
     if getattr(args, 'prune_history', False):
         prune_history(args)

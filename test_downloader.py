@@ -419,6 +419,43 @@ class DownloaderTests(unittest.TestCase):
             with open(archive_txt_audio, "r", encoding="utf-8") as f:
                 self.assertIn("vid1", f.read())
 
+    def test_list_history_text_and_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_json = os.path.join(tmp, "download_history.json")
+            data = {
+                "schema_version": SCRIPT.HISTORY_SCHEMA_VERSION,
+                "entries": {
+                    "item1": {
+                        "video_id": "item1",
+                        "title": "Song 1",
+                        "media_kind": "audio",
+                        "files": [],
+                        "primary_file": None,
+                    }
+                }
+            }
+            SCRIPT.save_archive(archive_json, data)
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json):
+                # Test json output
+                import io
+                from contextlib import redirect_stdout
+                f = io.StringIO()
+                args_json = type("Args", (), {"as_json": True, "json": False})()
+                with redirect_stdout(f):
+                    SCRIPT.list_history(args_json)
+                parsed = json.loads(f.getvalue())
+                self.assertEqual(len(parsed), 1)
+                self.assertEqual(parsed[0]["video_id"], "item1")
+                self.assertEqual(parsed[0]["title"], "Song 1")
+                self.assertEqual(parsed[0]["status"], "missing")
+
+                # Test text output
+                f_text = io.StringIO()
+                with redirect_stdout(f_text):
+                    SCRIPT.list_history()
+                self.assertIn("Song 1", f_text.getvalue())
+                self.assertIn("[missing]", f_text.getvalue())
+
     def test_parse_args_help(self):
         with patch("sys.argv", ["script_name", "--help"]):
             with self.assertRaises(SystemExit) as cm:
