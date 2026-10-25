@@ -37,6 +37,35 @@ VERBOSITY_VERBOSE = 2
 BASE64URL_TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 PO_TOKEN_SPEC_RE = re.compile(r'^[a-z0-9_]+\.(gvs|player|subs)\+[A-Za-z0-9_-]+$')
 
+MEDIA_TYPE_VIDEO = "1"
+MEDIA_TYPE_AUDIO = "2"
+MEDIA_TYPE_PLAYLIST_VIDEO = "3"
+MEDIA_TYPE_PLAYLIST_AUDIO = "4"
+
+def resolve_media_type(audio=False, video=False, playlist=False):
+    if audio and not playlist:
+        return MEDIA_TYPE_AUDIO
+    if audio and playlist:
+        return MEDIA_TYPE_PLAYLIST_AUDIO
+    if video and not playlist:
+        return MEDIA_TYPE_VIDEO
+    if video and playlist:
+        return MEDIA_TYPE_PLAYLIST_VIDEO
+    return None
+
+def prompt_interactive_download(default_url=None):
+    url = default_url or input("Enter URL:\n>> ").strip()
+    media_type = input("\n1: Video | 2: Audio | 3: Playlist Video | 4: Playlist Audio\n>> ").strip()
+    return url, media_type
+
+def validate_args(args):
+    if getattr(args, 'delete', False):
+        if not any([getattr(args, 'del_id', None), getattr(args, 'del_url', None), getattr(args, 'del_path', None)]):
+            return False, "Provide one of --id, --url, or --path with --delete."
+    if getattr(args, 'prune_min_kb', None) is not None and not getattr(args, 'prune_history', False):
+        return False, "--prune-min-kb requires --prune-history."
+    return True, ""
+
 def is_media_path(path):
     if not isinstance(path, str) or not path.strip():
         return False
@@ -554,10 +583,12 @@ def download_youtube(url, media_type, options=None):
             ydl.download([url])
         if verbosity >= VERBOSITY_NORMAL:
             print('\n[*] Download sequence completed.')
+        return True
     except Exception as e:
-        print(f"\n[!] Error: {e}")
+        print(f"\n[!] Error: {e}", file=sys.stderr)
+        return False
 
-def parse_args():
+def parse_args(args=None):
     parser = argparse.ArgumentParser(
         description="YouTube audio/video and playlist downloader with embedded cover art metadata and history tracking."
     )
@@ -580,8 +611,7 @@ def parse_args():
     parser.add_argument('--path', dest='del_path', help='Exact file path to delete with --delete')
     parser.add_argument('--prune-min-kb', type=int, help='For --prune-history, minimum file size in KB (smaller files are treated as invalid)')
     parser.add_argument('url', nargs='?', help='YouTube video or playlist URL to download')
-    args = parser.parse_args()
-    return args
+    return parser.parse_args(args)
 
 def delete_entry(args):
     # Resolve identifier to video ID and file path
@@ -598,8 +628,8 @@ def delete_entry(args):
                 info = yt_dlp.YoutubeDL({'quiet': True}).extract_info(args.del_url, download=False)
                 video_id = info.get('id')
             except Exception:
-                print('Failed to extract video ID from URL.')
-                return
+                print('Failed to extract video ID from URL.', file=sys.stderr)
+                return False
     elif args.del_path:
         # Find entry matching the path
         expanded_path = expand_path(args.del_path)
@@ -609,8 +639,8 @@ def delete_entry(args):
                 file_path = expanded_path
                 break
     if not video_id:
-        print('No matching video ID found for deletion.')
-        return
+        print('No matching video ID found for deletion.', file=sys.stderr)
+        return False
     # Determine file path from history if not already known
     file_paths = []
     if not file_path:
@@ -635,7 +665,7 @@ def delete_entry(args):
             deleted_any = True
             print(f'{action_word} file: {target}')
         except Exception as e:
-            print(f'Error deleting file: {e}')
+            print(f'Error deleting file: {e}', file=sys.stderr)
     if not deleted_any and file_path:
         print(f'No file found on disk for stored path: {file_path}')
     # Remove from JSON archive
@@ -651,55 +681,54 @@ def delete_entry(args):
         print('[dry-run] Would update archive files')
     else:
         print('Updated archive files')
+    return True
 
-def main():
-    args = parse_args()
-    if args.delete:
-        if not any([args.del_id, args.del_url, args.del_path]):
-            print('Provide one of --id, --url, or --path with --delete.')
-            return
-        delete_entry(args)
-        return
-    if args.list_history:
-        list_history()
-        return
-    if args.prune_history:
-        prune_history(args)
-        return
-    verbosity = resolve_verbosity(args)
-    po_token = normalize_po_token(args.po_token)
-    if args.po_token and not po_token and verbosity >= VERBOSITY_NORMAL:
-        print("[!] Ignoring invalid --po-token. Expected CLIENT.CONTEXT+TOKEN (e.g. web.gvs+...).")
-    # Determine media_type code based on flags
-    if args.audio and not args.playlist:
-        media_type = "2"
-    elif args.audio and args.playlist:
-        media_type = "4"
-    elif args.video and not args.playlist:
-        media_type = "1"
-    elif args.video and args.playlist:
-        media_type = "3"
+def main(argv=None):
+    if argv is None or isinstance(argv, list):
+        args = parse_args(argv)
     else:
-        # Fallback to interactive mode if no flags provided
-        url = args.url or input("Enter URL:\n>> ").strip()
-        media_type = input("\n1: Video | 2: Audio | 3: Playlist Video | 4: Playlist Audio\n>> ").strip()
-        options = {}
-        if args.quality:
-            options["quality"] = normalize_quality_choice(args.quality)
-        if po_token:
-            options["po_token"] = po_token
-        options["verbosity"] = verbosity
-        download_youtube(url, media_type, options if options else None)
-        return
-    # URL must be supplied either as positional arg or prompted
-    url = args.url or input("Enter URL:\n>> ").strip()
+        args = argv
+
+    is_valid, err_msg = validate_args(args)
+    if not is_valid:
+        print(f"Error: {err_msg}", file=sys.stderr)
+        return 2
+
+    if getattr(args, 'delete', False):
+        success = delete_entry(args)
+        return 0 if success else 1
+    if getattr(args, 'list_history', False):
+        list_history()
+        return 0
+    if getattr(args, 'prune_history', False):
+        prune_history(args)
+        return 0
+
+    verbosity = resolve_verbosity(args)
+    po_token = normalize_po_token(getattr(args, 'po_token', None))
+    if getattr(args, 'po_token', None) and not po_token and verbosity >= VERBOSITY_NORMAL:
+        print("[!] Ignoring invalid --po-token. Expected CLIENT.CONTEXT+TOKEN (e.g. web.gvs+...).", file=sys.stderr)
+
+    media_type = resolve_media_type(
+        getattr(args, 'audio', False),
+        getattr(args, 'video', False),
+        getattr(args, 'playlist', False),
+    )
+
+    if not media_type:
+        url, media_type = prompt_interactive_download(getattr(args, 'url', None))
+    else:
+        url = getattr(args, 'url', None) or input("Enter URL:\n>> ").strip()
+
     options = {}
-    if args.quality:
+    if getattr(args, 'quality', None):
         options["quality"] = normalize_quality_choice(args.quality)
     if po_token:
         options["po_token"] = po_token
     options["verbosity"] = verbosity
-    download_youtube(url, media_type, options if options else None)
+
+    success = download_youtube(url, media_type, options if options else None)
+    return 0 if success is not False else 1
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

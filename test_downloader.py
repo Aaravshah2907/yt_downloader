@@ -32,6 +32,23 @@ class DownloaderTests(unittest.TestCase):
         self.assertTrue(SCRIPT.is_media_path("/tmp/a.mp4"))
         self.assertFalse(SCRIPT.is_media_path("/tmp/a.jpg"))
 
+    def test_resolve_media_type(self):
+        self.assertEqual(SCRIPT.resolve_media_type(audio=True, video=False, playlist=False), SCRIPT.MEDIA_TYPE_AUDIO)
+        self.assertEqual(SCRIPT.resolve_media_type(audio=True, video=False, playlist=True), SCRIPT.MEDIA_TYPE_PLAYLIST_AUDIO)
+        self.assertEqual(SCRIPT.resolve_media_type(audio=False, video=True, playlist=False), SCRIPT.MEDIA_TYPE_VIDEO)
+        self.assertEqual(SCRIPT.resolve_media_type(audio=False, video=True, playlist=True), SCRIPT.MEDIA_TYPE_PLAYLIST_VIDEO)
+        self.assertIsNone(SCRIPT.resolve_media_type(audio=False, video=False, playlist=False))
+
+    def test_validate_args(self):
+        valid, _ = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": None})())
+        self.assertTrue(valid)
+        invalid_del, msg1 = SCRIPT.validate_args(type("Args", (), {"delete": True, "del_id": None, "del_url": None, "del_path": None, "prune_min_kb": None})())
+        self.assertFalse(invalid_del)
+        self.assertIn("Provide one of --id, --url, or --path", msg1)
+        invalid_prune, msg2 = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": 10, "prune_history": False})())
+        self.assertFalse(invalid_prune)
+        self.assertIn("--prune-min-kb requires --prune-history", msg2)
+
     def test_history_normalization_ignores_non_media_files(self):
         normalized = SCRIPT._normalize_entry("abc123", {
             "title": "Sample",
