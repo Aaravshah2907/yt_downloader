@@ -7,9 +7,13 @@ A python-based YouTube downloader leveraging `yt-dlp` to download single videos,
 - **Single Audio Download**: Downloads best audio and converts to 320kbps MP3 with embedded cover art thumbnail and metadata.
 - **Single Video Download**: Downloads high quality MP4 (default 1080p, configurable to 720p or best) with embedded cover art metadata.
 - **Playlist Downloads**: Supports downloading full playlists for both audio (`-a -p`) and video (`-v -p`) into dedicated playlist folders.
+- **Batch Processing**: Download a list of URLs from a text file using `-b / --batch-file`.
+- **Configurable Output Directory**: Save downloads to any folder using `-o / --output-dir` (or `YT_DOWNLOAD_DIR` env variable).
+- **Metadata Preview**: Inspect video or playlist details without downloading using `--info` (supports `--json`).
 - **Cover Art Embedding**: Embeds thumbnail cover art directly into output media files for all formats.
-- **History Tracking & Pruning**: Records downloads in `download_history.json` and supports listing, pruning stale/invalid entries, and deleting entries from disk.
-- **Proof-of-Origin (PO) Token**: Supports `--po-token` for bot-detection bypass when required.
+- **History Tracking & Pruning**: Records downloads in `download_history.json` and supports listing, filtering (`--filter`), searching (`--search-history`), JSON export (`--json`), pruning stale/invalid entries, and deleting entries from disk.
+- **Proof-of-Origin (PO) Token**: Supports `--po-token` and `--auto-po-token` (fetching Android client token) for bot-detection bypass when required.
+- **UNIX Standard CLI**: Compliant exit codes (`0` on success, `1` on error, `2` on invalid usage) and error routing to `stderr`.
 
 ## Installation & Requirements
 
@@ -24,10 +28,13 @@ pip install -r requirements.txt
 ### Command Line Flags
 
 ```
-usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-q {1080p,720p,best,1080,720}]
-                                   [--po-token PO_TOKEN] [--dry-run] [--quiet | --verbose]
+usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-b BATCH_FILE] [-o OUTPUT_DIR]
+                                   [-q {1080p,720p,best,1080,720}] [--po-token PO_TOKEN]
+                                   [--auto-po-token] [--dry-run] [--quiet | --verbose]
                                    [-d | --list-history | --prune-history] [--id DEL_ID]
                                    [--url DEL_URL] [--path DEL_PATH] [--prune-min-kb PRUNE_MIN_KB]
+                                   [--json] [--search-history SEARCH_HISTORY]
+                                   [--filter {audio,video,present,missing}] [--info]
                                    [url]
 ```
 
@@ -43,20 +50,39 @@ usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-q {1080p,720p,best,1080
    python3 Songs.Downloader.Youtube.py -a "https://www.youtube.com/watch?v=EXAMPLE"
    ```
 
-3. **Download Audio Playlist**:
+3. **Download Audio Playlist to a Custom Folder**:
    ```bash
-   python3 Songs.Downloader.Youtube.py -a -p "https://www.youtube.com/playlist?list=EXAMPLE"
+   python3 Songs.Downloader.Youtube.py -a -p -o ~/Music/Albums "https://www.youtube.com/playlist?list=EXAMPLE"
    ```
 
-4. **Download Video Playlist (720p)**:
+4. **Batch Download from File**:
    ```bash
-   python3 Songs.Downloader.Youtube.py -v -p -q 720p "https://www.youtube.com/playlist?list=EXAMPLE"
+   python3 Songs.Downloader.Youtube.py -a -b urls.txt
    ```
 
-5. **History & Maintenance**:
+5. **Preview Video or Playlist Metadata (without downloading)**:
+   ```bash
+   python3 Songs.Downloader.Youtube.py --info "https://www.youtube.com/watch?v=EXAMPLE"
+   python3 Songs.Downloader.Youtube.py --info --json "https://www.youtube.com/watch?v=EXAMPLE"
+   ```
+
+6. **History & Maintenance**:
    - List history:
      ```bash
      python3 Songs.Downloader.Youtube.py --list-history
+     ```
+   - Search history by title or ID:
+     ```bash
+     python3 Songs.Downloader.Youtube.py --search-history "song name"
+     ```
+   - Filter history (e.g. show missing files, or only audio):
+     ```bash
+     python3 Songs.Downloader.Youtube.py --list-history --filter missing
+     python3 Songs.Downloader.Youtube.py --list-history --filter audio
+     ```
+   - Output history as JSON (for `jq` or piping):
+     ```bash
+     python3 Songs.Downloader.Youtube.py --list-history --json
      ```
    - Prune missing or tiny files (<64KB default):
      ```bash
@@ -69,8 +95,8 @@ usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-q {1080p,720p,best,1080
 
 ## Running Tests
 
-Run the test suite using pytest:
+Run the test suite using `./run_tests.sh` or `pytest`:
 
 ```bash
-pytest
+./run_tests.sh
 ```
