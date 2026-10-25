@@ -7,6 +7,7 @@ import argparse
 import shlex
 import tempfile
 import re
+import shutil
 from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs
 
@@ -381,13 +382,82 @@ def inspect_media_info(url, as_json=False, verbosity=VERBOSITY_NORMAL):
         print(f"[!] Error fetching metadata: {e}", file=sys.stderr)
         return False
 
+def check_ffmpeg_available():
+    return shutil.which('ffmpeg') is not None
+
+def run_doctor():
+    """Perform system reliability and dependency health checks."""
+    all_ok = True
+    print("\n🔍 Running System Reliability Check (Doctor)...")
+
+    py_ver = sys.version.split()[0]
+    print(f"  [✓] Python Runtime:  {py_ver} ({sys.executable})")
+
+    try:
+        ytdlp_ver = yt_dlp.version.__version__
+        print(f"  [✓] yt-dlp Engine:   {ytdlp_ver}")
+    except Exception as e:
+        print(f"  [✗] yt-dlp Engine:   Error retrieving version ({e})", file=sys.stderr)
+        all_ok = False
+
+    ffmpeg_path = shutil.which('ffmpeg')
+    if ffmpeg_path:
+        print(f"  [✓] ffmpeg:          Installed ({ffmpeg_path})")
+    else:
+        print("  [✗] ffmpeg:          Missing from PATH! Audio extraction and video merging will fail.", file=sys.stderr)
+        print("      Fix: run 'brew install ffmpeg'", file=sys.stderr)
+        all_ok = False
+
+    ffprobe_path = shutil.which('ffprobe')
+    if ffprobe_path:
+        print(f"  [✓] ffprobe:         Installed ({ffprobe_path})")
+    else:
+        print("  [!] ffprobe:         Missing from PATH (recommended alongside ffmpeg).", file=sys.stderr)
+
+    for name, path in [("Audio Directory", AUDIO_DIR), ("Video Directory", VIDEO_DIR)]:
+        try:
+            os.makedirs(path, exist_ok=True)
+            test_file = os.path.join(path, f".write_test_{os.getpid()}")
+            with open(test_file, 'w') as f:
+                f.write('ok')
+            os.remove(test_file)
+            print(f"  [✓] {name}:  Writable ({path})")
+        except Exception as e:
+            print(f"  [✗] {name}:  Cannot write to {path} ({e})", file=sys.stderr)
+            all_ok = False
+
+    if os.path.exists(ARCHIVE_JSON):
+        try:
+            with open(ARCHIVE_JSON, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            entries = data.get('entries', {}) if isinstance(data, dict) else {}
+            print(f"  [✓] History Archive: Valid JSON ({len(entries)} entries in {ARCHIVE_JSON})")
+        except Exception as e:
+            print(f"  [!] History Archive: Corrupted or invalid JSON ({e})", file=sys.stderr)
+            all_ok = False
+    else:
+        print(f"  [i] History Archive: Not yet initialized ({ARCHIVE_JSON})")
+
+    if all_ok:
+        print("\n✨ All systems operational and reliable!\n")
+        return True
+    else:
+        print("\n⚠️ Reliability check found issues that may cause download or conversion failures.\n", file=sys.stderr)
+        return False
+
 def load_archive(archive_path):
     if os.path.exists(archive_path):
         try:
             with open(archive_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
             return normalize_history_schema(data)
-        except:
+        except Exception as e:
+            try:
+                backup = f"{archive_path}.corrupted.{int(datetime.now(timezone.utc).timestamp())}"
+                shutil.copy2(archive_path, backup)
+                print(f"[!] Warning: Corrupted archive detected at {archive_path}; backed up to {backup}", file=sys.stderr)
+            except Exception:
+                pass
             return normalize_history_schema({})
     return normalize_history_schema({})
 
@@ -616,6 +686,11 @@ def download_youtube(url, media_type, options=None):
     """Download YouTube content.
     `options` may include {'quality': '1080p' or '720p', 'output_dir': str} to override format/destination.
     """
+    if not check_ffmpeg_available():
+        print("[!] Error: ffmpeg is not installed or not found in PATH.", file=sys.stderr)
+        print("[!] Install it with 'brew install ffmpeg' to enable audio/video conversion.", file=sys.stderr)
+        return False
+
     custom_dir = (options or {}).get('output_dir')
     path_video = resolve_output_dir('video', custom_dir)
     path_audio = resolve_output_dir('audio', custom_dir)
@@ -814,6 +889,7 @@ def parse_args(args=None):
     maintenance_group.add_argument('-d', '--delete', action='store_true', help='Delete a previously downloaded entry from disk and archive history')
     maintenance_group.add_argument('--list-history', action='store_true', help='List all tracked download history entries and their disk status')
     maintenance_group.add_argument('--prune-history', action='store_true', help='Clean up missing or invalid files from history tracking')
+    maintenance_group.add_argument('--doctor', '--check', dest='doctor', action='store_true', help='Run a system reliability check on dependencies, permissions, and archive integrity')
     parser.add_argument('--id', dest='del_id', help='Video ID to delete with --delete')
     parser.add_argument('--url', dest='del_url', help='Video URL to delete with --delete')
     parser.add_argument('--path', dest='del_path', help='Exact file path to delete with --delete')
@@ -915,6 +991,9 @@ def main(argv=None):
     if getattr(args, 'prune_history', False):
         prune_history(args)
         return 0
+    if getattr(args, 'doctor', False):
+        ok = run_doctor()
+        return 0 if ok else 1
     if getattr(args, 'info', False):
         url = getattr(args, 'url', None) or input("Enter URL:\n>> ").strip()
         as_json = getattr(args, 'as_json', False)

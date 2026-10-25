@@ -3,7 +3,7 @@
 ## Pending Tasks
 
 - [ ] Convert the entire thing from python3 -> rust if possible.
-- [ ] Check for realibility of the whole thing.
+- [x] Check for realibility of the whole thing.
 - [ ] Add a GUI.
 - [x] Add a CLI.
 - [ ] Add a web interface?

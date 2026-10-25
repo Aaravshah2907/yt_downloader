@@ -15,6 +15,7 @@ A python-based YouTube downloader leveraging `yt-dlp` to download single videos,
 - **History Tracking & Pruning**: Records downloads in `download_history.json` and supports listing, filtering (`--filter`), searching (`--search-history`), JSON export (`--json`), pruning stale/invalid entries, and deleting entries from disk.
 - **Proof-of-Origin (PO) Token**: Supports `--po-token` and `--auto-po-token` (fetching Android client token) for bot-detection bypass when required.
 - **UNIX Standard CLI**: Compliant exit codes (`0` on success, `1` on error, `2` on invalid usage) and error routing to `stderr`.
+- **System Doctor & Reliability Check**: Run `--doctor / --check` to self-test dependencies (`ffmpeg`, `ffprobe`, `yt-dlp`), storage permissions, and archive integrity.
 
 ## Installation & Requirements
 
@@ -72,7 +73,11 @@ usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o 
    python3 Songs.Downloader.Youtube.py --info --json "https://www.youtube.com/watch?v=EXAMPLE"
    ```
 
-6. **History & Maintenance**:
+7. **History & Maintenance**:
+   - Run system reliability check (doctor):
+     ```bash
+     python3 Songs.Downloader.Youtube.py --doctor
+     ```
    - List history:
      ```bash
      python3 Songs.Downloader.Youtube.py --list-history

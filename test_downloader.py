@@ -707,6 +707,37 @@ class DownloaderTests(unittest.TestCase):
             self.assertEqual(parsed["title"], "Test Title")
             self.assertEqual(parsed["duration"], 125)
 
+    def test_ffmpeg_availability_and_abort(self):
+        with patch.object(SCRIPT, "check_ffmpeg_available", return_value=False):
+            self.assertFalse(SCRIPT.download_youtube("https://example.com", "2"))
+
+    def test_load_archive_backs_up_corrupted_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_archive = os.path.join(tmp, "download_history.json")
+            with open(bad_archive, "w") as f:
+                f.write("{invalid json content:")
+
+            res = SCRIPT.load_archive(bad_archive)
+            self.assertEqual(res["schema_version"], SCRIPT.HISTORY_SCHEMA_VERSION)
+            self.assertEqual(res["entries"], {})
+
+            # Check that a .corrupted.* backup was created
+            backups = [f for f in os.listdir(tmp) if "corrupted" in f]
+            self.assertEqual(len(backups), 1)
+
+    def test_run_doctor(self):
+        import io
+        from contextlib import redirect_stdout
+        f = io.StringIO()
+        with redirect_stdout(f):
+            ok = SCRIPT.run_doctor()
+        self.assertTrue(ok)
+        out = f.getvalue()
+        self.assertIn("Running System Reliability Check", out)
+        self.assertIn("Python Runtime", out)
+        self.assertIn("yt-dlp Engine", out)
+        self.assertIn("ffmpeg", out)
+
     def test_parse_args_help(self):
         with patch("sys.argv", ["script_name", "--help"]):
             with self.assertRaises(SystemExit) as cm:
