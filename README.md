@@ -16,6 +16,7 @@ A python-based YouTube downloader leveraging `yt-dlp` to download single videos,
 - **Proof-of-Origin (PO) Token**: Supports `--po-token` and `--auto-po-token` (fetching Android client token) for bot-detection bypass when required.
 - **UNIX Standard CLI**: Compliant exit codes (`0` on success, `1` on error, `2` on invalid usage) and error routing to `stderr`.
 - **System Doctor & Reliability Check**: Run `--doctor / --check` to self-test dependencies (`ffmpeg`, `ffprobe`, `yt-dlp`), storage permissions, and archive integrity.
+- **Interactive Web Interface & GUI**: Built-in zero-dependency browser GUI (`--web` or `--gui`) with dark mode, live download progress, metadata inspection, and history management.
 
 ## Installation & Requirements
 
@@ -33,10 +34,11 @@ pip install -r requirements.txt
 usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o OUTPUT_DIR]
                                    [-q {1080p,720p,best,1080,720}] [--po-token PO_TOKEN]
                                    [--auto-po-token] [--dry-run] [--quiet | --verbose]
-                                   [-d | --list-history | --prune-history] [--id DEL_ID]
+                                   [-d | --list-history | --prune-history | --doctor] [--id DEL_ID]
                                    [--url DEL_URL] [--path DEL_PATH] [--prune-min-kb PRUNE_MIN_KB]
                                    [--json] [--search-history SEARCH_HISTORY]
                                    [--filter {audio,video,present,missing}] [--info]
+                                   [--web] [--port PORT] [--no-browser]
                                    [url]
 ```
 
@@ -103,6 +105,15 @@ usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o 
      ```bash
      python3 Songs.Downloader.Youtube.py -d --id EXAMPLE_ID
      ```
+
+8. **Launch Web Interface & GUI**:
+   ```bash
+   python3 Songs.Downloader.Youtube.py --web
+   ```
+   Or without opening a browser automatically on custom port:
+   ```bash
+   python3 Songs.Downloader.Youtube.py --web --port 8080 --no-browser
+   ```
 
 ## Running Tests
 

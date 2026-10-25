@@ -4,9 +4,9 @@
 
 - [ ] Convert the entire thing from python3 -> rust if possible.
 - [x] Check for realibility of the whole thing.
-- [ ] Add a GUI.
+- [x] Add a GUI.
 - [x] Add a CLI.
-- [ ] Add a web interface?
+- [x] Add a web interface?
 - [x] Playlist Download in audio and video formats.
 - [x] Downloading from a playlist.
 - [x] Downloading from a channel.

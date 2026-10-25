@@ -738,6 +738,47 @@ class DownloaderTests(unittest.TestCase):
         self.assertIn("yt-dlp Engine", out)
         self.assertIn("ffmpeg", out)
 
+    def test_web_ui_endpoints(self):
+        import urllib.request
+        server = SCRIPT.http.server.ThreadingHTTPServer(('127.0.0.1', 0), SCRIPT.WebUIHandler)
+        port = server.server_address[1]
+        t = SCRIPT.threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1. GET /
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+                self.assertEqual(resp.status, 200)
+                html = resp.read().decode('utf-8')
+                self.assertIn("YouTube Downloader", html)
+
+            # 2. GET /api/history
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/history") as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.loads(resp.read().decode('utf-8'))
+                self.assertIsInstance(data, list)
+
+            # 3. GET /api/doctor
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/doctor") as resp:
+                self.assertEqual(resp.status, 200)
+                doc = json.loads(resp.read().decode('utf-8'))
+                self.assertIn("python", doc)
+                self.assertIn("ytdlp", doc)
+
+            # 4. GET /api/status
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status") as resp:
+                self.assertEqual(resp.status, 200)
+                st = json.loads(resp.read().decode('utf-8'))
+                self.assertIn("status", st)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_main_routes_to_web_gui(self):
+        with patch.object(SCRIPT, "start_web_server") as mock_server:
+            code = SCRIPT.main(["--web", "--no-browser", "--port", "9999"])
+            self.assertEqual(code, 0)
+            mock_server.assert_called_once_with(port=9999, open_browser=False)
+
     def test_parse_args_help(self):
         with patch("sys.argv", ["script_name", "--help"]):
             with self.assertRaises(SystemExit) as cm:

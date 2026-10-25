@@ -8,6 +8,9 @@ import shlex
 import tempfile
 import re
 import shutil
+import threading
+import http.server
+import webbrowser
 from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs
 
@@ -867,6 +870,466 @@ def download_youtube(url, media_type, options=None):
         print(f"\n[!] Error: {e}", file=sys.stderr)
         return False
 
+GLOBAL_DOWNLOAD_STATE = {
+    'status': 'idle',
+    'message': 'Ready',
+}
+
+INDEX_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube Downloader</title>
+<style>
+:root {
+  --bg: #0b0f19;
+  --card: #151d30;
+  --card-border: #222f4c;
+  --accent: #38bdf8;
+  --accent-hover: #0284c7;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --danger: #f87171;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; padding: 24px; }
+.container { max-width: 860px; margin: 0 auto; }
+header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--card-border); }
+h1 { font-size: 1.4rem; font-weight: 700; color: var(--text); }
+.badge { background: #0369a1; color: #e0f2fe; padding: 4px 10px; border-radius: 9999px; font-size: 0.75rem; font-weight: 600; }
+.tabs { display: flex; gap: 8px; margin-bottom: 20px; }
+.tab-btn { background: var(--card); border: 1px solid var(--card-border); color: var(--muted); padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 0.9rem; font-weight: 500; }
+.tab-btn:hover { color: var(--text); border-color: var(--accent); }
+.tab-btn.active { background: #0284c7; color: #fff; border-color: #0284c7; }
+.card { background: var(--card); border: 1px solid var(--card-border); border-radius: 12px; padding: 24px; margin-bottom: 20px; }
+label { display: block; font-size: 0.85rem; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+input, select { width: 100%; padding: 10px 14px; background: #0a0f1d; border: 1px solid var(--card-border); border-radius: 8px; color: var(--text); font-size: 0.95rem; margin-bottom: 16px; }
+input:focus, select:focus { outline: none; border-color: var(--accent); }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+button.btn { width: 100%; padding: 12px; background: var(--accent); border: none; border-radius: 8px; color: #0b0f19; font-weight: 700; font-size: 1rem; cursor: pointer; }
+button.btn:hover { background: var(--accent-hover); color: #fff; }
+button.btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.status-box { margin-top: 16px; padding: 12px 16px; border-radius: 8px; font-size: 0.9rem; display: none; }
+.status-box.show { display: block; }
+.status-box.downloading { background: #075985; color: #e0f2fe; }
+.status-box.completed { background: #065f46; color: #d1fae5; }
+.status-box.error { background: #7f1d1d; color: #fee2e2; }
+.preview-card { display: flex; gap: 16px; background: #0a0f1d; padding: 16px; border-radius: 8px; border: 1px solid var(--card-border); margin-top: 16px; }
+.preview-thumb { width: 140px; height: 80px; object-fit: cover; border-radius: 6px; background: #1e293b; }
+.preview-info h3 { font-size: 1rem; margin-bottom: 6px; }
+.preview-info p { font-size: 0.85rem; color: var(--muted); }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--card-border); }
+th { color: var(--muted); font-weight: 600; }
+.tag { padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 600; }
+.tag.present { background: #065f46; color: #a7f3d0; }
+.tag.missing { background: #831843; color: #fbcfe8; }
+.tag.audio { background: #3730a3; color: #c7d2fe; }
+.tag.video { background: #0e7490; color: #cffafe; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>🎬 YouTube Downloader</h1>
+    <span class="badge">Web GUI</span>
+  </header>
+
+  <div class="tabs">
+    <button class="tab-btn active" onclick="showTab('download', this)">📥 Download</button>
+    <button class="tab-btn" onclick="showTab('inspect', this)">🔍 Inspect</button>
+    <button class="tab-btn" onclick="showTab('history', this)">📜 History</button>
+    <button class="tab-btn" onclick="showTab('doctor', this)">🩺 Doctor</button>
+  </div>
+
+  <div id="tab-download" class="card">
+    <label for="dl-url">YouTube URL (Video, Playlist, or Channel):</label>
+    <input type="text" id="dl-url" placeholder="https://www.youtube.com/watch?v=... or @Channel">
+
+    <div class="row">
+      <div>
+        <label for="dl-type">Media Format:</label>
+        <select id="dl-type">
+          <option value="2">Audio (320kbps MP3 + Cover Art)</option>
+          <option value="1" selected>Video (1080p MP4)</option>
+          <option value="4">Playlist Audio (MP3s)</option>
+          <option value="3">Playlist Video (MP4s)</option>
+          <option value="6">Channel Audio</option>
+          <option value="5">Channel Video</option>
+        </select>
+      </div>
+      <div>
+        <label for="dl-quality">Quality:</label>
+        <select id="dl-quality">
+          <option value="1080p" selected>1080p (FHD)</option>
+          <option value="720p">720p (HD)</option>
+          <option value="best">Best Available</option>
+        </select>
+      </div>
+    </div>
+
+    <label for="dl-outdir">Custom Output Directory (optional):</label>
+    <input type="text" id="dl-outdir" placeholder="Default: ~/Documents/Personal/...">
+
+    <button class="btn" id="dl-btn" onclick="startDownload()">Start Download</button>
+    <div id="dl-status" class="status-box"></div>
+  </div>
+
+  <div id="tab-inspect" class="card" style="display:none">
+    <label for="insp-url">YouTube URL to inspect:</label>
+    <input type="text" id="insp-url" placeholder="https://www.youtube.com/watch?v=...">
+    <button class="btn" id="insp-btn" onclick="inspectUrl()">Inspect Metadata</button>
+    <div id="insp-result" style="display:none" class="preview-card">
+      <img id="insp-thumb" class="preview-thumb" src="" alt="Thumbnail">
+      <div class="preview-info">
+        <h3 id="insp-title">-</h3>
+        <p><strong>Channel:</strong> <span id="insp-uploader">-</span></p>
+        <p><strong>Duration:</strong> <span id="insp-duration">-</span> &nbsp;|&nbsp; <strong>Views:</strong> <span id="insp-views">-</span></p>
+      </div>
+    </div>
+  </div>
+
+  <div id="tab-history" class="card" style="display:none">
+    <input type="text" id="hist-search" oninput="filterHistory()" placeholder="Search history by title or ID...">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Type</th>
+            <th>Status</th>
+            <th>Title</th>
+            <th>Date</th>
+          </tr>
+        </thead>
+        <tbody id="hist-tbody">
+          <tr><td colspan="5" style="text-align:center; color:var(--muted)">Loading...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="tab-doctor" class="card" style="display:none">
+    <h3 style="margin-bottom:16px">System Reliability Health Check</h3>
+    <div id="doc-content" style="font-size:0.9rem; line-height:1.8">Loading...</div>
+  </div>
+</div>
+
+<script>
+function showTab(tab, btn) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  ['download', 'inspect', 'history', 'doctor'].forEach(t => {
+    document.getElementById('tab-' + t).style.display = (t === tab) ? 'block' : 'none';
+  });
+  if (btn) btn.classList.add('active');
+  if (tab === 'history') loadHistory();
+  if (tab === 'doctor') loadDoctor();
+}
+
+async function startDownload() {
+  const url = document.getElementById('dl-url').value.trim();
+  if (!url) return alert('Please enter a YouTube URL');
+  const type = document.getElementById('dl-type').value;
+  const quality = document.getElementById('dl-quality').value;
+  const outdir = document.getElementById('dl-outdir').value.trim();
+  const btn = document.getElementById('dl-btn');
+  const status = document.getElementById('dl-status');
+
+  btn.disabled = true;
+  status.className = 'status-box show downloading';
+  status.textContent = 'Initiating download...';
+
+  try {
+    const res = await fetch('/api/download', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ url, media_type: type, quality, output_dir: outdir || null })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to start download');
+    pollStatus();
+  } catch (err) {
+    status.className = 'status-box show error';
+    status.textContent = err.message;
+    btn.disabled = false;
+  }
+}
+
+function pollStatus() {
+  const status = document.getElementById('dl-status');
+  const btn = document.getElementById('dl-btn');
+  const interval = setInterval(async () => {
+    try {
+      const res = await fetch('/api/status');
+      const data = await res.json();
+      if (data.status === 'downloading') {
+        status.className = 'status-box show downloading';
+        status.textContent = data.message;
+      } else if (data.status === 'completed') {
+        status.className = 'status-box show completed';
+        status.textContent = '✓ ' + data.message;
+        btn.disabled = false;
+        clearInterval(interval);
+      } else if (data.status === 'error') {
+        status.className = 'status-box show error';
+        status.textContent = '✗ ' + data.message;
+        btn.disabled = false;
+        clearInterval(interval);
+      }
+    } catch (_) {}
+  }, 1000);
+}
+
+async function inspectUrl() {
+  const url = document.getElementById('insp-url').value.trim();
+  if (!url) return alert('Please enter a YouTube URL');
+  const btn = document.getElementById('insp-btn');
+  const result = document.getElementById('insp-result');
+  btn.disabled = true;
+  btn.textContent = 'Inspecting...';
+
+  try {
+    const res = await fetch('/api/info', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ url })
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Inspection failed');
+
+    document.getElementById('insp-thumb').src = d.thumbnail || '';
+    document.getElementById('insp-title').textContent = d.title || 'Untitled';
+    document.getElementById('insp-uploader').textContent = d.uploader || 'Unknown';
+    const mins = Math.floor((d.duration || 0) / 60);
+    const secs = (d.duration || 0) % 60;
+    document.getElementById('insp-duration').textContent = d._type === 'playlist' ? (d.playlist_count + ' items') : (mins + 'm ' + secs + 's');
+    document.getElementById('insp-views').textContent = (d.view_count || 0).toLocaleString();
+    result.style.display = 'flex';
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Inspect Metadata';
+  }
+}
+
+let historyCache = [];
+async function loadHistory() {
+  const tbody = document.getElementById('hist-tbody');
+  try {
+    const res = await fetch('/api/history');
+    historyCache = await res.json();
+    renderHistory(historyCache);
+  } catch (err) {
+    tbody.innerHTML = '<tr><td colspan="5" style="color:var(--danger)">Failed to load history</td></tr>';
+  }
+}
+
+function renderHistory(items) {
+  const tbody = document.getElementById('hist-tbody');
+  if (!items.length) {
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--muted)">No history entries found</td></tr>';
+    return;
+  }
+  tbody.innerHTML = items.map(i => `
+    <tr>
+      <td><code>${i.video_id}</code></td>
+      <td><span class="tag ${i.media_kind}">${i.media_kind}</span></td>
+      <td><span class="tag ${i.status}">${i.status}</span></td>
+      <td>${i.title}</td>
+      <td style="color:var(--muted)">${(i.downloaded_at || '').substring(0, 10)}</td>
+    </tr>
+  `).join('');
+}
+
+function filterHistory() {
+  const q = document.getElementById('hist-search').value.toLowerCase();
+  const filtered = historyCache.filter(i => (i.title || '').toLowerCase().includes(q) || (i.video_id || '').toLowerCase().includes(q));
+  renderHistory(filtered);
+}
+
+async function loadDoctor() {
+  const el = document.getElementById('doc-content');
+  try {
+    const res = await fetch('/api/doctor');
+    const d = await res.json();
+    el.innerHTML = `
+      <p>✓ <strong>Python Runtime:</strong> ${d.python}</p>
+      <p>✓ <strong>yt-dlp Engine:</strong> ${d.ytdlp}</p>
+      <p>${d.ffmpeg ? '✓' : '✗'} <strong>ffmpeg:</strong> ${d.ffmpeg || '<span style="color:var(--danger)">Missing</span>'}</p>
+      <p>${d.ffprobe ? '✓' : '!'} <strong>ffprobe:</strong> ${d.ffprobe || 'Missing'}</p>
+      <p>✓ <strong>Audio Folder:</strong> ${d.audio_dir} (${d.audio_writable ? 'Writable' : 'Read-only'})</p>
+      <p>✓ <strong>Video Folder:</strong> ${d.video_dir} (${d.video_writable ? 'Writable' : 'Read-only'})</p>
+    `;
+  } catch (err) {
+    el.innerHTML = '<span style="color:var(--danger)">Failed to run doctor checks</span>';
+  }
+}
+</script>
+</body>
+</html>
+"""
+
+class WebUIHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass  # Quiet web logs
+
+    def send_json(self, data, status=200):
+        body = json.dumps(data, ensure_ascii=False).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path in ('/', '/index.html'):
+            body = INDEX_HTML.encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if parsed.path == '/api/history':
+            history = load_archive(ARCHIVE_JSON)
+            entries = history.get('entries', {})
+            items = []
+            for video_id, entry in sorted(entries.items(), key=lambda i: i[1].get('downloaded_at') or '', reverse=True):
+                primary_file = entry.get('primary_file')
+                present = os.path.exists(primary_file) if primary_file else False
+                items.append({
+                    'video_id': video_id,
+                    'title': entry.get('title') or '(untitled)',
+                    'media_kind': entry.get('media_kind') or 'unknown',
+                    'status': 'present' if present else 'missing',
+                    'primary_file': primary_file,
+                    'downloaded_at': entry.get('downloaded_at'),
+                    'webpage_url': entry.get('webpage_url'),
+                })
+            self.send_json(items)
+            return
+
+        if parsed.path == '/api/doctor':
+            res = {
+                'python': sys.version.split()[0],
+                'ytdlp': getattr(yt_dlp, 'version', None) and getattr(yt_dlp.version, '__version__', 'installed'),
+                'ffmpeg': shutil.which('ffmpeg'),
+                'ffprobe': shutil.which('ffprobe'),
+                'audio_dir': AUDIO_DIR,
+                'video_dir': VIDEO_DIR,
+                'audio_writable': os.access(AUDIO_DIR, os.W_OK) if os.path.exists(AUDIO_DIR) else True,
+                'video_writable': os.access(VIDEO_DIR, os.W_OK) if os.path.exists(VIDEO_DIR) else True,
+            }
+            self.send_json(res)
+            return
+
+        if parsed.path == '/api/status':
+            self.send_json(GLOBAL_DOWNLOAD_STATE)
+            return
+
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        content_len = int(self.headers.get('Content-Length', 0))
+        raw_body = self.rfile.read(content_len).decode('utf-8') if content_len else '{}'
+        try:
+            payload = json.loads(raw_body)
+        except Exception:
+            payload = {}
+
+        if parsed.path == '/api/info':
+            url = payload.get('url', '').strip()
+            if not url:
+                self.send_json({'error': 'Missing URL'}, status=400)
+                return
+            try:
+                with yt_dlp.YoutubeDL({'quiet': True, 'skip_download': True}) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                clean_info = {
+                    'id': info.get('id'),
+                    'title': info.get('title'),
+                    'uploader': info.get('uploader') or info.get('channel'),
+                    'duration': info.get('duration'),
+                    'view_count': info.get('view_count'),
+                    'thumbnail': info.get('thumbnail'),
+                    '_type': info.get('_type', 'video'),
+                    'playlist_count': len(info.get('entries') or []) if info.get('_type') == 'playlist' else None,
+                }
+                self.send_json(clean_info)
+            except Exception as e:
+                self.send_json({'error': str(e)}, status=500)
+            return
+
+        if parsed.path == '/api/download':
+            url = payload.get('url', '').strip()
+            if not url:
+                self.send_json({'error': 'Missing URL'}, status=400)
+                return
+            media_type = str(payload.get('media_type', '1'))
+            quality = payload.get('quality', '1080p')
+            output_dir = payload.get('output_dir')
+
+            if GLOBAL_DOWNLOAD_STATE['status'] == 'downloading':
+                self.send_json({'error': 'Another download is already in progress'}, status=409)
+                return
+
+            def worker():
+                GLOBAL_DOWNLOAD_STATE['status'] = 'downloading'
+                GLOBAL_DOWNLOAD_STATE['message'] = f'Downloading {url}...'
+                try:
+                    options = {'quality': quality, 'verbosity': VERBOSITY_NORMAL}
+                    if output_dir:
+                        options['output_dir'] = output_dir
+                    success = download_youtube(url, media_type, options)
+                    if success is not False:
+                        GLOBAL_DOWNLOAD_STATE['status'] = 'completed'
+                        GLOBAL_DOWNLOAD_STATE['message'] = 'Download finished successfully!'
+                    else:
+                        GLOBAL_DOWNLOAD_STATE['status'] = 'error'
+                        GLOBAL_DOWNLOAD_STATE['message'] = 'Download failed.'
+                except Exception as e:
+                    GLOBAL_DOWNLOAD_STATE['status'] = 'error'
+                    GLOBAL_DOWNLOAD_STATE['message'] = f'Error: {e}'
+
+            t = threading.Thread(target=worker, daemon=True)
+            t.start()
+            self.send_json({'message': 'Download started', 'url': url})
+            return
+
+        self.send_response(404)
+        self.end_headers()
+
+def start_web_server(port=8080, open_browser=True):
+    addr = ('127.0.0.1', port)
+    try:
+        httpd = http.server.ThreadingHTTPServer(addr, WebUIHandler)
+    except OSError:
+        addr = ('127.0.0.1', 0)
+        httpd = http.server.ThreadingHTTPServer(addr, WebUIHandler)
+        port = httpd.server_address[1]
+
+    url = f"http://127.0.0.1:{port}"
+    print(f"\n🚀 YouTube Downloader Web GUI running at: {url}")
+    print("Press Ctrl+C to stop the server.\n")
+    if open_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[*] Stopping web server...")
+    finally:
+        httpd.server_close()
+
 def parse_args(args=None):
     parser = argparse.ArgumentParser(
         description="YouTube audio/video and playlist downloader with embedded cover art metadata and history tracking."
@@ -898,6 +1361,9 @@ def parse_args(args=None):
     parser.add_argument('--search-history', dest='search_history', help='Search history entries by title or video ID (case-insensitive)')
     parser.add_argument('--filter', dest='filter_kind', choices=['audio', 'video', 'present', 'missing'], help='Filter history by media kind or disk presence')
     parser.add_argument('--info', action='store_true', help='Preview metadata for the given video or playlist URL without downloading')
+    parser.add_argument('--web', '--gui', dest='web_gui', action='store_true', help='Launch the interactive web interface GUI in your browser')
+    parser.add_argument('--port', type=int, default=8080, help='Port to run the web interface on (default: 8080)')
+    parser.add_argument('--no-browser', action='store_true', help='Do not automatically open the browser when launching the web interface')
     parser.add_argument('url', nargs='?', help='YouTube video or playlist URL to download')
     return parser.parse_args(args)
 
@@ -994,6 +1460,11 @@ def main(argv=None):
     if getattr(args, 'doctor', False):
         ok = run_doctor()
         return 0 if ok else 1
+    if getattr(args, 'web_gui', False):
+        port = getattr(args, 'port', 8080)
+        open_browser = not getattr(args, 'no_browser', False)
+        start_web_server(port=port, open_browser=open_browser)
+        return 0
     if getattr(args, 'info', False):
         url = getattr(args, 'url', None) or input("Enter URL:\n>> ").strip()
         as_json = getattr(args, 'as_json', False)
