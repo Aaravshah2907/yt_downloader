@@ -456,6 +456,53 @@ class DownloaderTests(unittest.TestCase):
                 self.assertIn("Song 1", f_text.getvalue())
                 self.assertIn("[missing]", f_text.getvalue())
 
+    def test_list_history_filtering_and_search(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_json = os.path.join(tmp, "download_history.json")
+            real_file = os.path.join(tmp, "track.mp3")
+            with open(real_file, "w") as f: f.write("ok")
+            data = {
+                "schema_version": SCRIPT.HISTORY_SCHEMA_VERSION,
+                "entries": {
+                    "v1": {
+                        "video_id": "v1", "title": "Rock Anthem", "media_kind": "audio",
+                        "files": [real_file], "primary_file": real_file,
+                    },
+                    "v2": {
+                        "video_id": "v2", "title": "Nature Documentary", "media_kind": "video",
+                        "files": [], "primary_file": None,
+                    }
+                }
+            }
+            SCRIPT.save_archive(archive_json, data)
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json):
+                import io
+                from contextlib import redirect_stdout
+
+                # Search by title
+                f = io.StringIO()
+                with redirect_stdout(f):
+                    SCRIPT.list_history(type("Args", (), {"as_json": True, "search_history": "anthem", "filter_kind": None})())
+                res = json.loads(f.getvalue())
+                self.assertEqual(len(res), 1)
+                self.assertEqual(res[0]["video_id"], "v1")
+
+                # Filter by kind: video
+                f = io.StringIO()
+                with redirect_stdout(f):
+                    SCRIPT.list_history(type("Args", (), {"as_json": True, "search_history": None, "filter_kind": "video"})())
+                res = json.loads(f.getvalue())
+                self.assertEqual(len(res), 1)
+                self.assertEqual(res[0]["video_id"], "v2")
+
+                # Filter by status: present
+                f = io.StringIO()
+                with redirect_stdout(f):
+                    SCRIPT.list_history(type("Args", (), {"as_json": True, "search_history": None, "filter_kind": "present"})())
+                res = json.loads(f.getvalue())
+                self.assertEqual(len(res), 1)
+                self.assertEqual(res[0]["video_id"], "v1")
+
     def test_parse_args_help(self):
         with patch("sys.argv", ["script_name", "--help"]):
             with self.assertRaises(SystemExit) as cm:

@@ -357,12 +357,34 @@ def list_history(args=None):
             'webpage_url': entry.get('webpage_url'),
         })
 
+    search_query = (getattr(args, 'search_history', None) or '').strip().lower() if args else ''
+    filter_choice = getattr(args, 'filter_kind', None) if args else None
+
+    filtered_items = []
+    for item in items:
+        if search_query:
+            title_match = search_query in (item['title'] or '').lower()
+            id_match = search_query in (item['video_id'] or '').lower()
+            if not (title_match or id_match):
+                continue
+        if filter_choice:
+            if filter_choice in ('audio', 'video') and item['media_kind'] != filter_choice:
+                continue
+            if filter_choice in ('present', 'missing') and item['status'] != filter_choice:
+                continue
+        filtered_items.append(item)
+
     if as_json:
-        print(json.dumps(items, indent=2, ensure_ascii=False))
+        print(json.dumps(filtered_items, indent=2, ensure_ascii=False))
         return
 
-    print(f'History entries: {len(entries)}')
-    for item in items:
+    if not filtered_items:
+        print('No matching history entries found.')
+        return
+
+    label = 'Matching history entries' if (search_query or filter_choice) else 'History entries'
+    print(f'{label}: {len(filtered_items)}')
+    for item in filtered_items:
         print(f"- {item['video_id']} [{item['media_kind']}] [{item['status']}] {item['title']}")
         if item['primary_file']:
             print(f"  primary: {item['primary_file']}")
@@ -644,6 +666,8 @@ def parse_args(args=None):
     parser.add_argument('--path', dest='del_path', help='Exact file path to delete with --delete')
     parser.add_argument('--prune-min-kb', type=int, help='For --prune-history, minimum file size in KB (smaller files are treated as invalid)')
     parser.add_argument('--json', dest='as_json', action='store_true', help='Output history in machine-readable JSON format')
+    parser.add_argument('--search-history', dest='search_history', help='Search history entries by title or video ID (case-insensitive)')
+    parser.add_argument('--filter', dest='filter_kind', choices=['audio', 'video', 'present', 'missing'], help='Filter history by media kind or disk presence')
     parser.add_argument('url', nargs='?', help='YouTube video or playlist URL to download')
     return parser.parse_args(args)
 
@@ -731,7 +755,7 @@ def main(argv=None):
     if getattr(args, 'delete', False):
         success = delete_entry(args)
         return 0 if success else 1
-    if getattr(args, 'list_history', False):
+    if getattr(args, 'list_history', False) or getattr(args, 'search_history', None) or getattr(args, 'filter_kind', None):
         list_history(args)
         return 0
     if getattr(args, 'prune_history', False):
