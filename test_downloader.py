@@ -536,6 +536,50 @@ class DownloaderTests(unittest.TestCase):
                 self.assertEqual(len(res), 1)
                 self.assertEqual(res[0]["video_id"], "v1")
 
+    def test_inspect_media_info_text_and_json(self):
+        fake_info = {
+            "id": "vid123",
+            "title": "Test Title",
+            "uploader": "Test Channel",
+            "duration": 125,
+            "view_count": 5000,
+            "upload_date": "20240101",
+            "webpage_url": "https://www.youtube.com/watch?v=vid123",
+            "_type": "video",
+        }
+        class DummyInfoYDL:
+            def __init__(self, opts):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def extract_info(self, url, download=False):
+                return fake_info
+
+        import io
+        from contextlib import redirect_stdout
+        with patch.object(SCRIPT.yt_dlp, "YoutubeDL", DummyInfoYDL):
+            # Test text mode
+            f = io.StringIO()
+            with redirect_stdout(f):
+                ok = SCRIPT.inspect_media_info("https://www.youtube.com/watch?v=vid123", as_json=False)
+            self.assertTrue(ok)
+            out = f.getvalue()
+            self.assertIn("Test Title", out)
+            self.assertIn("02:05", out)
+            self.assertIn("Test Channel", out)
+
+            # Test json mode
+            f_json = io.StringIO()
+            with redirect_stdout(f_json):
+                ok = SCRIPT.inspect_media_info("https://www.youtube.com/watch?v=vid123", as_json=True)
+            self.assertTrue(ok)
+            parsed = json.loads(f_json.getvalue())
+            self.assertEqual(parsed["id"], "vid123")
+            self.assertEqual(parsed["title"], "Test Title")
+            self.assertEqual(parsed["duration"], 125)
+
     def test_parse_args_help(self):
         with patch("sys.argv", ["script_name", "--help"]):
             with self.assertRaises(SystemExit) as cm:

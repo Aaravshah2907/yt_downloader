@@ -309,6 +309,59 @@ def resolve_po_token(user_token=None, auto_fetch=False, verbosity=VERBOSITY_NORM
         return fetch_android_po_token(verbosity=verbosity)
     return None
 
+def inspect_media_info(url, as_json=False, verbosity=VERBOSITY_NORMAL):
+    """Fetch and display metadata for a URL without downloading media."""
+    ydl_opts = {
+        'quiet': True,
+        'skip_download': True,
+    }
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        if not info:
+            print("[!] Could not retrieve metadata.", file=sys.stderr)
+            return False
+
+        if as_json:
+            clean_info = {
+                'id': info.get('id'),
+                'title': info.get('title'),
+                'uploader': info.get('uploader') or info.get('channel'),
+                'duration': info.get('duration'),
+                'view_count': info.get('view_count'),
+                'upload_date': info.get('upload_date'),
+                'webpage_url': info.get('webpage_url') or url,
+                '_type': info.get('_type', 'video'),
+            }
+            if info.get('_type') == 'playlist':
+                clean_info['playlist_count'] = len(info.get('entries') or [])
+            print(json.dumps(clean_info, indent=2, ensure_ascii=False))
+            return True
+
+        is_playlist = info.get('_type') == 'playlist'
+        print(f"\n[*] Metadata for {'Playlist' if is_playlist else 'Video'}:")
+        print(f"  Title:       {info.get('title')}")
+        print(f"  ID:          {info.get('id')}")
+        print(f"  Uploader:    {info.get('uploader') or info.get('channel') or 'Unknown'}")
+        if is_playlist:
+            entries = info.get('entries') or []
+            print(f"  Total Items: {len(entries)}")
+        else:
+            duration = info.get('duration')
+            if duration:
+                mins, secs = divmod(int(duration), 60)
+                hours, mins = divmod(mins, 60)
+                dur_str = f"{hours:02d}:{mins:02d}:{secs:02d}" if hours else f"{mins:02d}:{secs:02d}"
+                print(f"  Duration:    {dur_str} ({duration}s)")
+            if info.get('view_count'):
+                print(f"  Views:       {info.get('view_count'):,}")
+            if info.get('upload_date'):
+                print(f"  Uploaded:    {info.get('upload_date')}")
+        return True
+    except Exception as e:
+        print(f"[!] Error fetching metadata: {e}", file=sys.stderr)
+        return False
+
 def load_archive(archive_path):
     if os.path.exists(archive_path):
         try:
@@ -704,6 +757,7 @@ def parse_args(args=None):
     parser.add_argument('--json', dest='as_json', action='store_true', help='Output history in machine-readable JSON format')
     parser.add_argument('--search-history', dest='search_history', help='Search history entries by title or video ID (case-insensitive)')
     parser.add_argument('--filter', dest='filter_kind', choices=['audio', 'video', 'present', 'missing'], help='Filter history by media kind or disk presence')
+    parser.add_argument('--info', action='store_true', help='Preview metadata for the given video or playlist URL without downloading')
     parser.add_argument('url', nargs='?', help='YouTube video or playlist URL to download')
     return parser.parse_args(args)
 
@@ -797,6 +851,12 @@ def main(argv=None):
     if getattr(args, 'prune_history', False):
         prune_history(args)
         return 0
+    if getattr(args, 'info', False):
+        url = getattr(args, 'url', None) or input("Enter URL:\n>> ").strip()
+        as_json = getattr(args, 'as_json', False)
+        verbosity = resolve_verbosity(args)
+        success = inspect_media_info(url, as_json=as_json, verbosity=verbosity)
+        return 0 if success else 1
 
     verbosity = resolve_verbosity(args)
     po_token = resolve_po_token(
