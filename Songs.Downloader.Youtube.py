@@ -609,6 +609,33 @@ def download_youtube(url, media_type, options=None):
     media_kind = 'audio' if media_type in ["2", "4"] else 'video'
     verbosity = (options or {}).get('verbosity', VERBOSITY_NORMAL)
 
+    def progress_hook(d):
+        if verbosity == VERBOSITY_QUIET:
+            return
+        status = d.get('status')
+        if status == 'downloading':
+            title = (d.get('info_dict') or {}).get('title', '')
+            title_part = f" {title[:40]}" if title else ''
+            downloaded = d.get('downloaded_bytes', 0)
+            total = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
+            speed = d.get('speed') or 0
+            eta = d.get('eta') or 0
+            if total:
+                pct = min(downloaded / total * 100, 100)
+                filled = int(pct / 5)   # 20-char bar
+                bar = '█' * filled + '░' * (20 - filled)
+                speed_str = f"{speed/1024/1024:.1f}MB/s" if speed >= 1024*1024 else (f"{speed/1024:.0f}KB/s" if speed else "?")
+                eta_str = f"{eta//60}m{eta%60:02d}s" if eta >= 60 else (f"{eta}s" if eta else "?")
+                print(f"\r  [{bar}] {pct:5.1f}%  {speed_str}  ETA {eta_str}{title_part}   ", end='', flush=True)
+            else:
+                mb = downloaded / 1024 / 1024
+                print(f"\r  Downloading{title_part}… {mb:.1f}MB   ", end='', flush=True)
+        elif status == 'finished':
+            # Clear the progress line; cleanup_hook will print the final message
+            print(f"\r  {' ' * 70}\r", end='', flush=True)
+        elif status == 'error':
+            print()  # newline after interrupted progress
+
     def cleanup_hook(d):
         if d['status'] == 'finished':
             # Update JSON history once finished
@@ -663,6 +690,7 @@ def download_youtube(url, media_type, options=None):
         'referer': 'https://www.google.com/',
         'extractor_args': {'youtube': {'player_client': ['mweb', 'android', 'ios', 'web']}},
         'postprocessor_hooks': [cleanup_hook],
+        'progress_hooks': [progress_hook],
         'nocheckcertificate': True,
         # Keep downloads focused on the media file itself to avoid sidecar clutter.
         'writesubtitles': False,

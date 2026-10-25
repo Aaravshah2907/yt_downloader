@@ -215,6 +215,76 @@ class DownloaderTests(unittest.TestCase):
             self.assertIn("mweb", opts["extractor_args"]["youtube"]["player_client"])
             self.assertNotIn("po_token", opts["extractor_args"]["youtube"])
 
+    def test_progress_hook_renders_bar_and_clears_on_finish(self):
+        """Progress hook must write a bar on 'downloading' and clear the line on 'finished'."""
+        with tempfile.TemporaryDirectory() as tmp:
+            video_dir = os.path.join(tmp, "videos")
+            audio_dir = os.path.join(tmp, "audio")
+            archive_json = os.path.join(audio_dir, "download_history.json")
+            archive_txt_audio = os.path.join(audio_dir, "archive_audio.txt")
+            archive_txt_video = os.path.join(video_dir, "archive_video.txt")
+            archive_txt_legacy = os.path.join(audio_dir, "archive.txt")
+
+            captured = {}
+
+            class DummyYDL:
+                def __init__(self, opts):
+                    captured["opts"] = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def download(self, _urls):
+                    return 0
+
+            with patch.object(SCRIPT, "VIDEO_DIR", video_dir), \
+                 patch.object(SCRIPT, "AUDIO_DIR", audio_dir), \
+                 patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", archive_txt_audio), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", archive_txt_video), \
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", archive_txt_legacy), \
+                 patch.object(SCRIPT.yt_dlp, "YoutubeDL", DummyYDL):
+                SCRIPT.download_youtube(
+                    "https://example.com/watch?v=abc",
+                    "2",
+                    {"verbosity": SCRIPT.VERBOSITY_NORMAL},
+                )
+
+            opts = captured["opts"]
+            hooks = opts.get("progress_hooks", [])
+            self.assertEqual(len(hooks), 1)
+            progress_hook = hooks[0]
+
+            import io
+            from contextlib import redirect_stdout
+
+            # Simulate a downloading event with known total bytes
+            f = io.StringIO()
+            with redirect_stdout(f):
+                progress_hook({
+                    "status": "downloading",
+                    "downloaded_bytes": 512 * 1024,
+                    "total_bytes": 1024 * 1024,
+                    "speed": 2 * 1024 * 1024,
+                    "eta": 75,
+                    "info_dict": {"title": "Test Song"},
+                })
+            out = f.getvalue()
+            self.assertIn("█", out)           # progress bar rendered
+            self.assertIn("50.0%", out)       # correct percentage
+            self.assertIn("2.0MB/s", out)     # speed shown
+            self.assertIn("1m15s", out)       # ETA formatted
+            self.assertIn("Test Song", out)   # title shown
+
+            # Simulate finish — should print whitespace to clear the line
+            f2 = io.StringIO()
+            with redirect_stdout(f2):
+                progress_hook({"status": "finished", "info_dict": {}})
+            self.assertIn(" " * 10, f2.getvalue())  # line was cleared
+
     def test_download_youtube_playlist_uses_indexed_output_template(self):
         with tempfile.TemporaryDirectory() as tmp:
             video_dir = os.path.join(tmp, "videos")

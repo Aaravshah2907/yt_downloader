@@ -11,5 +11,5 @@
 - [x] Downloading from a playlist.
 - [ ] Downloading from a channel.
 - [ ] Downloading from a user.
-- [ ] Keeping track of the progress.
+- [x] Keeping track of the progress.
 - [x] Keeping track of the download history and file location.
