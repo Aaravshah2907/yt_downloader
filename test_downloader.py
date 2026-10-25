@@ -39,6 +39,15 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(SCRIPT.resolve_media_type(audio=False, video=True, playlist=True), SCRIPT.MEDIA_TYPE_PLAYLIST_VIDEO)
         self.assertIsNone(SCRIPT.resolve_media_type(audio=False, video=False, playlist=False))
 
+    def test_resolve_output_dir(self):
+        self.assertEqual(SCRIPT.resolve_output_dir("audio", custom_dir="/custom/path"), "/custom/path")
+        self.assertEqual(SCRIPT.resolve_output_dir("video", custom_dir="/custom/path"), "/custom/path")
+        with patch.dict(os.environ, {"YT_DOWNLOAD_DIR": "/env/path"}):
+            self.assertEqual(SCRIPT.resolve_output_dir("audio"), "/env/path")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(SCRIPT.resolve_output_dir("video"), SCRIPT.VIDEO_DIR)
+            self.assertEqual(SCRIPT.resolve_output_dir("audio"), SCRIPT.AUDIO_DIR)
+
     def test_validate_args(self):
         valid, _ = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": None})())
         self.assertTrue(valid)

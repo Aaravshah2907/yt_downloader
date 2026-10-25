@@ -66,6 +66,16 @@ def validate_args(args):
         return False, "--prune-min-kb requires --prune-history."
     return True, ""
 
+def resolve_output_dir(media_kind, custom_dir=None):
+    if custom_dir:
+        return expand_path(custom_dir)
+    env_dir = os.environ.get('YT_DOWNLOAD_DIR')
+    if env_dir:
+        return expand_path(env_dir)
+    if media_kind == 'video':
+        return VIDEO_DIR
+    return AUDIO_DIR
+
 def is_media_path(path):
     if not isinstance(path, str) or not path.strip():
         return False
@@ -455,10 +465,11 @@ def convert_remaining_files(directory, target_ext):
 
 def download_youtube(url, media_type, options=None):
     """Download YouTube content.
-    `options` may include {'quality': '1080p' or '720p'} to override format.
+    `options` may include {'quality': '1080p' or '720p', 'output_dir': str} to override format/destination.
     """
-    path_video = VIDEO_DIR
-    path_audio = AUDIO_DIR
+    custom_dir = (options or {}).get('output_dir')
+    path_video = resolve_output_dir('video', custom_dir)
+    path_audio = resolve_output_dir('audio', custom_dir)
     os.makedirs(path_video, exist_ok=True)
     os.makedirs(path_audio, exist_ok=True)
 
@@ -596,6 +607,7 @@ def parse_args(args=None):
     group.add_argument('-a', '--audio', action='store_true', help='Download single track audio (MP3 with embedded cover art)')
     group.add_argument('-v', '--video', action='store_true', help='Download single video (MP4 with embedded cover art metadata)')
     parser.add_argument('-p', '--playlist', action='store_true', help='Treat URL as a playlist (downloads all tracks/videos into a playlist folder)')
+    parser.add_argument('-o', '--output-dir', help='Custom directory to save downloaded media files (overrides default folders)')
     parser.add_argument('-q', '--quality', choices=['1080p', '720p', 'best', '1080', '720'], help='Preferred video quality format (default: 1080p with fallback to 720p)')
     parser.add_argument('--po-token', help='PO token as CLIENT.CONTEXT+TOKEN (e.g. web.gvs+... or android.gvs+...)')
     parser.add_argument('--dry-run', action='store_true', help='Preview delete or prune history changes without deleting files or modifying history')
@@ -721,6 +733,8 @@ def main(argv=None):
         url = getattr(args, 'url', None) or input("Enter URL:\n>> ").strip()
 
     options = {}
+    if getattr(args, 'output_dir', None):
+        options["output_dir"] = args.output_dir
     if getattr(args, 'quality', None):
         options["quality"] = normalize_quality_choice(args.quality)
     if po_token:
