@@ -275,6 +275,20 @@ def fetch_android_po_token(verbosity=VERBOSITY_NORMAL):
             print(f"[!] Could not obtain PO token: {e}")
         return None
 
+def resolve_po_token(user_token=None, auto_fetch=False, verbosity=VERBOSITY_NORMAL):
+    """Resolve PO token from user-provided token or auto-fetch Android PO token."""
+    if user_token:
+        token = normalize_po_token(user_token)
+        if token:
+            return token
+        if verbosity >= VERBOSITY_NORMAL:
+            print("[!] Ignoring invalid --po-token. Expected CLIENT.CONTEXT+TOKEN (e.g. web.gvs+...).", file=sys.stderr)
+    if auto_fetch:
+        if verbosity >= VERBOSITY_NORMAL:
+            print("[*] Automatically fetching Android PO token...")
+        return fetch_android_po_token(verbosity=verbosity)
+    return None
+
 def load_archive(archive_path):
     if os.path.exists(archive_path):
         try:
@@ -653,6 +667,7 @@ def parse_args(args=None):
     parser.add_argument('-o', '--output-dir', help='Custom directory to save downloaded media files (overrides default folders)')
     parser.add_argument('-q', '--quality', choices=['1080p', '720p', 'best', '1080', '720'], help='Preferred video quality format (default: 1080p with fallback to 720p)')
     parser.add_argument('--po-token', help='PO token as CLIENT.CONTEXT+TOKEN (e.g. web.gvs+... or android.gvs+...)')
+    parser.add_argument('--auto-po-token', action='store_true', help='Automatically fetch an Android PO token using yt-dlp to bypass bot detection')
     parser.add_argument('--dry-run', action='store_true', help='Preview delete or prune history changes without deleting files or modifying history')
     verbosity_group = parser.add_mutually_exclusive_group()
     verbosity_group.add_argument('--quiet', action='store_true', help='Reduce console output to errors only')
@@ -763,9 +778,11 @@ def main(argv=None):
         return 0
 
     verbosity = resolve_verbosity(args)
-    po_token = normalize_po_token(getattr(args, 'po_token', None))
-    if getattr(args, 'po_token', None) and not po_token and verbosity >= VERBOSITY_NORMAL:
-        print("[!] Ignoring invalid --po-token. Expected CLIENT.CONTEXT+TOKEN (e.g. web.gvs+...).", file=sys.stderr)
+    po_token = resolve_po_token(
+        user_token=getattr(args, 'po_token', None),
+        auto_fetch=getattr(args, 'auto_po_token', False),
+        verbosity=verbosity
+    )
 
     media_type = resolve_media_type(
         getattr(args, 'audio', False),

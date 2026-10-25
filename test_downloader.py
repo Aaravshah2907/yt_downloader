@@ -48,6 +48,21 @@ class DownloaderTests(unittest.TestCase):
             self.assertEqual(SCRIPT.resolve_output_dir("video"), SCRIPT.VIDEO_DIR)
             self.assertEqual(SCRIPT.resolve_output_dir("audio"), SCRIPT.AUDIO_DIR)
 
+    def test_resolve_po_token(self):
+        # User token provided
+        token = SCRIPT.resolve_po_token(user_token="abc")
+        self.assertEqual(token, "web.gvs+abc")
+
+        # Auto-fetch enabled
+        with patch.object(SCRIPT, "fetch_android_po_token", return_value="android.gvs+mocktoken") as mock_fetch:
+            token = SCRIPT.resolve_po_token(user_token=None, auto_fetch=True)
+            self.assertEqual(token, "android.gvs+mocktoken")
+            mock_fetch.assert_called_once()
+
+        # Auto-fetch disabled and no token
+        token = SCRIPT.resolve_po_token(user_token=None, auto_fetch=False)
+        self.assertIsNone(token)
+
     def test_validate_args(self):
         valid, _ = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": None})())
         self.assertTrue(valid)
