@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-python3 -m unittest -v test_downloader.py test_integration.py
+PYTHON_BIN="$(command -v python3.14 || command -v python3)"
+"$PYTHON_BIN" -m unittest -v test_downloader.py test_integration.py
