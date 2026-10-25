@@ -250,11 +250,27 @@ def infer_output_files(info):
 def normalize_quality_choice(quality):
     if not quality:
         return None
+    val = str(quality).strip().lower()
     mapping = {
         '720': '720p',
         '1080': '1080p',
+        '320': '320k',
+        '256': '256k',
+        '192': '192k',
+        '128': '128k',
     }
-    return mapping.get(quality, quality)
+    return mapping.get(val, val)
+
+def normalize_audio_quality_choice(quality):
+    if not quality:
+        return '320'
+    q = str(quality).strip().lower()
+    if q in ('best', '0'):
+        return '320'
+    q = q.rstrip('k')
+    if q in ('320', '256', '192', '128'):
+        return q
+    return '320'
 
 def normalize_po_token(po_token):
     if not po_token:
@@ -687,7 +703,7 @@ def convert_remaining_files(directory, target_ext):
 
 def download_youtube(url, media_type, options=None):
     """Download YouTube content.
-    `options` may include {'quality': '1080p' or '720p', 'output_dir': str} to override format/destination.
+    `options` may include {'quality': '1080p'/'720p' or '320k'/'192k', 'output_dir': str} to override format/destination.
     """
     if not check_ffmpeg_available():
         print("[!] Error: ffmpeg is not installed or not found in PATH.", file=sys.stderr)
@@ -834,6 +850,7 @@ def download_youtube(url, media_type, options=None):
         })
     elif media_type in [MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO]:
         # Audio download
+        audio_quality = normalize_audio_quality_choice((options or {}).get('quality'))
         ydl_opts.update({
             'format': 'bestaudio/best',
             'outtmpl': os.path.join(
@@ -845,10 +862,11 @@ def download_youtube(url, media_type, options=None):
         ydl_opts['postprocessors'].insert(0, {
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',
-            'preferredquality': '320',
+            'preferredquality': audio_quality,
         })
     elif media_type == MEDIA_TYPE_CHANNEL_AUDIO:
         # Channel/user audio download — group by channel name
+        audio_quality = normalize_audio_quality_choice((options or {}).get('quality'))
         ydl_opts.update({
             'format': 'bestaudio/best',
             'outtmpl': os.path.join(path_audio, '%(channel)s/%(title)s.%(ext)s'),
@@ -857,7 +875,7 @@ def download_youtube(url, media_type, options=None):
         ydl_opts['postprocessors'].insert(0, {
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',
-            'preferredquality': '320',
+            'preferredquality': audio_quality,
         })
 
     try:
@@ -951,13 +969,13 @@ th { color: var(--muted); font-weight: 600; }
     <div class="row">
       <div>
         <label for="dl-type">Media Format:</label>
-        <select id="dl-type">
-          <option value="2">Audio (320kbps MP3 + Cover Art)</option>
-          <option value="1" selected>Video (1080p MP4)</option>
+        <select id="dl-type" onchange="updateQualityOptions()">
+          <option value="2">Audio (MP3 + Cover Art)</option>
+          <option value="1" selected>Video (MP4)</option>
           <option value="4">Playlist Audio (MP3s)</option>
           <option value="3">Playlist Video (MP4s)</option>
-          <option value="6">Channel Audio</option>
-          <option value="5">Channel Video</option>
+          <option value="6">Channel Audio (MP3s)</option>
+          <option value="5">Channel Video (MP4s)</option>
         </select>
       </div>
       <div>
@@ -1018,6 +1036,39 @@ th { color: var(--muted); font-weight: 600; }
 </div>
 
 <script>
+const VIDEO_QUALITIES = [
+  { value: '1080p', label: '1080p (FHD)' },
+  { value: '720p', label: '720p (HD)' },
+  { value: 'best', label: 'Best Available' }
+];
+
+const AUDIO_QUALITIES = [
+  { value: '320k', label: '320 kbps (Best Quality)' },
+  { value: '256k', label: '256 kbps (High Quality)' },
+  { value: '192k', label: '192 kbps (Standard)' },
+  { value: '128k', label: '128 kbps (Economy)' },
+  { value: 'best', label: 'Best Available' }
+];
+
+function updateQualityOptions() {
+  const type = document.getElementById('dl-type').value;
+  const isAudio = ['2', '4', '6'].includes(type);
+  const qSelect = document.getElementById('dl-quality');
+  const currentVal = qSelect.value;
+  const list = isAudio ? AUDIO_QUALITIES : VIDEO_QUALITIES;
+
+  qSelect.innerHTML = list.map(q =>
+    `<option value="${q.value}">${q.label}</option>`
+  ).join('');
+
+  if (list.some(q => q.value === currentVal)) {
+    qSelect.value = currentVal;
+  } else {
+    qSelect.value = list[0].value;
+  }
+}
+updateQualityOptions();
+
 function showTab(tab, btn) {
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   ['download', 'inspect', 'history', 'doctor'].forEach(t => {
@@ -1273,7 +1324,8 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json({'error': 'Missing URL'}, status=400)
                 return
             media_type = str(payload.get('media_type', '1'))
-            quality = payload.get('quality', '1080p')
+            default_quality = '320k' if media_type in ('2', '4', '6') else '1080p'
+            quality = payload.get('quality') or default_quality
             output_dir = payload.get('output_dir')
 
             if GLOBAL_DOWNLOAD_STATE['status'] == 'downloading':
@@ -1341,7 +1393,11 @@ def parse_args(args=None):
     parser.add_argument('-c', '--channel', action='store_true', help='Treat URL as a channel or user page (downloads all videos/audio into a channel-named folder)')
     parser.add_argument('-b', '--batch-file', help='Path to a text file containing YouTube URLs (one per line) for batch download')
     parser.add_argument('-o', '--output-dir', help='Custom directory to save downloaded media files (overrides default folders)')
-    parser.add_argument('-q', '--quality', choices=['1080p', '720p', 'best', '1080', '720'], help='Preferred video quality format (default: 1080p with fallback to 720p)')
+    parser.add_argument(
+        '-q', '--quality',
+        choices=['1080p', '720p', 'best', '1080', '720', '320k', '256k', '192k', '128k', '320', '256', '192', '128'],
+        help='Preferred video resolution (1080p, 720p, best) or audio bitrate (320k, 256k, 192k, 128k)'
+    )
     parser.add_argument('--po-token', help='PO token as CLIENT.CONTEXT+TOKEN (e.g. web.gvs+... or android.gvs+...)')
     parser.add_argument('--auto-po-token', action='store_true', help='Automatically fetch an Android PO token using yt-dlp to bypass bot detection')
     parser.add_argument('--dry-run', action='store_true', help='Preview delete or prune history changes without deleting files or modifying history')

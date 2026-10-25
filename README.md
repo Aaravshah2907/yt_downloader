@@ -4,7 +4,7 @@ A python-based YouTube downloader leveraging `yt-dlp` to download single videos,
 
 ## Features
 
-- **Single Audio Download**: Downloads best audio and converts to 320kbps MP3 with embedded cover art thumbnail and metadata.
+- **Single Audio Download**: Downloads best audio and converts to MP3 with embedded cover art thumbnail and metadata (selectable bitrate: 320k, 256k, 192k, 128k; default: 320k).
 - **Single Video Download**: Downloads high quality MP4 (default 1080p, configurable to 720p or best) with embedded cover art metadata.
 - **Playlist Downloads**: Supports downloading full playlists for both audio (`-a -p`) and video (`-v -p`) into dedicated playlist folders.
 - **Channel & User Downloads**: Supports downloading full channels or user pages (`-a -c` or `-v -c`) organized by channel name.
@@ -32,8 +32,8 @@ pip install -r requirements.txt
 
 ```
 usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o OUTPUT_DIR]
-                                   [-q {1080p,720p,best,1080,720}] [--po-token PO_TOKEN]
-                                   [--auto-po-token] [--dry-run] [--quiet | --verbose]
+                                   [-q {1080p,720p,best,1080,720,320k,256k,192k,128k,320,256,192,128}]
+                                   [--po-token PO_TOKEN] [--auto-po-token] [--dry-run] [--quiet | --verbose]
                                    [-d | --list-history | --prune-history | --doctor] [--id DEL_ID]
                                    [--url DEL_URL] [--path DEL_PATH] [--prune-min-kb PRUNE_MIN_KB]
                                    [--json] [--search-history SEARCH_HISTORY]
@@ -49,9 +49,10 @@ usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o 
    python3 Songs.Downloader.Youtube.py -v "https://www.youtube.com/watch?v=EXAMPLE"
    ```
 
-2. **Download Single Audio (MP3 with Cover Art)**:
+2. **Download Single Audio (MP3 with Cover Art & Custom Bitrate)**:
    ```bash
    python3 Songs.Downloader.Youtube.py -a "https://www.youtube.com/watch?v=EXAMPLE"
+   python3 Songs.Downloader.Youtube.py -a -q 192k "https://www.youtube.com/watch?v=EXAMPLE"
    ```
 
 3. **Download Audio Playlist to a Custom Folder**:

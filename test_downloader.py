@@ -22,6 +22,17 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(SCRIPT.normalize_quality_choice("720"), "720p")
         self.assertEqual(SCRIPT.normalize_quality_choice("1080"), "1080p")
         self.assertEqual(SCRIPT.normalize_quality_choice("best"), "best")
+        self.assertEqual(SCRIPT.normalize_quality_choice("320"), "320k")
+        self.assertEqual(SCRIPT.normalize_quality_choice("320k"), "320k")
+        self.assertEqual(SCRIPT.normalize_quality_choice("192"), "192k")
+        self.assertEqual(SCRIPT.normalize_quality_choice("192k"), "192k")
+        self.assertEqual(SCRIPT.normalize_audio_quality_choice("320k"), "320")
+        self.assertEqual(SCRIPT.normalize_audio_quality_choice("256k"), "256")
+        self.assertEqual(SCRIPT.normalize_audio_quality_choice("192"), "192")
+        self.assertEqual(SCRIPT.normalize_audio_quality_choice("128k"), "128")
+        self.assertEqual(SCRIPT.normalize_audio_quality_choice("best"), "320")
+        self.assertEqual(SCRIPT.normalize_audio_quality_choice(None), "320")
+        self.assertEqual(SCRIPT.normalize_audio_quality_choice("1080p"), "320")
         self.assertEqual(SCRIPT.normalize_po_token("abc"), "web.gvs+abc")
         self.assertEqual(SCRIPT.normalize_po_token("android.gvs+xyz"), "android.gvs+xyz")
         self.assertEqual(SCRIPT.normalize_po_token("web.gvs+xyz"), "web.gvs+xyz")
@@ -229,6 +240,62 @@ class DownloaderTests(unittest.TestCase):
             opts = captured["opts"]
             self.assertIn("mweb", opts["extractor_args"]["youtube"]["player_client"])
             self.assertNotIn("po_token", opts["extractor_args"]["youtube"])
+
+    def test_download_youtube_audio_quality_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video_dir = os.path.join(tmp, "videos")
+            audio_dir = os.path.join(tmp, "audio")
+            archive_json = os.path.join(audio_dir, "download_history.json")
+            archive_txt_audio = os.path.join(audio_dir, "archive_audio.txt")
+            archive_txt_video = os.path.join(video_dir, "archive_video.txt")
+            archive_txt_legacy = os.path.join(audio_dir, "archive.txt")
+
+            captured = {}
+
+            class DummyYDL:
+                def __init__(self, opts):
+                    captured["opts"] = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def download(self, _urls):
+                    return 0
+
+            with patch.object(SCRIPT, "VIDEO_DIR", video_dir), \
+                 patch.object(SCRIPT, "AUDIO_DIR", audio_dir), \
+                 patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", archive_txt_audio), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", archive_txt_video), \
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", archive_txt_legacy), \
+                 patch.object(SCRIPT, "convert_remaining_files", lambda *_: None), \
+                 patch.object(SCRIPT.yt_dlp, "YoutubeDL", DummyYDL):
+                SCRIPT.download_youtube(
+                    "https://example.com/watch?v=123",
+                    "2",
+                    {"quality": "192k"},
+                )
+                ffmpeg_pp = next(pp for pp in captured["opts"]["postprocessors"] if pp.get("key") == "FFmpegExtractAudio")
+                self.assertEqual(ffmpeg_pp["preferredquality"], "192")
+
+                SCRIPT.download_youtube(
+                    "https://example.com/channel/abc",
+                    "6",
+                    {"quality": "128k"},
+                )
+                ffmpeg_pp = next(pp for pp in captured["opts"]["postprocessors"] if pp.get("key") == "FFmpegExtractAudio")
+                self.assertEqual(ffmpeg_pp["preferredquality"], "128")
+
+                SCRIPT.download_youtube(
+                    "https://example.com/watch?v=123",
+                    "2",
+                    None,
+                )
+                ffmpeg_pp = next(pp for pp in captured["opts"]["postprocessors"] if pp.get("key") == "FFmpegExtractAudio")
+                self.assertEqual(ffmpeg_pp["preferredquality"], "320")
 
     def test_progress_hook_renders_bar_and_clears_on_finish(self):
         """Progress hook must write a bar on 'downloading' and clear the line on 'finished'."""
@@ -750,6 +817,9 @@ class DownloaderTests(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
                 html = resp.read().decode('utf-8')
                 self.assertIn("YouTube Downloader", html)
+                self.assertIn("updateQualityOptions", html)
+                self.assertIn("AUDIO_QUALITIES", html)
+                self.assertIn("320 kbps", html)
 
             # 2. GET /api/history
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/history") as resp:
