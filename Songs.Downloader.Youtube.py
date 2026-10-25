@@ -41,8 +41,25 @@ MEDIA_TYPE_VIDEO = "1"
 MEDIA_TYPE_AUDIO = "2"
 MEDIA_TYPE_PLAYLIST_VIDEO = "3"
 MEDIA_TYPE_PLAYLIST_AUDIO = "4"
+MEDIA_TYPE_CHANNEL_VIDEO = "5"
+MEDIA_TYPE_CHANNEL_AUDIO = "6"
 
-def resolve_media_type(audio=False, video=False, playlist=False):
+def is_channel_url(url):
+    """Return True for YouTube channel/user/handle URLs (not individual videos or playlists)."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url.strip())
+        if 'youtube.com' not in parsed.netloc:
+            return False
+        parts = [p for p in parsed.path.split('/') if p]
+        return bool(parts and (parts[0] in ('channel', 'user', 'c') or parts[0].startswith('@')))
+    except Exception:
+        return False
+
+def resolve_media_type(audio=False, video=False, playlist=False, channel=False):
+    if channel:
+        return MEDIA_TYPE_CHANNEL_AUDIO if audio else MEDIA_TYPE_CHANNEL_VIDEO
     if audio and not playlist:
         return MEDIA_TYPE_AUDIO
     if audio and playlist:
@@ -55,10 +72,12 @@ def resolve_media_type(audio=False, video=False, playlist=False):
 
 def prompt_interactive_download(default_url=None):
     url = default_url or input("Enter URL:\n>> ").strip()
-    media_type = input("\n1: Video | 2: Audio | 3: Playlist Video | 4: Playlist Audio\n>> ").strip()
+    media_type = input("\n1: Video | 2: Audio | 3: Playlist Video | 4: Playlist Audio | 5: Channel Video | 6: Channel Audio\n>> ").strip()
     return url, media_type
 
 def validate_args(args):
+    if getattr(args, 'channel', False) and getattr(args, 'playlist', False):
+        return False, "Cannot specify both --playlist and --channel."
     if getattr(args, 'delete', False):
         if not any([getattr(args, 'del_id', None), getattr(args, 'del_url', None), getattr(args, 'del_path', None)]):
             return False, "Provide one of --id, --url, or --path with --delete."
@@ -606,7 +625,7 @@ def download_youtube(url, media_type, options=None):
     archive_json = ARCHIVE_JSON
     history = load_archive(archive_json)
     history_entries = history['entries']
-    media_kind = 'audio' if media_type in ["2", "4"] else 'video'
+    media_kind = 'audio' if media_type in [MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_AUDIO, "2", "4", "6"] else 'video'
     verbosity = (options or {}).get('verbosity', VERBOSITY_NORMAL)
 
     def progress_hook(d):
@@ -679,8 +698,8 @@ def download_youtube(url, media_type, options=None):
 
     ydl_opts = {
         # For single-item downloads, fail loudly instead of silently keeping partial outputs.
-        # For playlists, continue with remaining entries.
-        'ignoreerrors': media_type in ["3", "4"],
+        # For playlists and channels, continue with remaining entries.
+        'ignoreerrors': media_type in [MEDIA_TYPE_PLAYLIST_VIDEO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_VIDEO, MEDIA_TYPE_CHANNEL_AUDIO, "3", "4", "5", "6"],
         'writethumbnail': True,
         'overwrites': False,
         # We still use the internal archive for speed, but our JSON will store the readable details
@@ -712,7 +731,7 @@ def download_youtube(url, media_type, options=None):
         ydl_opts['extractor_args']['youtube']['po_token'] = [po_token_arg]
 
     # Determine format based on media_type and optional quality flag
-    if media_type in ["1", "3"]:
+    if media_type in [MEDIA_TYPE_VIDEO, MEDIA_TYPE_PLAYLIST_VIDEO]:
         # Video download
         quality = normalize_quality_choice((options or {}).get('quality')) or '1080p'
         fmt = build_video_format_selector(quality)
@@ -720,26 +739,42 @@ def download_youtube(url, media_type, options=None):
             'format': fmt,
             'outtmpl': os.path.join(
                 path_video,
-                '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s' if media_type == "3" else '%(title)s.%(ext)s'
+                '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s' if media_type == MEDIA_TYPE_PLAYLIST_VIDEO else '%(title)s.%(ext)s'
             ),
             'merge_output_format': 'mp4',
-            'noplaylist': media_type == "1",
+            'noplaylist': media_type == MEDIA_TYPE_VIDEO,
         })
-    elif media_type in ["2", "4"]:
-        # Audio download
-        base_audio = 'bestaudio/best'
-        if options and options.get('quality'):
-            # Quality flag for audio can be ignored or mapped; we keep default
-            fmt = base_audio
-        else:
-            fmt = base_audio
+    elif media_type == MEDIA_TYPE_CHANNEL_VIDEO:
+        # Channel/user video download — group by channel name
+        quality = normalize_quality_choice((options or {}).get('quality')) or '1080p'
+        fmt = build_video_format_selector(quality)
         ydl_opts.update({
             'format': fmt,
+            'outtmpl': os.path.join(path_video, '%(channel)s/%(title)s.%(ext)s'),
+            'merge_output_format': 'mp4',
+            'noplaylist': False,
+        })
+    elif media_type in [MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO]:
+        # Audio download
+        ydl_opts.update({
+            'format': 'bestaudio/best',
             'outtmpl': os.path.join(
                 path_audio,
-                '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s' if media_type == "4" else '%(title)s.%(ext)s'
+                '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s' if media_type == MEDIA_TYPE_PLAYLIST_AUDIO else '%(title)s.%(ext)s'
             ),
-            'noplaylist': media_type == "2",
+            'noplaylist': media_type == MEDIA_TYPE_AUDIO,
+        })
+        ydl_opts['postprocessors'].insert(0, {
+            'key': 'FFmpegExtractAudio',
+            'preferredcodec': 'mp3',
+            'preferredquality': '320',
+        })
+    elif media_type == MEDIA_TYPE_CHANNEL_AUDIO:
+        # Channel/user audio download — group by channel name
+        ydl_opts.update({
+            'format': 'bestaudio/best',
+            'outtmpl': os.path.join(path_audio, '%(channel)s/%(title)s.%(ext)s'),
+            'noplaylist': False,
         })
         ydl_opts['postprocessors'].insert(0, {
             'key': 'FFmpegExtractAudio',
@@ -765,6 +800,7 @@ def parse_args(args=None):
     group.add_argument('-a', '--audio', action='store_true', help='Download single track audio (MP3 with embedded cover art)')
     group.add_argument('-v', '--video', action='store_true', help='Download single video (MP4 with embedded cover art metadata)')
     parser.add_argument('-p', '--playlist', action='store_true', help='Treat URL as a playlist (downloads all tracks/videos into a playlist folder)')
+    parser.add_argument('-c', '--channel', action='store_true', help='Treat URL as a channel or user page (downloads all videos/audio into a channel-named folder)')
     parser.add_argument('-b', '--batch-file', help='Path to a text file containing YouTube URLs (one per line) for batch download')
     parser.add_argument('-o', '--output-dir', help='Custom directory to save downloaded media files (overrides default folders)')
     parser.add_argument('-q', '--quality', choices=['1080p', '720p', 'best', '1080', '720'], help='Preferred video quality format (default: 1080p with fallback to 720p)')
@@ -897,6 +933,7 @@ def main(argv=None):
         getattr(args, 'audio', False),
         getattr(args, 'video', False),
         getattr(args, 'playlist', False),
+        getattr(args, 'channel', False),
     )
 
     batch_file = getattr(args, 'batch_file', None)

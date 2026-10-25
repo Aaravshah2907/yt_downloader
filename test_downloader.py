@@ -32,11 +32,23 @@ class DownloaderTests(unittest.TestCase):
         self.assertTrue(SCRIPT.is_media_path("/tmp/a.mp4"))
         self.assertFalse(SCRIPT.is_media_path("/tmp/a.jpg"))
 
+    def test_is_channel_url(self):
+        self.assertTrue(SCRIPT.is_channel_url("https://www.youtube.com/@Veritasium"))
+        self.assertTrue(SCRIPT.is_channel_url("https://www.youtube.com/channel/UC123456789"))
+        self.assertTrue(SCRIPT.is_channel_url("https://www.youtube.com/user/RickAstleyVEVO"))
+        self.assertTrue(SCRIPT.is_channel_url("https://www.youtube.com/c/CreatorName"))
+        self.assertFalse(SCRIPT.is_channel_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        self.assertFalse(SCRIPT.is_channel_url("https://www.youtube.com/playlist?list=PL12345"))
+        self.assertFalse(SCRIPT.is_channel_url("https://youtu.be/dQw4w9WgXcQ"))
+        self.assertFalse(SCRIPT.is_channel_url(None))
+
     def test_resolve_media_type(self):
         self.assertEqual(SCRIPT.resolve_media_type(audio=True, video=False, playlist=False), SCRIPT.MEDIA_TYPE_AUDIO)
         self.assertEqual(SCRIPT.resolve_media_type(audio=True, video=False, playlist=True), SCRIPT.MEDIA_TYPE_PLAYLIST_AUDIO)
         self.assertEqual(SCRIPT.resolve_media_type(audio=False, video=True, playlist=False), SCRIPT.MEDIA_TYPE_VIDEO)
         self.assertEqual(SCRIPT.resolve_media_type(audio=False, video=True, playlist=True), SCRIPT.MEDIA_TYPE_PLAYLIST_VIDEO)
+        self.assertEqual(SCRIPT.resolve_media_type(audio=True, channel=True), SCRIPT.MEDIA_TYPE_CHANNEL_AUDIO)
+        self.assertEqual(SCRIPT.resolve_media_type(video=True, channel=True), SCRIPT.MEDIA_TYPE_CHANNEL_VIDEO)
         self.assertIsNone(SCRIPT.resolve_media_type(audio=False, video=False, playlist=False))
 
     def test_resolve_output_dir(self):
@@ -64,9 +76,12 @@ class DownloaderTests(unittest.TestCase):
         self.assertIsNone(token)
 
     def test_validate_args(self):
-        valid, _ = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": None, "batch_file": None, "url": None})())
+        valid, _ = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": None, "batch_file": None, "url": None, "channel": False, "playlist": False})())
         self.assertTrue(valid)
-        invalid_del, msg1 = SCRIPT.validate_args(type("Args", (), {"delete": True, "del_id": None, "del_url": None, "del_path": None, "prune_min_kb": None, "batch_file": None, "url": None})())
+        invalid_channel_playlist, msg0 = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": None, "batch_file": None, "url": None, "channel": True, "playlist": True})())
+        self.assertFalse(invalid_channel_playlist)
+        self.assertIn("Cannot specify both --playlist and --channel", msg0)
+        invalid_del, msg1 = SCRIPT.validate_args(type("Args", (), {"delete": True, "del_id": None, "del_url": None, "del_path": None, "prune_min_kb": None, "batch_file": None, "url": None, "channel": False, "playlist": False})())
         self.assertFalse(invalid_del)
         self.assertIn("Provide one of --id, --url, or --path", msg1)
         invalid_prune, msg2 = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": 10, "prune_history": False, "batch_file": None, "url": None})())
@@ -371,6 +386,48 @@ class DownloaderTests(unittest.TestCase):
             self.assertFalse(opts["noplaylist"])
             self.assertIn("%(playlist_index)03d - %(title)s.%(ext)s", opts["outtmpl"])
             self.assertIn({'key': 'EmbedThumbnail', 'already_have_thumbnail': False}, opts["postprocessors"])
+
+    def test_download_youtube_channel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video_dir = os.path.join(tmp, "videos")
+            audio_dir = os.path.join(tmp, "audio")
+            archive_json = os.path.join(audio_dir, "download_history.json")
+            archive_txt_audio = os.path.join(audio_dir, "archive_audio.txt")
+            archive_txt_video = os.path.join(video_dir, "archive_video.txt")
+            archive_txt_legacy = os.path.join(audio_dir, "archive.txt")
+
+            captured = {}
+
+            class DummyYDL:
+                def __init__(self, opts):
+                    captured["opts"] = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def download(self, _urls):
+                    return 0
+
+            with patch.object(SCRIPT, "VIDEO_DIR", video_dir), \
+                 patch.object(SCRIPT, "AUDIO_DIR", audio_dir), \
+                 patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", archive_txt_audio), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", archive_txt_video), \
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", archive_txt_legacy), \
+                 patch.object(SCRIPT.yt_dlp, "YoutubeDL", DummyYDL):
+                SCRIPT.download_youtube(
+                    "https://www.youtube.com/@SomeChannel",
+                    SCRIPT.MEDIA_TYPE_CHANNEL_VIDEO,
+                    {"quality": "1080p"},
+                )
+
+            opts = captured["opts"]
+            self.assertTrue(opts["ignoreerrors"])
+            self.assertFalse(opts["noplaylist"])
+            self.assertIn("%(channel)s/%(title)s.%(ext)s", opts["outtmpl"])
 
     def test_prune_history_removes_stale_entries_and_updates_archive_txt(self):
         with tempfile.TemporaryDirectory() as tmp:

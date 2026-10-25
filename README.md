@@ -7,6 +7,7 @@ A python-based YouTube downloader leveraging `yt-dlp` to download single videos,
 - **Single Audio Download**: Downloads best audio and converts to 320kbps MP3 with embedded cover art thumbnail and metadata.
 - **Single Video Download**: Downloads high quality MP4 (default 1080p, configurable to 720p or best) with embedded cover art metadata.
 - **Playlist Downloads**: Supports downloading full playlists for both audio (`-a -p`) and video (`-v -p`) into dedicated playlist folders.
+- **Channel & User Downloads**: Supports downloading full channels or user pages (`-a -c` or `-v -c`) organized by channel name.
 - **Batch Processing**: Download a list of URLs from a text file using `-b / --batch-file`.
 - **Configurable Output Directory**: Save downloads to any folder using `-o / --output-dir` (or `YT_DOWNLOAD_DIR` env variable).
 - **Metadata Preview**: Inspect video or playlist details without downloading using `--info` (supports `--json`).
@@ -28,7 +29,7 @@ pip install -r requirements.txt
 ### Command Line Flags
 
 ```
-usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-b BATCH_FILE] [-o OUTPUT_DIR]
+usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o OUTPUT_DIR]
                                    [-q {1080p,720p,best,1080,720}] [--po-token PO_TOKEN]
                                    [--auto-po-token] [--dry-run] [--quiet | --verbose]
                                    [-d | --list-history | --prune-history] [--id DEL_ID]
@@ -55,12 +56,17 @@ usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-b BATCH_FILE] [-o OUTPU
    python3 Songs.Downloader.Youtube.py -a -p -o ~/Music/Albums "https://www.youtube.com/playlist?list=EXAMPLE"
    ```
 
-4. **Batch Download from File**:
+4. **Download All Videos from a Channel / User**:
+   ```bash
+   python3 Songs.Downloader.Youtube.py -v -c "https://www.youtube.com/@ChannelHandle"
+   ```
+
+5. **Batch Download from File**:
    ```bash
    python3 Songs.Downloader.Youtube.py -a -b urls.txt
    ```
 
-5. **Preview Video or Playlist Metadata (without downloading)**:
+6. **Preview Video or Playlist Metadata (without downloading)**:
    ```bash
    python3 Songs.Downloader.Youtube.py --info "https://www.youtube.com/watch?v=EXAMPLE"
    python3 Songs.Downloader.Youtube.py --info --json "https://www.youtube.com/watch?v=EXAMPLE"
