@@ -64,7 +64,27 @@ def validate_args(args):
             return False, "Provide one of --id, --url, or --path with --delete."
     if getattr(args, 'prune_min_kb', None) is not None and not getattr(args, 'prune_history', False):
         return False, "--prune-min-kb requires --prune-history."
+    if getattr(args, 'batch_file', None):
+        expanded = expand_path(args.batch_file)
+        if not os.path.isfile(expanded):
+            return False, f"Batch file does not exist: {args.batch_file}"
+        if getattr(args, 'url', None):
+            return False, "Cannot specify both a positional URL and --batch-file."
     return True, ""
+
+def load_batch_urls(file_path):
+    if not file_path:
+        return []
+    expanded = expand_path(file_path)
+    if not os.path.isfile(expanded):
+        return []
+    urls = []
+    with open(expanded, 'r', encoding='utf-8') as f:
+        for line in f:
+            stripped = line.strip()
+            if stripped and not stripped.startswith('#'):
+                urls.append(stripped)
+    return urls
 
 def resolve_output_dir(media_kind, custom_dir=None):
     if custom_dir:
@@ -664,6 +684,7 @@ def parse_args(args=None):
     group.add_argument('-a', '--audio', action='store_true', help='Download single track audio (MP3 with embedded cover art)')
     group.add_argument('-v', '--video', action='store_true', help='Download single video (MP4 with embedded cover art metadata)')
     parser.add_argument('-p', '--playlist', action='store_true', help='Treat URL as a playlist (downloads all tracks/videos into a playlist folder)')
+    parser.add_argument('-b', '--batch-file', help='Path to a text file containing YouTube URLs (one per line) for batch download')
     parser.add_argument('-o', '--output-dir', help='Custom directory to save downloaded media files (overrides default folders)')
     parser.add_argument('-q', '--quality', choices=['1080p', '720p', 'best', '1080', '720'], help='Preferred video quality format (default: 1080p with fallback to 720p)')
     parser.add_argument('--po-token', help='PO token as CLIENT.CONTEXT+TOKEN (e.g. web.gvs+... or android.gvs+...)')
@@ -790,10 +811,16 @@ def main(argv=None):
         getattr(args, 'playlist', False),
     )
 
+    batch_file = getattr(args, 'batch_file', None)
+
     if not media_type:
-        url, media_type = prompt_interactive_download(getattr(args, 'url', None))
+        if batch_file:
+            _, media_type = prompt_interactive_download(default_url="batch")
+            url = None
+        else:
+            url, media_type = prompt_interactive_download(getattr(args, 'url', None))
     else:
-        url = getattr(args, 'url', None) or input("Enter URL:\n>> ").strip()
+        url = None if batch_file else (getattr(args, 'url', None) or input("Enter URL:\n>> ").strip())
 
     options = {}
     if getattr(args, 'output_dir', None):
@@ -803,6 +830,27 @@ def main(argv=None):
     if po_token:
         options["po_token"] = po_token
     options["verbosity"] = verbosity
+
+    if batch_file:
+        urls = load_batch_urls(batch_file)
+        if not urls:
+            print(f"No valid URLs found in batch file: {batch_file}", file=sys.stderr)
+            return 1
+        if verbosity >= VERBOSITY_NORMAL:
+            print(f"[*] Found {len(urls)} URLs in batch file: {batch_file}")
+        failed = 0
+        for idx, u in enumerate(urls, 1):
+            if verbosity >= VERBOSITY_NORMAL:
+                print(f"\n[*] [{idx}/{len(urls)}] Processing batch item: {u}")
+            success = download_youtube(u, media_type, options if options else None)
+            if success is False:
+                failed += 1
+        if failed > 0:
+            print(f"\n[!] Batch download completed with {failed} failure(s).", file=sys.stderr)
+            return 1
+        if verbosity >= VERBOSITY_NORMAL:
+            print(f"\n[*] Successfully processed all {len(urls)} batch URLs.")
+        return 0
 
     success = download_youtube(url, media_type, options if options else None)
     return 0 if success is not False else 1

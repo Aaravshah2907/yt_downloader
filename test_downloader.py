@@ -64,14 +64,32 @@ class DownloaderTests(unittest.TestCase):
         self.assertIsNone(token)
 
     def test_validate_args(self):
-        valid, _ = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": None})())
+        valid, _ = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": None, "batch_file": None, "url": None})())
         self.assertTrue(valid)
-        invalid_del, msg1 = SCRIPT.validate_args(type("Args", (), {"delete": True, "del_id": None, "del_url": None, "del_path": None, "prune_min_kb": None})())
+        invalid_del, msg1 = SCRIPT.validate_args(type("Args", (), {"delete": True, "del_id": None, "del_url": None, "del_path": None, "prune_min_kb": None, "batch_file": None, "url": None})())
         self.assertFalse(invalid_del)
         self.assertIn("Provide one of --id, --url, or --path", msg1)
-        invalid_prune, msg2 = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": 10, "prune_history": False})())
+        invalid_prune, msg2 = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": 10, "prune_history": False, "batch_file": None, "url": None})())
         self.assertFalse(invalid_prune)
         self.assertIn("--prune-min-kb requires --prune-history", msg2)
+        invalid_batch, msg3 = SCRIPT.validate_args(type("Args", (), {"delete": False, "prune_min_kb": None, "batch_file": "/nonexistent_batch_path.txt", "url": None})())
+        self.assertFalse(invalid_batch)
+        self.assertIn("Batch file does not exist", msg3)
+
+    def test_load_batch_urls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            batch_path = os.path.join(tmp, "urls.txt")
+            with open(batch_path, "w", encoding="utf-8") as f:
+                f.write("# Sample comment\n")
+                f.write("https://www.youtube.com/watch?v=1\n\n")
+                f.write("   # Indented comment\n")
+                f.write("https://www.youtube.com/watch?v=2\n")
+            urls = SCRIPT.load_batch_urls(batch_path)
+            self.assertEqual(urls, [
+                "https://www.youtube.com/watch?v=1",
+                "https://www.youtube.com/watch?v=2",
+            ])
+            self.assertEqual(SCRIPT.load_batch_urls("/nonexistent.txt"), [])
 
     def test_history_normalization_ignores_non_media_files(self):
         normalized = SCRIPT._normalize_entry("abc123", {
