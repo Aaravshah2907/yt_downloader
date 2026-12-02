@@ -703,6 +703,88 @@ def convert_remaining_files(directory, target_ext):
                 if res.returncode == 0: os.remove(input_path)
             except: pass
 
+NOISE_SUFFIX_RE = re.compile(
+    r'\s*[\(\[]\s*(?:Official\s+(?:Music\s+)?(?:Video|Visualizer|Audio|Lyric\s+Video)|Lyrics?|Audio|HD|4K\s+Remaster)\s*[\)\]]\s*',
+    re.IGNORECASE,
+)
+COVER_BY_RE = re.compile(
+    r'^(?P<title>.+?)\s+by\s+(?P<orig>.+?)\s*[|｜]\s*cover\s+by\s+(?P<cover>.+?)$',
+    re.IGNORECASE,
+)
+SERIES_OST_RE = re.compile(
+    r'\s*[|｜]\s*(?P<series>(?:The\s+)?(?:Stormlight\s+Archive|Mistborn|Tress\s+of\s+the\s+Emerald\s+Sea|Elantris|Warbreaker|Cosmere)[^|｜]*?)\s*(?:\(OST\))?(?=\s*(?:[|｜]|$))',
+    re.IGNORECASE,
+)
+
+
+def parse_music_metadata(raw_title, uploader=None, playlist_title=None):
+    """Infer clean rmpc-standard tags (title, artist, album, album_artist, composer) from YouTube metadata."""
+    title = NOISE_SUFFIX_RE.sub(' ', (raw_title or '').replace('｜', '|')).strip()
+    artist = (uploader or '').strip()
+    album = (playlist_title or '').strip()
+    album_artist = ''
+    composer = ''
+
+    cover_m = COVER_BY_RE.match(title)
+    if cover_m:
+        title = cover_m.group('title').strip()
+        artist = cover_m.group('orig').strip()
+        composer = cover_m.group('cover').strip()
+        album = album or 'Cover Song'
+        album_artist = 'Various Artists'
+        return {'title': title, 'artist': artist, 'album': album, 'album_artist': album_artist, 'composer': composer}
+
+    series_m = SERIES_OST_RE.search(title)
+    if series_m:
+        raw_series = re.sub(r'\s*\(OST\)\s*$', '', series_m.group('series'), flags=re.IGNORECASE).strip()
+        title = SERIES_OST_RE.sub('', title).strip(' |:-')
+        if not album:
+            album = raw_series
+
+    if ' - ' in title:
+        left, right = title.split(' - ', 1)
+        if left.strip() and right.strip():
+            artist = left.strip()
+            title = right.strip()
+
+    if not album:
+        album = 'Singles'
+    if not album_artist:
+        album_artist = 'Various Artists' if album in ('Singles', 'Cover Song') else (artist or 'Various Artists')
+
+    return {'title': title, 'artist': artist, 'album': album, 'album_artist': album_artist, 'composer': composer}
+
+
+def _apply_standard_audio_tags(filepath, info):
+    """Losslessly normalize audio file ID3/container tags using ffmpeg -c copy."""
+    if not filepath or not os.path.exists(filepath) or not check_ffmpeg_available():
+        return False
+    meta = parse_music_metadata(
+        info.get('title') or os.path.splitext(os.path.basename(filepath))[0],
+        uploader=info.get('artist') or info.get('channel') or info.get('uploader'),
+        playlist_title=info.get('playlist_title'),
+    )
+    ext = os.path.splitext(filepath)[1]
+    tmp_path = f"{filepath}.tagtmp{ext}"
+    cmd = ['ffmpeg', '-y', '-i', filepath, '-c', 'copy', '-map_metadata', '0']
+    for key in ('title', 'artist', 'album', 'album_artist', 'composer'):
+        val = meta.get(key)
+        if val:
+            cmd.extend(['-metadata', f'{key}={val}'])
+    cmd.append(tmp_path)
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode == 0 and os.path.exists(tmp_path):
+            os.replace(tmp_path, filepath)
+            return True
+    except Exception:
+        pass
+    if os.path.exists(tmp_path):
+        try: os.remove(tmp_path)
+        except Exception: pass
+    return False
+
+
 def _write_mpd_playlist(playlist_title, file_paths, audio_root=AUDIO_DIR, playlist_dir=MPD_PLAYLIST_DIR):
     """Write an .m3u playlist for MPD/rmpc when tracks are downloaded into a playlist."""
     if not playlist_title or not file_paths or not playlist_dir or not os.path.isdir(playlist_dir):
@@ -824,6 +906,8 @@ def download_youtube(url, media_type, options=None):
             if d.get('postprocessor') == 'EmbedThumbnail':
                 filename = info.get('filepath') or info.get('_filename')
                 if filename:
+                    if media_kind == 'audio':
+                        _apply_standard_audio_tags(filename, info)
                     base = os.path.splitext(filename)[0]
                     for ext in ['.info.json', '.jpg', '.webp', '.png', '.jpeg', '.description']:
                         f_path = base + ext

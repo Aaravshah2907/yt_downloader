@@ -914,6 +914,33 @@ class DownloaderTests(unittest.TestCase):
                 mock_run.assert_called_once()
                 self.assertEqual(mock_run.call_args[0][0], ["rmpc", "update"])
 
+    def test_parse_music_metadata_standard_rules(self):
+        cover = SCRIPT.parse_music_metadata(
+            "A Thousand Years by Christina Perri | cover by Jada Facer ft. Kyson Facer",
+            uploader="Acoustic Channel",
+        )
+        self.assertEqual(cover["title"], "A Thousand Years")
+        self.assertEqual(cover["artist"], "Christina Perri")
+        self.assertEqual(cover["album"], "Cover Song")
+        self.assertEqual(cover["album_artist"], "Various Artists")
+        self.assertEqual(cover["composer"], "Jada Facer ft. Kyson Facer")
+
+        cosmere = SCRIPT.parse_music_metadata(
+            "ANIMAL | The Stormlight Archive (OST) | Dalinar's Theme",
+            uploader="Alezeia",
+        )
+        self.assertEqual(cosmere["album"], "The Stormlight Archive")
+        self.assertNotIn("(OST)", cosmere["title"])
+
+        single = SCRIPT.parse_music_metadata(
+            "Ashe - Lasso The Moon (Official Visualizer)",
+            uploader="Ashe",
+            playlist_title="The Girl Of Your Dreams",
+        )
+        self.assertEqual(single["title"], "Lasso The Moon")
+        self.assertEqual(single["artist"], "Ashe")
+        self.assertEqual(single["album"], "The Girl Of Your Dreams")
+
 
 if __name__ == "__main__":
     unittest.main()
