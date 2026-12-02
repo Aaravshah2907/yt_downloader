@@ -855,6 +855,65 @@ class DownloaderTests(unittest.TestCase):
                 SCRIPT.parse_args()
             self.assertEqual(cm.exception.code, 0)
 
+    def test_audio_codec_metadata_and_square_art_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video_dir = os.path.join(tmp, "videos")
+            audio_dir = os.path.join(tmp, "audio")
+            captured = {}
+
+            class DummyYDL:
+                def __init__(self, opts):
+                    captured["opts"] = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def download(self, _urls):
+                    return 0
+
+            with patch.object(SCRIPT, "VIDEO_DIR", video_dir), \
+                 patch.object(SCRIPT, "AUDIO_DIR", audio_dir), \
+                 patch.object(SCRIPT, "ARCHIVE_JSON", os.path.join(audio_dir, "download_history.json")), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", os.path.join(audio_dir, "archive_audio.txt")), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", os.path.join(video_dir, "archive_video.txt")), \
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", os.path.join(audio_dir, "archive.txt")), \
+                 patch.object(SCRIPT, "_refresh_mpd_database"), \
+                 patch.object(SCRIPT.yt_dlp, "YoutubeDL", DummyYDL):
+                SCRIPT.download_youtube(
+                    "https://example.com/watch?v=123",
+                    "2",
+                    {"quality": "192k", "codec": "opus"},
+                )
+
+            opts = captured["opts"]
+            ffmpeg_pp = next(pp for pp in opts["postprocessors"] if pp.get("key") == "FFmpegExtractAudio")
+            self.assertEqual(ffmpeg_pp["preferredcodec"], "opus")
+            self.assertTrue(any(pp.get("key") == "MetadataParser" for pp in opts["postprocessors"]))
+            self.assertIn("EmbedThumbnail+ffmpeg_o", opts["postprocessor_args"])
+
+    def test_write_mpd_playlist_and_refresh_mpd_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_dir = os.path.join(tmp, "Yt-Music")
+            playlist_dir = os.path.join(tmp, "mpd_playlists")
+            os.makedirs(os.path.join(audio_dir, "Cosmere"), exist_ok=True)
+            os.makedirs(playlist_dir, exist_ok=True)
+            track = os.path.join(audio_dir, "Cosmere", "001 - Kaladin.mp3")
+
+            m3u = SCRIPT._write_mpd_playlist("Cosmere: OST", [track], audio_root=audio_dir, playlist_dir=playlist_dir)
+            self.assertIsNotNone(m3u)
+            self.assertTrue(m3u.endswith("Cosmere. OST.m3u"))
+            with open(m3u, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), os.path.join("Yt-Music", "Cosmere", "001 - Kaladin.mp3"))
+
+            with patch.object(SCRIPT.shutil, "which", return_value="/opt/homebrew/bin/rmpc"), \
+                 patch.object(SCRIPT.subprocess, "run") as mock_run:
+                SCRIPT._refresh_mpd_database()
+                mock_run.assert_called_once()
+                self.assertEqual(mock_run.call_args[0][0], ["rmpc", "update"])
+
 
 if __name__ == "__main__":
     unittest.main()

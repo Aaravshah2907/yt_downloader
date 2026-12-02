@@ -26,6 +26,8 @@ def expand_path(path):
 
 VIDEO_DIR = expand_path('~/Documents/Personal/Yt-Videos/')
 AUDIO_DIR = expand_path('~/Documents/Personal/Yt-Music/')
+MPD_PLAYLIST_DIR = expand_path('~/Documents/Personal/mpd/playlists/')
+AUDIO_CODECS = ('mp3', 'm4a', 'opus')
 ARCHIVE_JSON = os.path.join(AUDIO_DIR, 'download_history.json')
 ARCHIVE_TXT_AUDIO = os.path.join(AUDIO_DIR, 'archive_audio.txt')
 ARCHIVE_TXT_VIDEO = os.path.join(VIDEO_DIR, 'archive_video.txt')
@@ -701,6 +703,37 @@ def convert_remaining_files(directory, target_ext):
                 if res.returncode == 0: os.remove(input_path)
             except: pass
 
+def _write_mpd_playlist(playlist_title, file_paths, audio_root=AUDIO_DIR, playlist_dir=MPD_PLAYLIST_DIR):
+    """Write an .m3u playlist for MPD/rmpc when tracks are downloaded into a playlist."""
+    if not playlist_title or not file_paths or not playlist_dir or not os.path.isdir(playlist_dir):
+        return None
+    safe_name = sanitize_filename(playlist_title)
+    m3u_path = os.path.join(playlist_dir, f"{safe_name}.m3u")
+    lines = []
+    for fpath in file_paths:
+        if not fpath:
+            continue
+        try:
+            rel = os.path.relpath(fpath, audio_root)
+            lines.append(os.path.join("Yt-Music", rel) if not rel.startswith("..") else fpath)
+        except ValueError:
+            lines.append(fpath)
+    if not lines:
+        return None
+    with open(m3u_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return m3u_path
+
+
+def _refresh_mpd_database():
+    """Trigger an MPD database update via rmpc if installed (non-fatal)."""
+    if shutil.which("rmpc"):
+        try:
+            subprocess.run(["rmpc", "update"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+
 def download_youtube(url, media_type, options=None):
     """Download YouTube content.
     `options` may include {'quality': '1080p'/'720p' or '320k'/'192k', 'output_dir': str} to override format/destination.
@@ -749,6 +782,9 @@ def download_youtube(url, media_type, options=None):
         elif status == 'error':
             print()  # newline after interrupted progress
 
+    playlist_tracks = []
+    playlist_title_ref = [None]
+
     def cleanup_hook(d):
         if d['status'] == 'finished':
             # Update JSON history once finished
@@ -779,8 +815,13 @@ def download_youtube(url, media_type, options=None):
                     'webpage_url': info.get('webpage_url') or existing.get('webpage_url'),
                 }
                 save_archive(archive_json, history)
+                if media_type == MEDIA_TYPE_PLAYLIST_AUDIO and primary_file:
+                    if info.get('playlist_title') and not playlist_title_ref[0]:
+                        playlist_title_ref[0] = info.get('playlist_title')
+                    if primary_file not in playlist_tracks:
+                        playlist_tracks.append(primary_file)
 
-            if d.get('postprocessor') == 'FFmpegMetadata':
+            if d.get('postprocessor') == 'EmbedThumbnail':
                 filename = info.get('filepath') or info.get('_filename')
                 if filename:
                     base = os.path.splitext(filename)[0]
@@ -848,39 +889,52 @@ def download_youtube(url, media_type, options=None):
             'merge_output_format': 'mp4',
             'noplaylist': False,
         })
-    elif media_type in [MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO]:
-        # Audio download
+    elif media_type in [MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_AUDIO]:
         audio_quality = normalize_audio_quality_choice((options or {}).get('quality'))
-        ydl_opts.update({
-            'format': 'bestaudio/best',
-            'outtmpl': os.path.join(
+        audio_codec = (options or {}).get('codec') or 'mp3'
+        if audio_codec not in AUDIO_CODECS:
+            audio_codec = 'mp3'
+        if media_type == MEDIA_TYPE_CHANNEL_AUDIO:
+            outtmpl = os.path.join(path_audio, '%(channel)s/%(title)s.%(ext)s')
+            noplaylist = False
+        else:
+            outtmpl = os.path.join(
                 path_audio,
                 '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s' if media_type == MEDIA_TYPE_PLAYLIST_AUDIO else '%(title)s.%(ext)s'
-            ),
-            'noplaylist': media_type == MEDIA_TYPE_AUDIO,
-        })
-        ydl_opts['postprocessors'].insert(0, {
-            'key': 'FFmpegExtractAudio',
-            'preferredcodec': 'mp3',
-            'preferredquality': audio_quality,
-        })
-    elif media_type == MEDIA_TYPE_CHANNEL_AUDIO:
-        # Channel/user audio download — group by channel name
-        audio_quality = normalize_audio_quality_choice((options or {}).get('quality'))
+            )
+            noplaylist = (media_type == MEDIA_TYPE_AUDIO)
         ydl_opts.update({
             'format': 'bestaudio/best',
-            'outtmpl': os.path.join(path_audio, '%(channel)s/%(title)s.%(ext)s'),
-            'noplaylist': False,
+            'outtmpl': outtmpl,
+            'noplaylist': noplaylist,
+            # Square-crop 16:9 YouTube thumbnails so rmpc's AlbumArt pane renders 1:1 covers cleanly.
+            'postprocessor_args': {
+                'EmbedThumbnail+ffmpeg_o': ['-vf', "crop='min(iw,ih)':'min(iw,ih)'"],
+            },
         })
         ydl_opts['postprocessors'].insert(0, {
             'key': 'FFmpegExtractAudio',
-            'preferredcodec': 'mp3',
+            'preferredcodec': audio_codec,
             'preferredquality': audio_quality,
+        })
+        # Populate album/track/album_artist tags for rmpc's Albums and Album Artists tabs.
+        ydl_opts['postprocessors'].append({
+            'key': 'MetadataParser',
+            'when': 'pre_process',
+            'actions': [
+                (yt_dlp.postprocessor.metadataparser.MetadataParserPP.Actions.INTERPRET, 'playlist_title', '%(album)s'),
+                (yt_dlp.postprocessor.metadataparser.MetadataParserPP.Actions.INTERPRET, 'playlist_index', '%(track_number)s'),
+                (yt_dlp.postprocessor.metadataparser.MetadataParserPP.Actions.INTERPRET, 'channel', '%(album_artist)s'),
+            ],
         })
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
+        if media_type == MEDIA_TYPE_PLAYLIST_AUDIO and not custom_dir:
+            _write_mpd_playlist(playlist_title_ref[0], playlist_tracks, audio_root=path_audio)
+        if media_kind == 'audio':
+            _refresh_mpd_database()
         if verbosity >= VERBOSITY_NORMAL:
             print('\n[*] Download sequence completed.')
         return True
@@ -1398,6 +1452,12 @@ def parse_args(args=None):
         choices=['1080p', '720p', 'best', '1080', '720', '320k', '256k', '192k', '128k', '320', '256', '192', '128'],
         help='Preferred video resolution (1080p, 720p, best) or audio bitrate (320k, 256k, 192k, 128k)'
     )
+    parser.add_argument(
+        '--codec',
+        choices=list(AUDIO_CODECS),
+        default='mp3',
+        help='Preferred audio codec for audio downloads (default: mp3)'
+    )
     parser.add_argument('--po-token', help='PO token as CLIENT.CONTEXT+TOKEN (e.g. web.gvs+... or android.gvs+...)')
     parser.add_argument('--auto-po-token', action='store_true', help='Automatically fetch an Android PO token using yt-dlp to bypass bot detection')
     parser.add_argument('--dry-run', action='store_true', help='Preview delete or prune history changes without deleting files or modifying history')
@@ -1558,6 +1618,8 @@ def main(argv=None):
         options["output_dir"] = args.output_dir
     if getattr(args, 'quality', None):
         options["quality"] = normalize_quality_choice(args.quality)
+    if getattr(args, 'codec', None) and args.codec != 'mp3':
+        options["codec"] = args.codec
     if po_token:
         options["po_token"] = po_token
     options["verbosity"] = verbosity
