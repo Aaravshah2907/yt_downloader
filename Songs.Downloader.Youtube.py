@@ -712,9 +712,14 @@ def convert_remaining_files(directory, target_ext):
             except: pass
 
 NOISE_SUFFIX_RE = re.compile(
-    r'\s*(?:[\(\[]\s*(?:Official\s+(?:Music\s+)?(?:Video|Visualizer|Audio|Lyric\s+Video)|Lyrics?|Audio|Visualizer|HD|HQ|Full|Explicit|Clean|4K\s+Remaster|Remastered(?:\s+\d{4})?)\s*[\)\]]|[|｜]\s*(?:Lyrics?|Official\s+(?:Video|Audio|Visualizer))(?=\s*(?:[|｜]|$)))',
+    r'\s*(?:[\(\[]\s*(?:Official\s+(?:Music\s+)?(?:Video|Visualizer|Audio|Lyric\s+Video)|Lyrics?|Lyric|Audio|Music\s+Video|Visualizer|HD|HQ|4K(?:\s+Remaster)?|Full|Explicit|Clean|AMV|Remaster(?:ed)?(?:\s+\d{4})?)\s*[\)\]]|【[^】]*】|「AMV」|[|｜]\s*(?:Lyrics?|Official\s+(?:Video|Audio|Visualizer))(?=\s*(?:[|｜]|$)))',
     re.IGNORECASE,
 )
+LEADING_TRACK_RE = re.compile(r'^\d{1,3}\s*[-.]\s+')
+GENERIC_UPLOADERS = frozenset({
+    '7clouds', 'crunchyroll', 'onegai amv', 'jamong', 'l', 'vibe music', 'latinhype',
+})
+BY_STOPWORDS = frozenset({'step', 'day', 'night', 'side', 'hand', 'heart', 'one', 'far', 'little'})
 COVER_BY_RE = re.compile(
     r'^(?P<title>.+?)\s+by\s+(?P<orig>.+?)\s*[|｜]\s*cover\s+by\s+(?P<cover>.+?)$',
     re.IGNORECASE,
@@ -732,14 +737,16 @@ ANIME_OPED_RE = re.compile(
     re.IGNORECASE,
 )
 TITLE_BY_ARTIST_RE = re.compile(
-    r'^(?P<title>.+?)\s+by\s+(?P<artist>[A-Z0-9][^\(\[\|]+?)\s*$'
+    r'^(?P<title>.{3,}?)\s+by\s+(?P<artist>[A-Z][^\(\[\|]+?)\s*$'
 )
 
 
 def parse_music_metadata(raw_title, uploader=None, playlist_title=None):
     """Infer clean rmpc-standard tags (title, artist, album, album_artist, composer) from YouTube metadata."""
     title = NOISE_SUFFIX_RE.sub(' ', (raw_title or '').replace('｜', '|').replace('：', ':')).strip()
-    artist = (uploader or '').strip()
+    title = LEADING_TRACK_RE.sub('', title).strip()
+    raw_uploader = (uploader or '').strip()
+    artist = '' if raw_uploader.lower() in GENERIC_UPLOADERS else raw_uploader
     album = (playlist_title or '').strip()
     album_artist = ''
     composer = ''
@@ -783,7 +790,7 @@ def parse_music_metadata(raw_title, uploader=None, playlist_title=None):
         show = oped_m.group('show').strip(' -')
         rest = oped_m.group('rest').strip()
         by_m = TITLE_BY_ARTIST_RE.match(rest)
-        if by_m:
+        if by_m and by_m.group('artist').strip().lower() not in BY_STOPWORDS:
             title, artist = by_m.group('title').strip(), by_m.group('artist').strip()
         else:
             title = rest
@@ -802,14 +809,15 @@ def parse_music_metadata(raw_title, uploader=None, playlist_title=None):
             title = right.strip()
     else:
         by_m = TITLE_BY_ARTIST_RE.match(title)
-        if by_m:
+        if by_m and by_m.group('artist').strip().lower() not in BY_STOPWORDS:
             title = by_m.group('title').strip()
             artist = by_m.group('artist').strip()
 
+    artist = artist or 'Various Artists'
     if not album:
         album = 'Singles'
     if not album_artist:
-        album_artist = 'Various Artists' if album in ('Singles', 'Cover Song') else (artist or 'Various Artists')
+        album_artist = 'Various Artists' if album in ('Singles', 'Cover Song') else artist
 
     return {'title': title, 'artist': artist, 'album': album, 'album_artist': album_artist, 'composer': composer}
 

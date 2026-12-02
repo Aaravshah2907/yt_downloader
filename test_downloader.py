@@ -962,6 +962,11 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(by_artist["title"], "Radiant")
         self.assertEqual(by_artist["artist"], "David Larsen")
 
+        # Strict guards: generic uploader rejected, leading track stripped, "Step by Step" not split
+        strict = SCRIPT.parse_music_metadata("001 - Step by Step 【Official】", uploader="7clouds")
+        self.assertEqual(strict["title"], "Step by Step")
+        self.assertEqual(strict["artist"], "Various Artists")
+
     def test_musicbrainz_resolution_tiers_and_review_queue(self):
         # Tier 1: yt-dlp structured track + album bypasses MusicBrainz
         with patch.object(SCRIPT, "lookup_musicbrainz_metadata") as mock_mb:
