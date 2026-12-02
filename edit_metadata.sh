@@ -1,32 +1,52 @@
 #!/usr/bin/env bash
-# Interactive audio metadata editor: yazi (file picker) -> nvim (edit with original reference) -> ffmpeg -c copy -> rmpc update
+# Interactive audio metadata editor: yazi (single or multi-select) -> nvim (with original reference) -> ffmpeg -c copy -> rmpc update
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 MUSIC_DIR="${YT_DOWNLOAD_DIR:-$HOME/Documents/Personal/Yt-Music}"
 MPD_MUSIC_DIR="$HOME/Documents/Personal/mpd/music"
-FILE="${1:-}"
+FILES=()
+CLEANUP_LIST=""
 
-if [ "$FILE" = "--selected" ]; then
-  REL_FILE="${2:-}"
-  if [ -z "$REL_FILE" ]; then
-    REL_FILE="$(rmpc song 2>/dev/null | jq -r '.file // empty' || true)"
+resolve_mpd_rel() {
+  local rel="$1"
+  if [ -n "$rel" ] && [ -f "$MPD_MUSIC_DIR/$rel" ]; then
+    readlink -f "$MPD_MUSIC_DIR/$rel" 2>/dev/null || echo "$MPD_MUSIC_DIR/$rel"
   fi
-  if [ -n "$REL_FILE" ] && [ -f "$MPD_MUSIC_DIR/$REL_FILE" ]; then
-    FILE="$(readlink -f "$MPD_MUSIC_DIR/$REL_FILE" 2>/dev/null || echo "$MPD_MUSIC_DIR/$REL_FILE")"
-  else
-    FILE=""
-  fi
-elif [ "$FILE" = "--current" ]; then
-  REL_FILE="$(rmpc song 2>/dev/null | jq -r '.file // empty' || true)"
-  if [ -n "$REL_FILE" ] && [ -f "$MPD_MUSIC_DIR/$REL_FILE" ]; then
-    FILE="$(readlink -f "$MPD_MUSIC_DIR/$REL_FILE" 2>/dev/null || echo "$MPD_MUSIC_DIR/$REL_FILE")"
-  else
-    FILE=""
+}
+
+if [ "${1:-}" = "--selected-file" ] && [ -n "${2:-}" ]; then
+  CLEANUP_LIST="$2"
+  while IFS= read -r rel; do
+    [ -z "$rel" ] && continue
+    abs="$(resolve_mpd_rel "$rel")"
+    [ -n "$abs" ] && FILES+=("$abs")
+  done < "$2"
+  rm -f "$CLEANUP_LIST" 2>/dev/null || true
+elif [ "${1:-}" = "--selected" ]; then
+  rel="${2:-}"
+  [ -z "$rel" ] && rel="$(rmpc song 2>/dev/null | jq -r '.file // empty' || true)"
+  abs="$(resolve_mpd_rel "$rel")"
+  [ -n "$abs" ] && FILES+=("$abs")
+elif [ "${1:-}" = "--current" ]; then
+  rel="$(rmpc song 2>/dev/null | jq -r '.file // empty' || true)"
+  abs="$(resolve_mpd_rel "$rel")"
+  [ -n "$abs" ] && FILES+=("$abs")
+elif [ "$#" -gt 0 ]; then
+  for arg in "$@"; do
+    [ -f "$arg" ] && FILES+=("$arg")
+  done
+fi
+
+if [ "${#FILES[@]}" -eq 0 ]; then
+  if [ "${1:-}" = "--selected-file" ] || [ "${1:-}" = "--selected" ]; then
+    rel="$(rmpc song 2>/dev/null | jq -r '.file // empty' || true)"
+    abs="$(resolve_mpd_rel "$rel")"
+    [ -n "$abs" ] && FILES+=("$abs")
   fi
 fi
 
-if [ -z "$FILE" ]; then
+if [ "${#FILES[@]}" -eq 0 ]; then
   if ! command -v yazi >/dev/null 2>&1; then
     echo "Error: yazi is not installed." >&2
     exit 1
@@ -34,10 +54,12 @@ if [ -z "$FILE" ]; then
   CHOOSER_TMP="$(mktemp)"
   trap 'rm -f "$CHOOSER_TMP"' EXIT
   yazi --chooser-file="$CHOOSER_TMP" "$MUSIC_DIR"
-  FILE="$(head -n 1 "$CHOOSER_TMP" || true)"
+  while IFS= read -r picked; do
+    [ -f "$picked" ] && FILES+=("$picked")
+  done < "$CHOOSER_TMP"
 fi
 
-if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then
+if [ "${#FILES[@]}" -eq 0 ]; then
   echo "No file selected."
   exit 0
 fi
@@ -45,49 +67,63 @@ fi
 META_TMP="$(mktemp "${TMPDIR:-/tmp}/ytdl_meta_XXXXXX.conf")"
 trap 'rm -f "$META_TMP" "${CHOOSER_TMP:-}"' EXIT
 
-python3 - "$FILE" "$META_TMP" "$MUSIC_DIR/download_history.json" <<'PY'
+python3 - "$META_TMP" "$MUSIC_DIR/download_history.json" "${FILES[@]}" <<'PY'
 import json, os, subprocess, sys
 
-audio_file, out_tmp, hist_path = sys.argv[1], sys.argv[2], sys.argv[3]
-res = subprocess.run(
-    ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", audio_file],
-    capture_output=True, text=True,
-)
-tags = {}
-if res.returncode == 0 and res.stdout.strip():
-    tags = {k.lower(): v for k, v in (json.loads(res.stdout).get("format", {}).get("tags") or {}).items()}
+out_tmp, hist_path, files = sys.argv[1], sys.argv[2], sys.argv[3:]
 
-yt_url = ""
-raw_yt_title = ""
-if os.path.exists(hist_path):
-    try:
-        with open(hist_path, "r", encoding="utf-8") as f:
-            norm = os.path.normpath(audio_file)
-            for e in (json.load(f).get("entries") or {}).values():
-                files = [os.path.normpath(p) for p in ([e.get("primary_file")] + (e.get("files") or [])) if p]
-                if norm in files:
-                    yt_url = e.get("webpage_url", "")
-                    raw_yt_title = e.get("title", "")
-                    break
-    except Exception:
-        pass
+def probe(f):
+    res = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", f], capture_output=True, text=True)
+    if res.returncode == 0 and res.stdout.strip():
+        return {k.lower(): v for k, v in (json.loads(res.stdout).get("format", {}).get("tags") or {}).items()}
+    return {}
 
-fields = ("title", "artist", "album", "album_artist", "composer", "genre", "comment", "track", "date")
-lines = [
-    "# ── Original Reference Metadata (read-only) ─────────────────────────",
-    f"# File:         {audio_file}",
-]
-if raw_yt_title:
-    lines.append(f"# YT Title:     {raw_yt_title}")
-if yt_url:
-    lines.append(f"# YT URL:       {yt_url}")
-for k in fields:
-    lines.append(f"# {k:<12}: {tags.get(k, '')}")
-lines.append("#")
-lines.append("# Edit values below, save (:wq), and quit. Clear all lines to cancel.")
-lines.append("# ──────────────────────────────────────────────────────────────────")
-for k in fields:
-    lines.append(f"{k}={tags.get(k, '')}")
+if len(files) == 1:
+    audio_file = files[0]
+    tags = probe(audio_file)
+    yt_url, raw_yt_title = "", ""
+    if os.path.exists(hist_path):
+        try:
+            with open(hist_path, "r", encoding="utf-8") as f:
+                norm = os.path.normpath(audio_file)
+                for e in (json.load(f).get("entries") or {}).values():
+                    e_files = [os.path.normpath(p) for p in ([e.get("primary_file")] + (e.get("files") or [])) if p]
+                    if norm in e_files:
+                        yt_url = e.get("webpage_url", "")
+                        raw_yt_title = e.get("title", "")
+                        break
+        except Exception:
+            pass
+    fields = ("title", "artist", "album", "album_artist", "composer", "genre", "comment", "track", "date")
+    lines = [
+        "# ── Original Reference Metadata (read-only) ─────────────────────────",
+        f"# File:         {audio_file}",
+    ]
+    if raw_yt_title: lines.append(f"# YT Title:     {raw_yt_title}")
+    if yt_url: lines.append(f"# YT URL:       {yt_url}")
+    for k in fields:
+        lines.append(f"# {k:<12}: {tags.get(k, '')}")
+    lines.append("#")
+    lines.append("# Edit values below, save (:wq), and quit.")
+    lines.append("# ──────────────────────────────────────────────────────────────────")
+    for k in fields:
+        lines.append(f"{k}={tags.get(k, '')}")
+else:
+    all_tags = [probe(f) for f in files]
+    fields = ("artist", "album", "album_artist", "composer", "genre", "comment", "date")
+    lines = [
+        f"# ── Batch Metadata Edit ({len(files)} files selected) ───────────────────",
+        "# Leave a field blank to keep each file's existing value unchanged.",
+    ]
+    for f in files[:20]:
+        lines.append(f"#   - {os.path.basename(f)}")
+    if len(files) > 20:
+        lines.append(f"#   ... and {len(files) - 20} more")
+    lines.append("# ──────────────────────────────────────────────────────────────────")
+    for k in fields:
+        vals = {t.get(k, "") for t in all_tags}
+        shared = next(iter(vals)) if len(vals) == 1 else ""
+        lines.append(f"{k}={shared}")
 
 with open(out_tmp, "w", encoding="utf-8") as f:
     f.write("\n".join(lines) + "\n")
@@ -102,10 +138,11 @@ if [ "$BEFORE_HASH" = "$AFTER_HASH" ]; then
   exit 0
 fi
 
-python3 - "$FILE" "$META_TMP" <<'PY'
+python3 - "$META_TMP" "${FILES[@]}" <<'PY'
 import os, subprocess, sys
 
-audio_file, meta_tmp = sys.argv[1], sys.argv[2]
+meta_tmp, files = sys.argv[1], sys.argv[2:]
+batch_mode = len(files) > 1
 updates = {}
 with open(meta_tmp, "r", encoding="utf-8") as f:
     for line in f:
@@ -114,29 +151,34 @@ with open(meta_tmp, "r", encoding="utf-8") as f:
             continue
         k, v = s.split("=", 1)
         k = k.strip().lower()
+        v = v.strip()
         if k in ("title", "artist", "album", "album_artist", "composer", "genre", "comment", "track", "date"):
-            updates[k] = v.strip()
+            if batch_mode and not v:
+                continue
+            updates[k] = v
 
 if not updates:
-    print("Aborted: no metadata keys found.")
+    print("No non-empty updates to apply.")
     sys.exit(0)
 
-ext = os.path.splitext(audio_file)[1]
-tmp_out = f"{audio_file}.tagtmp{ext}"
-cmd = ["ffmpeg", "-y", "-i", audio_file, "-c", "copy", "-map_metadata", "0"]
-for k, v in updates.items():
-    cmd.extend(["-metadata", f"{k}={v}"])
-cmd.append(tmp_out)
+ok = 0
+for audio_file in files:
+    ext = os.path.splitext(audio_file)[1]
+    tmp_out = f"{audio_file}.tagtmp{ext}"
+    cmd = ["ffmpeg", "-y", "-i", audio_file, "-c", "copy", "-map_metadata", "0"]
+    for k, v in updates.items():
+        cmd.extend(["-metadata", f"{k}={v}"])
+    cmd.append(tmp_out)
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode == 0 and os.path.exists(tmp_out):
+        os.replace(tmp_out, audio_file)
+        ok += 1
+    else:
+        if os.path.exists(tmp_out):
+            os.remove(tmp_out)
+        print(f"ffmpeg failed on {os.path.basename(audio_file)}: {res.stderr[-150:]}", file=sys.stderr)
 
-res = subprocess.run(cmd, capture_output=True, text=True)
-if res.returncode == 0 and os.path.exists(tmp_out):
-    os.replace(tmp_out, audio_file)
-    print(f"Updated metadata: {os.path.basename(audio_file)}")
-else:
-    if os.path.exists(tmp_out):
-        os.remove(tmp_out)
-    print(f"ffmpeg failed: {res.stderr[-200:]}", file=sys.stderr)
-    sys.exit(1)
+print(f"Updated metadata on {ok}/{len(files)} file(s).")
 PY
 
 if command -v rmpc >/dev/null 2>&1; then
