@@ -118,6 +118,11 @@ usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o 
      python3 Songs.Downloader.Youtube.py --edit-metadata
      ./edit_metadata.sh /path/to/song.mp3
      ```
+   - Backfill missing `genre` and `comment` tags for existing tracks:
+     ```bash
+     python3 Songs.Downloader.Youtube.py --backfill-tags
+     python3 backfill_tags.py --dry-run
+     ```
    - Backfill `.lrc` lyrics for existing tracks in `~/Documents/Personal/Yt-Music`:
      ```bash
      python3 sync_lyrics.py --dry-run

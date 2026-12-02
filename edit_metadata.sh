@@ -72,7 +72,7 @@ if os.path.exists(hist_path):
     except Exception:
         pass
 
-fields = ("title", "artist", "album", "album_artist", "composer", "track", "date")
+fields = ("title", "artist", "album", "album_artist", "composer", "genre", "comment", "track", "date")
 lines = [
     "# ── Original Reference Metadata (read-only) ─────────────────────────",
     f"# File:         {audio_file}",
@@ -114,7 +114,7 @@ with open(meta_tmp, "r", encoding="utf-8") as f:
             continue
         k, v = s.split("=", 1)
         k = k.strip().lower()
-        if k in ("title", "artist", "album", "album_artist", "composer", "track", "date"):
+        if k in ("title", "artist", "album", "album_artist", "composer", "genre", "comment", "track", "date"):
             updates[k] = v.strip()
 
 if not updates:

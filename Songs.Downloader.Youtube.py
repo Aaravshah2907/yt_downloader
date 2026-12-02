@@ -876,7 +876,7 @@ def _write_audio_tags(filepath, meta):
     ext = os.path.splitext(filepath)[1]
     tmp_path = f"{filepath}.tagtmp{ext}"
     cmd = ['ffmpeg', '-y', '-i', filepath, '-c', 'copy', '-map_metadata', '0']
-    for key in ('title', 'artist', 'album', 'album_artist', 'composer', 'track', 'date'):
+    for key in ('title', 'artist', 'album', 'album_artist', 'composer', 'genre', 'comment', 'track', 'date'):
         val = meta.get(key)
         if val:
             cmd.extend(['-metadata', f'{key}={val}'])
@@ -973,31 +973,44 @@ def resolve_music_metadata(info, filepath=None, use_musicbrainz=True):
     playlist_title = (info or {}).get('playlist_title')
     playlist_index = (info or {}).get('playlist_index')
     track_str = f"{int(playlist_index):02d}" if isinstance(playlist_index, int) and playlist_index > 0 else ''
+    yt_genre = (info or {}).get('genre') or (((info or {}).get('categories') or [None])[0] if isinstance((info or {}).get('categories'), list) else '') or ''
+    if isinstance(yt_genre, list):
+        yt_genre = str(yt_genre[0]) if yt_genre else ''
+    yt_genre = str(yt_genre).strip()
+    yt_url = str((info or {}).get('webpage_url') or '').strip()
+
+    def _enrich(m, fallback_genre=''):
+        if not m.get('genre'):
+            m['genre'] = yt_genre or fallback_genre
+        if not m.get('comment') and yt_url:
+            m['comment'] = yt_url
+        return m
 
     # Tier 1: yt-dlp structured music fields (e.g. YouTube Music)
     if (info or {}).get('track') and (info or {}).get('album'):
         clean_t = NOISE_SUFFIX_RE.sub(' ', str(info['track'])).strip()
         art = str((info or {}).get('artist') or uploader or '').strip()
         alb = clean_album_title(str(info['album']), artist_hint=art)
-        return {
+        return _enrich({
             'title': clean_t,
             'artist': art,
             'album': alb,
             'album_artist': art or 'Various Artists',
             'composer': '',
             'track': track_str,
-        }, 'yt_dlp'
+        }), 'yt_dlp'
 
     fallback = parse_music_metadata(raw_title, uploader=uploader, playlist_title=playlist_title, playlist_index=playlist_index)
+    fb_genre = 'Acoustic Cover' if fallback.get('album') == 'Cover Song' else ('Soundtrack' if fallback.get('album') in ('The Stormlight Archive', 'Mistborn', 'Tress of the Emerald Sea', 'Cosmere') else '')
     # Tier 2: MusicBrainz lookup (skip obvious covers / fan-made Cosmere OSTs)
     if use_musicbrainz and fallback.get('album') not in ('Cover Song',):
         mb = lookup_musicbrainz_metadata(fallback.get('title'), artist=fallback.get('artist'))
         if mb:
             if track_str and not mb.get('track'):
                 mb['track'] = track_str
-            return mb, 'musicbrainz'
+            return _enrich(mb, fb_genre), 'musicbrainz'
 
-    return fallback, 'regex'
+    return _enrich(fallback, fb_genre), 'regex'
 
 
 def _load_metadata_review(review_path=None):
@@ -2082,6 +2095,7 @@ def parse_args(args=None):
     maintenance_group.add_argument('--prune-history', action='store_true', help='Clean up missing or invalid files from history tracking')
     maintenance_group.add_argument('--review-metadata', '--fix-metadata', dest='review_metadata', action='store_true', help='Retry MusicBrainz lookups on unresolved tracks and manually fix remaining tags')
     maintenance_group.add_argument('--edit-metadata', dest='edit_metadata', action='store_true', help='Pick a file with yazi, edit metadata in nvim with original reference, and apply via ffmpeg')
+    maintenance_group.add_argument('--backfill-tags', dest='backfill_tags', action='store_true', help='Backfill missing genre and comment tags for existing Yt-Music files')
     maintenance_group.add_argument('--doctor', '--check', dest='doctor', action='store_true', help='Run a system reliability check on dependencies, permissions, and archive integrity')
     parser.add_argument('--id', dest='del_id', help='Video ID to delete with --delete')
     parser.add_argument('--url', dest='del_url', help='Video URL to delete with --delete')
@@ -2195,6 +2209,10 @@ def main(argv=None):
         target = getattr(args, 'url', None)
         cmd = [script_file] + ([target] if target else [])
         res = subprocess.run(cmd)
+        return res.returncode
+    if getattr(args, 'backfill_tags', False):
+        script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backfill_tags.py')
+        res = subprocess.run([sys.executable, script_file])
         return res.returncode
     if getattr(args, 'doctor', False):
         ok = run_doctor()

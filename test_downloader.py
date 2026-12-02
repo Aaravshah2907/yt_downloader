@@ -1060,11 +1060,13 @@ class DownloaderTests(unittest.TestCase):
         # Tier 1: yt-dlp structured track + album bypasses MusicBrainz
         with patch.object(SCRIPT, "lookup_musicbrainz_metadata") as mock_mb:
             meta, src = SCRIPT.resolve_music_metadata(
-                {"track": "Rasputin", "artist": "Boney M", "album": "Nightflight to Venus"},
+                {"track": "Rasputin", "artist": "Boney M", "album": "Nightflight to Venus", "genre": "Disco", "webpage_url": "https://youtu.be/xyz"},
                 use_musicbrainz=True,
             )
             self.assertEqual(src, "yt_dlp")
             self.assertEqual(meta["album"], "Nightflight to Venus")
+            self.assertEqual(meta["genre"], "Disco")
+            self.assertEqual(meta["comment"], "https://youtu.be/xyz")
             mock_mb.assert_not_called()
 
         # Tier 2: MusicBrainz API response with score >= 85 and proper User-Agent
