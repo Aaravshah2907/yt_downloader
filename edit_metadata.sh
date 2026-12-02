@@ -4,7 +4,17 @@ set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 MUSIC_DIR="${YT_DOWNLOAD_DIR:-$HOME/Documents/Personal/Yt-Music}"
+MPD_MUSIC_DIR="$HOME/Documents/Personal/mpd/music"
 FILE="${1:-}"
+
+if [ "$FILE" = "--current" ]; then
+  REL_FILE="$(rmpc song 2>/dev/null | jq -r '.file // empty' || true)"
+  if [ -n "$REL_FILE" ] && [ -f "$MPD_MUSIC_DIR/$REL_FILE" ]; then
+    FILE="$(readlink -f "$MPD_MUSIC_DIR/$REL_FILE" 2>/dev/null || echo "$MPD_MUSIC_DIR/$REL_FILE")"
+  else
+    FILE=""
+  fi
+fi
 
 if [ -z "$FILE" ]; then
   if ! command -v yazi >/dev/null 2>&1; then
