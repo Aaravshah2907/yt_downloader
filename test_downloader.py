@@ -1020,6 +1020,34 @@ class DownloaderTests(unittest.TestCase):
             with open(saved, "r", encoding="utf-8") as f:
                 self.assertIn("[00:10.00] Hey hey hey", f.read())
 
+            # Duration mismatch (> 2s) rejects lrclib syncedLyrics and falls back to YT .vtt -> .lrc
+            song2 = os.path.join(audio_root, "IntroVideo.mp3")
+            vtt2 = os.path.join(audio_root, "IntroVideo.en.vtt")
+            open(song2, "wb").close()
+            with open(vtt2, "w", encoding="utf-8") as f:
+                f.write("WEBVTT\n\n00:00:15.250 --> 00:00:18.000\n<c>Actual video line</c>\n\n00:00:18.000 --> 00:00:20.000\nActual video line\n")
+
+            mismatch_json = json.dumps({"duration": 180, "syncedLyrics": "[00:01.00] Studio timing"}).encode("utf-8")
+            class DummyMismatchResp:
+                def __enter__(self): return self
+                def __exit__(self, *_): return False
+                def read(self): return mismatch_json
+
+            with patch.object(SCRIPT.urllib.request, "urlopen", return_value=DummyMismatchResp()):
+                saved2 = SCRIPT.fetch_and_save_lyrics(
+                    song2,
+                    {"title": "IntroVideo", "artist": "Some Artist"},
+                    lyrics_dir=lyrics_dir,
+                    audio_root=audio_root,
+                    duration=195,
+                )
+            self.assertIsNotNone(saved2)
+            self.assertFalse(os.path.exists(vtt2))
+            with open(saved2, "r", encoding="utf-8") as f:
+                content2 = f.read()
+                self.assertIn("[00:15.25] Actual video line", content2)
+                self.assertNotIn("Studio timing", content2)
+
     def test_musicbrainz_resolution_tiers_and_review_queue(self):
         # Tier 1: yt-dlp structured track + album bypasses MusicBrainz
         with patch.object(SCRIPT, "lookup_musicbrainz_metadata") as mock_mb:

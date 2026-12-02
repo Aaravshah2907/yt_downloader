@@ -1041,34 +1041,141 @@ def _record_metadata_review(filepath, info, meta, reason="musicbrainz_not_found"
     _save_metadata_review(items, review_path)
 
 
-def fetch_and_save_lyrics(filepath, meta, lyrics_dir=MPD_LYRICS_DIR, audio_root=AUDIO_DIR, timeout=5):
-    """Fetch synced or plain .lrc lyrics from lrclib.net and save to rmpc's lyrics_dir."""
+_SUB_TS_RE = re.compile(
+    r'(?:(?P<h>\d+):)?(?P<m>\d{1,2}):(?P<s>\d{1,2})[.,](?P<ms>\d{1,3})\s*-->'
+)
+_SUB_TAG_RE = re.compile(r'<[^>]+>')
+
+
+def convert_subtitles_to_lrc(sub_path):
+    """Convert a .vtt or .srt subtitle file into deduplicated [mm:ss.xx] LRC lines."""
+    if not sub_path or not os.path.exists(sub_path):
+        return ''
+    try:
+        with open(sub_path, 'r', encoding='utf-8', errors='replace') as f:
+            lines = f.read().splitlines()
+    except Exception:
+        return ''
+
+    out = []
+    cur_ts = None
+    buf = []
+    last_text = ''
+
+    def flush():
+        nonlocal last_text
+        if cur_ts and buf:
+            text = _SUB_TAG_RE.sub('', ' '.join(buf)).strip()
+            text = re.sub(r'\s+', ' ', text)
+            if text and text != last_text:
+                out.append(f"[{cur_ts}] {text}")
+                last_text = text
+        buf.clear()
+
+    for line in lines:
+        s = line.strip()
+        if not s or s.upper().startswith('WEBVTT') or s.startswith('Kind:') or s.startswith('Language:') or s.isdigit():
+            if not s:
+                flush()
+                cur_ts = None
+            continue
+        m = _SUB_TS_RE.search(s)
+        if m:
+            flush()
+            h = int(m.group('h') or 0)
+            mins = h * 60 + int(m.group('m'))
+            secs = int(m.group('s'))
+            cs = int(m.group('ms')[:2].ljust(2, '0'))
+            cur_ts = f"{mins:02d}:{secs:02d}.{cs:02d}"
+        elif cur_ts is not None:
+            buf.append(s)
+    flush()
+    return '\n'.join(out)
+
+
+def _find_subtitle_sidecars(filepath, info=None):
+    """Return ordered list of subtitle files: manual/official first, then auto-generated."""
+    if not filepath:
+        return []
+    base = os.path.splitext(filepath)[0]
+    found = []
+    auto_subs = set((info or {}).get('automatic_captions') or {})
+    req_subs = (info or {}).get('requested_subtitles') or {}
+    for lang, sub_meta in req_subs.items():
+        fp = sub_meta.get('filepath')
+        if fp and os.path.exists(fp):
+            is_auto = lang in auto_subs and not ((info or {}).get('subtitles') or {}).get(lang)
+            found.append((1 if is_auto else 0, fp))
+    # Fallback glob next to audio file
+    parent = os.path.dirname(filepath) or '.'
+    stem = os.path.basename(base)
+    if os.path.isdir(parent):
+        for fn in sorted(os.listdir(parent)):
+            if fn.startswith(stem + '.') and fn.lower().endswith(('.vtt', '.srt')):
+                full = os.path.join(parent, fn)
+                if not any(p == full for _, p in found):
+                    found.append((1, full))
+    found.sort(key=lambda x: x[0])
+    return [p for _, p in found]
+
+
+def fetch_and_save_lyrics(filepath, meta, lyrics_dir=MPD_LYRICS_DIR, audio_root=AUDIO_DIR, duration=None, info=None, timeout=5):
+    """Fetch .lrc lyrics: (1) lrclib synced if duration within 2s, (2) YT official subs, (3) YT auto subs, (4) lrclib plain."""
     if not filepath or not lyrics_dir or not os.path.isdir(lyrics_dir):
         return None
     title = (meta or {}).get('title') or ''
     artist = (meta or {}).get('artist') or ''
-    if not title or artist in ('', 'Various Artists', 'Cover Song'):
-        return None
-    # Mirror relative path under Yt-Music/ when inside audio_root so rmpc matches cleanly
+    sidecars = _find_subtitle_sidecars(filepath, info=info)
+
     try:
         rel = os.path.relpath(os.path.splitext(filepath)[0], audio_root)
         rel_lrc = os.path.join('Yt-Music', f"{rel}.lrc") if not rel.startswith('..') else f"{os.path.splitext(os.path.basename(filepath))[0]}.lrc"
     except ValueError:
         rel_lrc = f"{os.path.splitext(os.path.basename(filepath))[0]}.lrc"
     out_path = os.path.join(lyrics_dir, rel_lrc)
+
+    def _cleanup_subs():
+        for sp in sidecars:
+            if os.path.exists(sp):
+                try: os.remove(sp)
+                except Exception: pass
+
     if os.path.exists(out_path):
+        _cleanup_subs()
         return out_path
 
-    url = f"https://lrclib.net/api/get?artist_name={quote(artist)}&track_name={quote(title)}"
-    if meta.get('album') and meta['album'] not in ('Singles', 'Cover Song', 'Mashup'):
-        url += f"&album_name={quote(meta['album'])}"
-    req = urllib.request.Request(url, headers={'User-Agent': MUSICBRAINZ_USER_AGENT, 'Accept': 'application/json'})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
-    except Exception:
-        return None
-    lrc_text = data.get('syncedLyrics') or data.get('plainLyrics') or ''
+    data = {}
+    if title and artist not in ('', 'Various Artists', 'Cover Song'):
+        url = f"https://lrclib.net/api/get?artist_name={quote(artist)}&track_name={quote(title)}"
+        if meta.get('album') and meta['album'] not in ('Singles', 'Cover Song', 'Mashup'):
+            url += f"&album_name={quote(meta['album'])}"
+        req = urllib.request.Request(url, headers={'User-Agent': MUSICBRAINZ_USER_AGENT, 'Accept': 'application/json'})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+        except Exception:
+            data = {}
+
+    lrc_text = ''
+    synced = (data.get('syncedLyrics') or '').strip()
+    mb_dur = data.get('duration')
+    dur_ok = (duration is None or mb_dur is None or abs(float(mb_dur) - float(duration)) <= 2.0)
+
+    # Tier 1: lrclib synced lyrics when duration matches within 2s
+    if synced and dur_ok:
+        lrc_text = synced
+    else:
+        # Tier 2 & 3: YT official subtitles, then YT auto-generated subtitles
+        for sp in sidecars:
+            converted = convert_subtitles_to_lrc(sp)
+            if converted.strip():
+                lrc_text = converted
+                break
+        # Tier 4: lrclib plain lyrics fallback
+        if not lrc_text:
+            lrc_text = (data.get('plainLyrics') or '').strip()
+
+    _cleanup_subs()
     if not lrc_text.strip():
         return None
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
@@ -1083,7 +1190,7 @@ def _apply_standard_audio_tags(filepath, info, use_musicbrainz=True, review_path
         return False
     meta, source = resolve_music_metadata(info, filepath=filepath, use_musicbrainz=use_musicbrainz)
     ok = _write_audio_tags(filepath, meta)
-    fetch_and_save_lyrics(filepath, meta)
+    fetch_and_save_lyrics(filepath, meta, duration=(info or {}).get('duration'), info=info)
     if use_musicbrainz and source == 'regex':
         _record_metadata_review(filepath, info, meta, reason="musicbrainz_no_match", review_path=review_path)
     return ok
@@ -1320,8 +1427,11 @@ def download_youtube(url, media_type, options=None):
         'postprocessor_hooks': [cleanup_hook],
         'progress_hooks': [progress_hook],
         'nocheckcertificate': True,
-        # Keep downloads focused on the media file itself to avoid sidecar clutter.
-        'writesubtitles': False,
+        # For audio downloads, fetch YT subtitles (official/auto) as fallback for .lrc lyrics
+        'writesubtitles': media_kind == 'audio',
+        'writeautomaticsub': media_kind == 'audio',
+        'subtitleslangs': ['en'],
+        'subtitlesformat': 'vtt/srt',
         'postprocessors': [
             {'key': 'FFmpegMetadata', 'add_metadata': True},
             {'key': 'EmbedThumbnail', 'already_have_thumbnail': False},
