@@ -984,6 +984,14 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(SCRIPT.clean_album_title("Taylor Swift - Red (Taylor's Version) [Super Deluxe]", "Taylor Swift"), "Red (Taylor's Version)")
         self.assertEqual(SCRIPT.clean_album_title("Hybrid Theory (20th Anniversary Edition)"), "Hybrid Theory")
 
+        mashup = SCRIPT.parse_music_metadata(
+            "See You Again ⧸ Love Me Like You Do ⧸ Sugar (Acoustic Mashup)",
+            uploader="Acoustic Covers",
+        )
+        self.assertEqual(mashup["title"], "See You Again / Love Me Like You Do / Sugar (Acoustic Mashup)")
+        self.assertEqual(mashup["album"], "Cover Song")
+        self.assertEqual(mashup["album_artist"], "Various Artists")
+
     def test_musicbrainz_resolution_tiers_and_review_queue(self):
         # Tier 1: yt-dlp structured track + album bypasses MusicBrainz
         with patch.object(SCRIPT, "lookup_musicbrainz_metadata") as mock_mb:

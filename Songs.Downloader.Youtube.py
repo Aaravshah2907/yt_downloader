@@ -733,6 +733,10 @@ COVER_PAREN_RE = re.compile(
     r'^(?P<left>.+?)\s*[\(\[]\s*(?:Acoustic\s+)?Cover(?:\s+by\s+(?P<cover>[^\)\]]+))?\s*[\)\]]\s*(?:by\s+(?P<cover_after>.+))?$',
     re.IGNORECASE,
 )
+MASHUP_RE = re.compile(
+    r'^(?P<core>.+?)\s*[\(\[]\s*(?P<kind>(?:Acoustic\s+)?(?:Mashup|Medley))\s*[\)\]]\s*(?:by\s+(?P<composer>.+))?$',
+    re.IGNORECASE,
+)
 SERIES_OST_RE = re.compile(
     r'\s*[|｜]\s*(?P<series>(?:The\s+)?(?:Stormlight\s+Archive|Mistborn|Tress\s+of\s+the\s+Emerald\s+Sea|Elantris|Warbreaker|Cosmere)[^|｜]*?)\s*(?:\(OST\))?(?=\s*(?:[|｜]|$))',
     re.IGNORECASE,
@@ -793,6 +797,24 @@ def parse_music_metadata(raw_title, uploader=None, playlist_title=None, playlist
             'album': album or 'Cover Song',
             'album_artist': 'Various Artists',
             'composer': composer,
+            'track': track,
+        }
+
+    mashup_m = MASHUP_RE.match(title)
+    if mashup_m:
+        core = mashup_m.group('core').replace('⧸', '/').strip()
+        kind = mashup_m.group('kind').strip()
+        composer = (mashup_m.group('composer') or '').strip()
+        if ' - ' in core:
+            left, right = core.split(' - ', 1)
+            artist, core = left.strip(), right.strip()
+        return {
+            'title': f"{core} ({kind})",
+            'artist': artist or 'Various Artists',
+            'album': album or ('Cover Song' if 'acoustic' in kind.lower() else 'Mashup'),
+            'album_artist': 'Various Artists',
+            'composer': composer,
+            'track': track,
         }
 
     series_m = SERIES_OST_RE.search(title)
