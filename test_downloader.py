@@ -850,7 +850,7 @@ class DownloaderTests(unittest.TestCase):
             mock_server.assert_called_once_with(port=9999, open_browser=False)
 
     def test_main_routes_to_edit_metadata(self):
-        with patch.object(SCRIPT.subprocess, "run", return_value=MagicMock(returncode=0)) as mock_run:
+        with patch.object(SCRIPT.subprocess, "run", return_value=type("R", (), {"returncode": 0})()) as mock_run:
             code = SCRIPT.main(["--edit-metadata", "/tmp/sample.mp3"])
             self.assertEqual(code, 0)
             mock_run.assert_called_once()
