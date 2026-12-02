@@ -941,6 +941,86 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(single["artist"], "Ashe")
         self.assertEqual(single["album"], "The Girl Of Your Dreams")
 
+    def test_musicbrainz_resolution_tiers_and_review_queue(self):
+        # Tier 1: yt-dlp structured track + album bypasses MusicBrainz
+        with patch.object(SCRIPT, "lookup_musicbrainz_metadata") as mock_mb:
+            meta, src = SCRIPT.resolve_music_metadata(
+                {"track": "Rasputin", "artist": "Boney M", "album": "Nightflight to Venus"},
+                use_musicbrainz=True,
+            )
+            self.assertEqual(src, "yt_dlp")
+            self.assertEqual(meta["album"], "Nightflight to Venus")
+            mock_mb.assert_not_called()
+
+        # Tier 2: MusicBrainz API response with score >= 85 and proper User-Agent
+        mb_payload = json.dumps({
+            "recordings": [{
+                "score": 96,
+                "title": "Rasputin",
+                "artist-credit": [{"name": "Boney M."}],
+                "releases": [{
+                    "status": "Official",
+                    "title": "Nightflight to Venus",
+                    "date": "1978-07-28",
+                    "release-group": {"primary-type": "Album"},
+                }],
+            }]
+        }).encode("utf-8")
+
+        class DummyResp:
+            def __init__(self, raw): self._raw = raw
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def read(self): return self._raw
+
+        captured_req = {}
+        def fake_urlopen(req, timeout=5):
+            captured_req["ua"] = req.get_header("User-agent")
+            return DummyResp(mb_payload)
+
+        with patch.object(SCRIPT.urllib.request, "urlopen", fake_urlopen), \
+             patch.object(SCRIPT, "_LAST_MB_CALL_TS", 0.0):
+            meta, src = SCRIPT.resolve_music_metadata({"title": "Boney M - Rasputin (Lyrics)", "uploader": "7clouds"})
+            self.assertEqual(src, "musicbrainz")
+            self.assertEqual(meta["album"], "Nightflight to Venus")
+            self.assertEqual(meta["artist"], "Boney M.")
+            self.assertIn("yt-downloader/", captured_req["ua"])
+
+        # Tier 3 + review_metadata: unresolved entry recorded, then resolved/kept/manual on review
+        with tempfile.TemporaryDirectory() as tmp:
+            review_file = os.path.join(tmp, "metadata_review.json")
+            f1 = os.path.join(tmp, "song1.mp3")
+            f2 = os.path.join(tmp, "song2.mp3")
+            f3 = os.path.join(tmp, "song3.mp3")
+            for p in (f1, f2, f3):
+                open(p, "wb").close()
+
+            with patch.object(SCRIPT, "lookup_musicbrainz_metadata", return_value=None), \
+                 patch.object(SCRIPT, "_write_audio_tags", return_value=True), \
+                 patch.object(SCRIPT, "check_ffmpeg_available", return_value=True):
+                SCRIPT._apply_standard_audio_tags(f1, {"title": "Song 1"}, use_musicbrainz=True, review_path=review_file)
+                SCRIPT._apply_standard_audio_tags(f2, {"title": "Song 2"}, use_musicbrainz=True, review_path=review_file)
+                SCRIPT._apply_standard_audio_tags(f3, {"title": "Song 3"}, use_musicbrainz=True, review_path=review_file)
+
+            self.assertEqual(len(SCRIPT._load_metadata_review(review_file)), 3)
+
+            # On review: f1 resolves via MB, f2 manual edit, f3 kept
+            answers = iter(["m", "Custom Song 2", "Real Artist", "Real Album", "", "", "k"])
+            def fake_mb(title, artist=None):
+                if title == "Song 1":
+                    return {"title": "Song 1", "artist": "MB Artist", "album": "MB Album", "album_artist": "MB Artist", "composer": ""}
+                return None
+
+            with patch.object(SCRIPT, "lookup_musicbrainz_metadata", fake_mb), \
+                 patch.object(SCRIPT, "_write_audio_tags", return_value=True), \
+                 patch.object(SCRIPT, "_refresh_mpd_database") as mock_refresh:
+                SCRIPT.review_metadata(review_path=review_file, input_fn=lambda _p: next(answers))
+                mock_refresh.assert_called_once()
+
+            remaining = SCRIPT._load_metadata_review(review_file)
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(remaining[0]["file"], os.path.normpath(f3))
+
 
 if __name__ == "__main__":
     unittest.main()

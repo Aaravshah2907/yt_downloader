@@ -11,8 +11,12 @@ import shutil
 import threading
 import http.server
 import webbrowser
+import time
+import queue
+import urllib.request
+import urllib.error
 from datetime import datetime, timezone
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 
 def sanitize_filename(name):
     if not name: return "Unknown"
@@ -27,7 +31,11 @@ def expand_path(path):
 VIDEO_DIR = expand_path('~/Documents/Personal/Yt-Videos/')
 AUDIO_DIR = expand_path('~/Documents/Personal/Yt-Music/')
 MPD_PLAYLIST_DIR = expand_path('~/Documents/Personal/mpd/playlists/')
+METADATA_REVIEW_JSON = os.path.join(AUDIO_DIR, 'metadata_review.json')
 AUDIO_CODECS = ('mp3', 'm4a', 'opus')
+MUSICBRAINZ_USER_AGENT = 'yt-downloader/1.0 (https://github.com/Aaravshah2907)'
+_MB_RATE_LOCK = threading.Lock()
+_LAST_MB_CALL_TS = 0.0
 ARCHIVE_JSON = os.path.join(AUDIO_DIR, 'download_history.json')
 ARCHIVE_TXT_AUDIO = os.path.join(AUDIO_DIR, 'archive_audio.txt')
 ARCHIVE_TXT_VIDEO = os.path.join(VIDEO_DIR, 'archive_video.txt')
@@ -755,19 +763,14 @@ def parse_music_metadata(raw_title, uploader=None, playlist_title=None):
     return {'title': title, 'artist': artist, 'album': album, 'album_artist': album_artist, 'composer': composer}
 
 
-def _apply_standard_audio_tags(filepath, info):
-    """Losslessly normalize audio file ID3/container tags using ffmpeg -c copy."""
+def _write_audio_tags(filepath, meta):
+    """Losslessly write ID3/container tags to an audio file via ffmpeg -c copy."""
     if not filepath or not os.path.exists(filepath) or not check_ffmpeg_available():
         return False
-    meta = parse_music_metadata(
-        info.get('title') or os.path.splitext(os.path.basename(filepath))[0],
-        uploader=info.get('artist') or info.get('channel') or info.get('uploader'),
-        playlist_title=info.get('playlist_title'),
-    )
     ext = os.path.splitext(filepath)[1]
     tmp_path = f"{filepath}.tagtmp{ext}"
     cmd = ['ffmpeg', '-y', '-i', filepath, '-c', 'copy', '-map_metadata', '0']
-    for key in ('title', 'artist', 'album', 'album_artist', 'composer'):
+    for key in ('title', 'artist', 'album', 'album_artist', 'composer', 'date'):
         val = meta.get(key)
         if val:
             cmd.extend(['-metadata', f'{key}={val}'])
@@ -783,6 +786,215 @@ def _apply_standard_audio_tags(filepath, info):
         try: os.remove(tmp_path)
         except Exception: pass
     return False
+
+
+def lookup_musicbrainz_metadata(title, artist=None, timeout=5):
+    """Query MusicBrainz API v2 recording search (1 req/sec limit) and return best match or None."""
+    global _LAST_MB_CALL_TS
+    if not title:
+        return None
+    parts = [f'recording:"{title.replace(chr(34), "")}"']
+    if artist:
+        parts.append(f'artist:"{artist.replace(chr(34), "")}"')
+    lucide_q = " AND ".join(parts)
+    url = f"https://musicbrainz.org/ws/2/recording/?query={quote(lucide_q)}&fmt=json&limit=3"
+
+    with _MB_RATE_LOCK:
+        elapsed = time.monotonic() - _LAST_MB_CALL_TS
+        if elapsed < 1.1:
+            time.sleep(1.1 - elapsed)
+        _LAST_MB_CALL_TS = time.monotonic()
+
+    req = urllib.request.Request(
+        url,
+        headers={'User-Agent': MUSICBRAINZ_USER_AGENT, 'Accept': 'application/json'},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+    except Exception:
+        return None
+
+    recordings = data.get('recordings') or []
+    if not recordings:
+        return None
+    best = recordings[0]
+    if int(best.get('score') or 0) < 85:
+        return None
+
+    credits = best.get('artist-credit') or []
+    mb_artist = credits[0].get('name') if credits and isinstance(credits[0], dict) else (artist or '')
+    releases = best.get('releases') or []
+    # Prefer official Album releases over singles/compilations
+    chosen_rel = None
+    for rel in releases:
+        rg = rel.get('release-group') or {}
+        if rel.get('status') == 'Official' and rg.get('primary-type') == 'Album':
+            chosen_rel = rel
+            break
+    if not chosen_rel and releases:
+        chosen_rel = releases[0]
+
+    mb_album = chosen_rel.get('title', '') if chosen_rel else ''
+    mb_date = (chosen_rel.get('date') or '')[:4] if chosen_rel else ''
+    if not mb_album:
+        return None
+    return {
+        'title': best.get('title') or title,
+        'artist': mb_artist,
+        'album': mb_album,
+        'album_artist': mb_artist or 'Various Artists',
+        'composer': '',
+        'date': mb_date,
+    }
+
+
+def resolve_music_metadata(info, filepath=None, use_musicbrainz=True):
+    """Resolve audio metadata via (1) yt-dlp structured fields, (2) MusicBrainz, (3) regex fallback."""
+    raw_title = (info or {}).get('title') or (os.path.splitext(os.path.basename(filepath))[0] if filepath else '')
+    uploader = (info or {}).get('artist') or (info or {}).get('channel') or (info or {}).get('uploader')
+    playlist_title = (info or {}).get('playlist_title')
+
+    # Tier 1: yt-dlp structured music fields (e.g. YouTube Music)
+    if (info or {}).get('track') and (info or {}).get('album'):
+        clean_t = NOISE_SUFFIX_RE.sub(' ', str(info['track'])).strip()
+        art = str((info or {}).get('artist') or uploader or '').strip()
+        alb = str(info['album']).strip()
+        return {
+            'title': clean_t,
+            'artist': art,
+            'album': alb,
+            'album_artist': art or 'Various Artists',
+            'composer': '',
+        }, 'yt_dlp'
+
+    fallback = parse_music_metadata(raw_title, uploader=uploader, playlist_title=playlist_title)
+    # Tier 2: MusicBrainz lookup (skip obvious covers / fan-made Cosmere OSTs)
+    if use_musicbrainz and fallback.get('album') not in ('Cover Song',):
+        mb = lookup_musicbrainz_metadata(fallback.get('title'), artist=fallback.get('artist'))
+        if mb:
+            return mb, 'musicbrainz'
+
+    return fallback, 'regex'
+
+
+def _load_metadata_review(review_path=None):
+    path = review_path or METADATA_REVIEW_JSON
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _save_metadata_review(items, review_path=None):
+    path = review_path or METADATA_REVIEW_JSON
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp"
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(items, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _record_metadata_review(filepath, info, meta, reason="musicbrainz_not_found", review_path=None):
+    items = _load_metadata_review(review_path)
+    norm_fp = os.path.normpath(filepath)
+    entry = {
+        'file': norm_fp,
+        'title': meta.get('title', ''),
+        'artist': meta.get('artist', ''),
+        'album': meta.get('album', ''),
+        'album_artist': meta.get('album_artist', ''),
+        'composer': meta.get('composer', ''),
+        'raw_title': (info or {}).get('title', ''),
+        'yt_url': (info or {}).get('webpage_url', ''),
+        'reason': reason,
+        'added_at': datetime.now(timezone.utc).isoformat(),
+    }
+    items = [it for it in items if os.path.normpath(it.get('file', '')) != norm_fp]
+    items.append(entry)
+    _save_metadata_review(items, review_path)
+
+
+def _apply_standard_audio_tags(filepath, info, use_musicbrainz=True, review_path=None):
+    """Normalize audio tags and queue unresolved tracks into metadata_review.json."""
+    if not filepath or not os.path.exists(filepath) or not check_ffmpeg_available():
+        return False
+    meta, source = resolve_music_metadata(info, filepath=filepath, use_musicbrainz=use_musicbrainz)
+    ok = _write_audio_tags(filepath, meta)
+    if use_musicbrainz and source == 'regex':
+        _record_metadata_review(filepath, info, meta, reason="musicbrainz_no_match", review_path=review_path)
+    return ok
+
+
+def review_metadata(review_path=None, input_fn=input):
+    """Re-run MusicBrainz lookups on pending metadata_review.json entries and prompt for remaining failures."""
+    items = _load_metadata_review(review_path)
+    if not items:
+        print("[*] No tracks pending metadata review.")
+        return True
+
+    remaining = []
+    updated_any = False
+    still_failed = []
+
+    print(f"[*] Re-checking {len(items)} track(s) against MusicBrainz...")
+    for item in items:
+        fpath = item.get('file', '')
+        if not fpath or not os.path.exists(fpath):
+            continue
+        mb = lookup_musicbrainz_metadata(item.get('title'), artist=item.get('artist'))
+        if mb:
+            if _write_audio_tags(fpath, mb):
+                print(f"  [✓] Resolved: {os.path.basename(fpath)} -> {mb['artist']} - {mb['title']} [{mb['album']}]")
+                updated_any = True
+                continue
+        still_failed.append(item)
+
+    for idx, item in enumerate(still_failed):
+        fpath = item.get('file', '')
+        print(f"\n[{idx + 1}/{len(still_failed)}] Unresolved: {os.path.basename(fpath)}")
+        print(f"  Title:  {item.get('title') or ''}")
+        print(f"  Artist: {item.get('artist') or ''}")
+        print(f"  Album:  {item.get('album') or ''}")
+        if item.get('yt_url'):
+            print(f"  YT URL: {item['yt_url']}")
+        choice = input_fn("  Action: [m] Manual entry, [k] Keep in list, [d] Dismiss, [q] Quit > ").strip().lower()
+        if choice == 'q':
+            remaining.extend(still_failed[idx:])
+            break
+        if choice == 'd':
+            print("  [-] Dismissed from review list.")
+            continue
+        if choice == 'm':
+            new_title = input_fn(f"  Title [{item.get('title', '')}]: ").strip() or item.get('title', '')
+            new_artist = input_fn(f"  Artist [{item.get('artist', '')}]: ").strip() or item.get('artist', '')
+            new_album = input_fn(f"  Album [{item.get('album', '')}]: ").strip() or item.get('album', '')
+            default_aa = item.get('album_artist') or ('Various Artists' if new_album in ('Singles', 'Cover Song') else new_artist)
+            new_aa = input_fn(f"  Album Artist [{default_aa}]: ").strip() or default_aa
+            new_comp = input_fn(f"  Composer [{item.get('composer', '')}]: ").strip() or item.get('composer', '')
+            meta = {
+                'title': new_title,
+                'artist': new_artist,
+                'album': new_album,
+                'album_artist': new_aa,
+                'composer': new_comp,
+            }
+            if _write_audio_tags(fpath, meta):
+                print("  [✓] Updated tags and removed from review list.")
+                updated_any = True
+                continue
+            print("  [!] Failed to write tags; keeping in list.")
+        remaining.append(item)
+
+    _save_metadata_review(remaining, review_path)
+    if updated_any:
+        _refresh_mpd_database()
+    print(f"\n[*] Review complete. Remaining in queue: {len(remaining)}")
+    return True
 
 
 def _write_mpd_playlist(playlist_title, file_paths, audio_root=AUDIO_DIR, playlist_dir=MPD_PLAYLIST_DIR):
@@ -866,6 +1078,25 @@ def download_youtube(url, media_type, options=None):
 
     playlist_tracks = []
     playlist_title_ref = [None]
+    use_musicbrainz = not bool((options or {}).get('no_musicbrainz', False))
+    tag_queue = queue.Queue() if media_kind == 'audio' else None
+
+    def _tag_worker():
+        while True:
+            item = tag_queue.get()
+            if item is None:
+                tag_queue.task_done()
+                break
+            fpath, item_info = item
+            try:
+                _apply_standard_audio_tags(fpath, item_info, use_musicbrainz=use_musicbrainz)
+            finally:
+                tag_queue.task_done()
+
+    tag_thread = None
+    if tag_queue is not None:
+        tag_thread = threading.Thread(target=_tag_worker, daemon=True)
+        tag_thread.start()
 
     def cleanup_hook(d):
         if d['status'] == 'finished':
@@ -906,8 +1137,8 @@ def download_youtube(url, media_type, options=None):
             if d.get('postprocessor') == 'EmbedThumbnail':
                 filename = info.get('filepath') or info.get('_filename')
                 if filename:
-                    if media_kind == 'audio':
-                        _apply_standard_audio_tags(filename, info)
+                    if tag_queue is not None:
+                        tag_queue.put((filename, dict(info)))
                     base = os.path.splitext(filename)[0]
                     for ext in ['.info.json', '.jpg', '.webp', '.png', '.jpeg', '.description']:
                         f_path = base + ext
@@ -1015,6 +1246,9 @@ def download_youtube(url, media_type, options=None):
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
+        if tag_queue is not None and tag_thread is not None:
+            tag_queue.put(None)
+            tag_thread.join()
         if media_type == MEDIA_TYPE_PLAYLIST_AUDIO and not custom_dir:
             _write_mpd_playlist(playlist_title_ref[0], playlist_tracks, audio_root=path_audio)
         if media_kind == 'audio':
@@ -1023,6 +1257,9 @@ def download_youtube(url, media_type, options=None):
             print('\n[*] Download sequence completed.')
         return True
     except Exception as e:
+        if tag_queue is not None and tag_thread is not None:
+            tag_queue.put(None)
+            tag_thread.join(timeout=2)
         print(f"\n[!] Error: {e}", file=sys.stderr)
         return False
 
@@ -1544,6 +1781,7 @@ def parse_args(args=None):
     )
     parser.add_argument('--po-token', help='PO token as CLIENT.CONTEXT+TOKEN (e.g. web.gvs+... or android.gvs+...)')
     parser.add_argument('--auto-po-token', action='store_true', help='Automatically fetch an Android PO token using yt-dlp to bypass bot detection')
+    parser.add_argument('--no-musicbrainz', action='store_true', help='Skip online MusicBrainz lookup and use local regex metadata rules only')
     parser.add_argument('--dry-run', action='store_true', help='Preview delete or prune history changes without deleting files or modifying history')
     verbosity_group = parser.add_mutually_exclusive_group()
     verbosity_group.add_argument('--quiet', action='store_true', help='Reduce console output to errors only')
@@ -1552,6 +1790,7 @@ def parse_args(args=None):
     maintenance_group.add_argument('-d', '--delete', action='store_true', help='Delete a previously downloaded entry from disk and archive history')
     maintenance_group.add_argument('--list-history', action='store_true', help='List all tracked download history entries and their disk status')
     maintenance_group.add_argument('--prune-history', action='store_true', help='Clean up missing or invalid files from history tracking')
+    maintenance_group.add_argument('--review-metadata', '--fix-metadata', dest='review_metadata', action='store_true', help='Retry MusicBrainz lookups on unresolved tracks and manually fix remaining tags')
     maintenance_group.add_argument('--doctor', '--check', dest='doctor', action='store_true', help='Run a system reliability check on dependencies, permissions, and archive integrity')
     parser.add_argument('--id', dest='del_id', help='Video ID to delete with --delete')
     parser.add_argument('--url', dest='del_url', help='Video URL to delete with --delete')
@@ -1657,6 +1896,9 @@ def main(argv=None):
     if getattr(args, 'prune_history', False):
         prune_history(args)
         return 0
+    if getattr(args, 'review_metadata', False):
+        ok = review_metadata()
+        return 0 if ok else 1
     if getattr(args, 'doctor', False):
         ok = run_doctor()
         return 0 if ok else 1
@@ -1704,6 +1946,8 @@ def main(argv=None):
         options["quality"] = normalize_quality_choice(args.quality)
     if getattr(args, 'codec', None) and args.codec != 'mp3':
         options["codec"] = args.codec
+    if getattr(args, 'no_musicbrainz', False):
+        options["no_musicbrainz"] = True
     if po_token:
         options["po_token"] = po_token
     options["verbosity"] = verbosity
