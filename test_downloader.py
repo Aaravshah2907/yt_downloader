@@ -941,6 +941,27 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(single["artist"], "Ashe")
         self.assertEqual(single["album"], "The Girl Of Your Dreams")
 
+        paren_cover = SCRIPT.parse_music_metadata(
+            "BTS - Butter (Acoustic Cover) by Abigail Meredith",
+            uploader="Random Channel",
+        )
+        self.assertEqual(paren_cover["title"], "Butter")
+        self.assertEqual(paren_cover["artist"], "BTS")
+        self.assertEqual(paren_cover["album"], "Cover Song")
+        self.assertEqual(paren_cover["composer"], "Abigail Meredith")
+
+        oped = SCRIPT.parse_music_metadata(
+            "Shangri-la Frontier Season 2 Opening 1 | Queen by LiSA",
+            uploader="Crunchyroll",
+        )
+        self.assertEqual(oped["title"], "Queen")
+        self.assertEqual(oped["artist"], "LiSA")
+        self.assertEqual(oped["album"], "Shangri-la Frontier Openings & Endings")
+
+        by_artist = SCRIPT.parse_music_metadata("Radiant by David Larsen", uploader="Someone")
+        self.assertEqual(by_artist["title"], "Radiant")
+        self.assertEqual(by_artist["artist"], "David Larsen")
+
     def test_musicbrainz_resolution_tiers_and_review_queue(self):
         # Tier 1: yt-dlp structured track + album bypasses MusicBrainz
         with patch.object(SCRIPT, "lookup_musicbrainz_metadata") as mock_mb:

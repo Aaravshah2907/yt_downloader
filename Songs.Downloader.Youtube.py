@@ -712,22 +712,33 @@ def convert_remaining_files(directory, target_ext):
             except: pass
 
 NOISE_SUFFIX_RE = re.compile(
-    r'\s*[\(\[]\s*(?:Official\s+(?:Music\s+)?(?:Video|Visualizer|Audio|Lyric\s+Video)|Lyrics?|Audio|HD|4K\s+Remaster)\s*[\)\]]\s*',
+    r'\s*(?:[\(\[]\s*(?:Official\s+(?:Music\s+)?(?:Video|Visualizer|Audio|Lyric\s+Video)|Lyrics?|Audio|Visualizer|HD|HQ|Full|Explicit|Clean|4K\s+Remaster|Remastered(?:\s+\d{4})?)\s*[\)\]]|[|｜]\s*(?:Lyrics?|Official\s+(?:Video|Audio|Visualizer))(?=\s*(?:[|｜]|$)))',
     re.IGNORECASE,
 )
 COVER_BY_RE = re.compile(
     r'^(?P<title>.+?)\s+by\s+(?P<orig>.+?)\s*[|｜]\s*cover\s+by\s+(?P<cover>.+?)$',
     re.IGNORECASE,
 )
+COVER_PAREN_RE = re.compile(
+    r'^(?P<left>.+?)\s*[\(\[]\s*(?:Acoustic\s+)?Cover(?:\s+by\s+(?P<cover>[^\)\]]+))?\s*[\)\]]\s*(?:by\s+(?P<cover_after>.+))?$',
+    re.IGNORECASE,
+)
 SERIES_OST_RE = re.compile(
     r'\s*[|｜]\s*(?P<series>(?:The\s+)?(?:Stormlight\s+Archive|Mistborn|Tress\s+of\s+the\s+Emerald\s+Sea|Elantris|Warbreaker|Cosmere)[^|｜]*?)\s*(?:\(OST\))?(?=\s*(?:[|｜]|$))',
     re.IGNORECASE,
+)
+ANIME_OPED_RE = re.compile(
+    r'^(?P<show>.+?)\s+(?:Season\s+\d+\s+)?(?:-\s*)?(?:Opening|Ending|OP|ED)\s*\d*\s*[|｜:-]\s*(?P<rest>.+)$',
+    re.IGNORECASE,
+)
+TITLE_BY_ARTIST_RE = re.compile(
+    r'^(?P<title>.+?)\s+by\s+(?P<artist>[A-Z0-9][^\(\[\|]+?)\s*$'
 )
 
 
 def parse_music_metadata(raw_title, uploader=None, playlist_title=None):
     """Infer clean rmpc-standard tags (title, artist, album, album_artist, composer) from YouTube metadata."""
-    title = NOISE_SUFFIX_RE.sub(' ', (raw_title or '').replace('｜', '|')).strip()
+    title = NOISE_SUFFIX_RE.sub(' ', (raw_title or '').replace('｜', '|').replace('：', ':')).strip()
     artist = (uploader or '').strip()
     album = (playlist_title or '').strip()
     album_artist = ''
@@ -735,12 +746,30 @@ def parse_music_metadata(raw_title, uploader=None, playlist_title=None):
 
     cover_m = COVER_BY_RE.match(title)
     if cover_m:
-        title = cover_m.group('title').strip()
-        artist = cover_m.group('orig').strip()
-        composer = cover_m.group('cover').strip()
-        album = album or 'Cover Song'
-        album_artist = 'Various Artists'
-        return {'title': title, 'artist': artist, 'album': album, 'album_artist': album_artist, 'composer': composer}
+        return {
+            'title': cover_m.group('title').strip(),
+            'artist': cover_m.group('orig').strip(),
+            'album': album or 'Cover Song',
+            'album_artist': 'Various Artists',
+            'composer': cover_m.group('cover').strip(),
+        }
+
+    cover_pm = COVER_PAREN_RE.match(title)
+    if cover_pm:
+        core = cover_pm.group('left').strip()
+        composer = (cover_pm.group('cover') or cover_pm.group('cover_after') or '').strip()
+        if ' - ' in core:
+            left, right = core.split(' - ', 1)
+            artist, title = left.strip(), right.strip()
+        else:
+            title = core
+        return {
+            'title': title,
+            'artist': artist or 'Various Artists',
+            'album': album or 'Cover Song',
+            'album_artist': 'Various Artists',
+            'composer': composer,
+        }
 
     series_m = SERIES_OST_RE.search(title)
     if series_m:
@@ -749,11 +778,33 @@ def parse_music_metadata(raw_title, uploader=None, playlist_title=None):
         if not album:
             album = raw_series
 
+    oped_m = ANIME_OPED_RE.match(title)
+    if oped_m:
+        show = oped_m.group('show').strip(' -')
+        rest = oped_m.group('rest').strip()
+        by_m = TITLE_BY_ARTIST_RE.match(rest)
+        if by_m:
+            title, artist = by_m.group('title').strip(), by_m.group('artist').strip()
+        else:
+            title = rest
+        return {
+            'title': title,
+            'artist': artist or 'Various Artists',
+            'album': album or f"{show} Openings & Endings",
+            'album_artist': 'Various Artists',
+            'composer': '',
+        }
+
     if ' - ' in title:
         left, right = title.split(' - ', 1)
         if left.strip() and right.strip():
             artist = left.strip()
             title = right.strip()
+    else:
+        by_m = TITLE_BY_ARTIST_RE.match(title)
+        if by_m:
+            title = by_m.group('title').strip()
+            artist = by_m.group('artist').strip()
 
     if not album:
         album = 'Singles'
