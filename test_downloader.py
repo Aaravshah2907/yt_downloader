@@ -967,6 +967,23 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(strict["title"], "Step by Step")
         self.assertEqual(strict["artist"], "Various Artists")
 
+        # Playlist album edition stripping, - Topic stripping, and track numbering
+        album_pl = SCRIPT.parse_music_metadata(
+            "One Direction - Diana (Audio)",
+            uploader="One Direction - Topic",
+            playlist_title="One Direction - Midnight Memories (Full Album)",
+            playlist_index=3,
+        )
+        self.assertEqual(album_pl["title"], "Diana")
+        self.assertEqual(album_pl["artist"], "One Direction")
+        self.assertEqual(album_pl["album"], "Midnight Memories")
+        self.assertEqual(album_pl["album_artist"], "One Direction")
+        self.assertEqual(album_pl["track"], "03")
+
+        self.assertEqual(SCRIPT.clean_album_title("1989 (Deluxe Edition)", "Taylor Swift"), "1989")
+        self.assertEqual(SCRIPT.clean_album_title("Taylor Swift - Red (Taylor's Version) [Super Deluxe]", "Taylor Swift"), "Red (Taylor's Version)")
+        self.assertEqual(SCRIPT.clean_album_title("Hybrid Theory (20th Anniversary Edition)"), "Hybrid Theory")
+
     def test_musicbrainz_resolution_tiers_and_review_queue(self):
         # Tier 1: yt-dlp structured track + album bypasses MusicBrainz
         with patch.object(SCRIPT, "lookup_musicbrainz_metadata") as mock_mb:

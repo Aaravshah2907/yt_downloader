@@ -715,6 +715,11 @@ NOISE_SUFFIX_RE = re.compile(
     r'\s*(?:[\(\[]\s*(?:Official\s+(?:Music\s+)?(?:Video|Visualizer|Audio|Lyric\s+Video)|Lyrics?|Lyric|Audio|Music\s+Video|Visualizer|HD|HQ|4K(?:\s+Remaster)?|Full|Explicit|Clean|AMV|Remaster(?:ed)?(?:\s+\d{4})?)\s*[\)\]]|【[^】]*】|「AMV」|[|｜]\s*(?:Lyrics?|Official\s+(?:Video|Audio|Visualizer))(?=\s*(?:[|｜]|$)))',
     re.IGNORECASE,
 )
+ALBUM_EDITION_RE = re.compile(
+    r'\s*(?:[\(\[]\s*(?:Full\s+Album|Official\s+Playlist|(?:Super\s+|Expanded\s+|Collector\'?s\s+|Complete\s+|Special\s+|Platinum\s+|International\s+|Anniversary\s+|Ultimate\s+)?Deluxe(?:\s+(?:Edition|Version))?|(?:Ultimate|Expanded|Complete|Collector\'?s|Special|\d+(?:th|st|nd|rd)\s+Anniversary)\s+(?:Edition|Version)|Remaster(?:ed)?(?:\s+\d{4})?)\s*[\)\]]|[:\-]\s*(?:The\s+)?(?:Ultimate|Deluxe|Expanded|Complete|Special|Collector\'?s|Anniversary)\s+(?:Edition|Version))',
+    re.IGNORECASE,
+)
+TOPIC_SUFFIX_RE = re.compile(r'\s*-\s*Topic$', re.IGNORECASE)
 LEADING_TRACK_RE = re.compile(r'^\d{1,3}\s*[-.]\s+')
 GENERIC_UPLOADERS = frozenset({
     '7clouds', 'crunchyroll', 'onegai amv', 'jamong', 'l', 'vibe music', 'latinhype',
@@ -741,15 +746,27 @@ TITLE_BY_ARTIST_RE = re.compile(
 )
 
 
-def parse_music_metadata(raw_title, uploader=None, playlist_title=None):
-    """Infer clean rmpc-standard tags (title, artist, album, album_artist, composer) from YouTube metadata."""
+def clean_album_title(raw_album, artist_hint=None):
+    """Strip edition/playlist noise (Full Album, Deluxe Edition, etc.) and matching leading artist prefix."""
+    alb = ALBUM_EDITION_RE.sub('', (raw_album or '').replace('｜', '|').replace('：', ':')).strip(' -|')
+    if ' - ' in alb:
+        left, right = alb.split(' - ', 1)
+        if artist_hint and left.strip().lower() == artist_hint.strip().lower():
+            alb = right.strip()
+    return alb
+
+
+def parse_music_metadata(raw_title, uploader=None, playlist_title=None, playlist_index=None):
+    """Infer clean rmpc-standard tags (title, artist, album, album_artist, composer, track) from YouTube metadata."""
     title = NOISE_SUFFIX_RE.sub(' ', (raw_title or '').replace('｜', '|').replace('：', ':')).strip()
     title = LEADING_TRACK_RE.sub('', title).strip()
-    raw_uploader = (uploader or '').strip()
+    raw_uploader = TOPIC_SUFFIX_RE.sub('', (uploader or '').strip()).strip()
     artist = '' if raw_uploader.lower() in GENERIC_UPLOADERS else raw_uploader
-    album = (playlist_title or '').strip()
+    raw_playlist = (playlist_title or '').strip()
+    album = clean_album_title(raw_playlist, artist_hint=artist)
     album_artist = ''
     composer = ''
+    track = f"{int(playlist_index):02d}" if isinstance(playlist_index, int) and playlist_index > 0 else ''
 
     cover_m = COVER_BY_RE.match(title)
     if cover_m:
@@ -813,13 +830,16 @@ def parse_music_metadata(raw_title, uploader=None, playlist_title=None):
             title = by_m.group('title').strip()
             artist = by_m.group('artist').strip()
 
+    if raw_playlist:
+        album = clean_album_title(raw_playlist, artist_hint=artist)
+
     artist = artist or 'Various Artists'
     if not album:
         album = 'Singles'
     if not album_artist:
         album_artist = 'Various Artists' if album in ('Singles', 'Cover Song') else artist
 
-    return {'title': title, 'artist': artist, 'album': album, 'album_artist': album_artist, 'composer': composer}
+    return {'title': title, 'artist': artist, 'album': album, 'album_artist': album_artist, 'composer': composer, 'track': track}
 
 
 def _write_audio_tags(filepath, meta):
@@ -829,7 +849,7 @@ def _write_audio_tags(filepath, meta):
     ext = os.path.splitext(filepath)[1]
     tmp_path = f"{filepath}.tagtmp{ext}"
     cmd = ['ffmpeg', '-y', '-i', filepath, '-c', 'copy', '-map_metadata', '0']
-    for key in ('title', 'artist', 'album', 'album_artist', 'composer', 'date'):
+    for key in ('title', 'artist', 'album', 'album_artist', 'composer', 'track', 'date'):
         val = meta.get(key)
         if val:
             cmd.extend(['-metadata', f'{key}={val}'])
@@ -921,27 +941,33 @@ def lookup_musicbrainz_metadata(title, artist=None, timeout=5):
 def resolve_music_metadata(info, filepath=None, use_musicbrainz=True):
     """Resolve audio metadata via (1) yt-dlp structured fields, (2) MusicBrainz, (3) regex fallback."""
     raw_title = (info or {}).get('title') or (os.path.splitext(os.path.basename(filepath))[0] if filepath else '')
-    uploader = (info or {}).get('artist') or (info or {}).get('channel') or (info or {}).get('uploader')
+    raw_uploader = (info or {}).get('artist') or (info or {}).get('channel') or (info or {}).get('uploader')
+    uploader = TOPIC_SUFFIX_RE.sub('', str(raw_uploader or '')).strip()
     playlist_title = (info or {}).get('playlist_title')
+    playlist_index = (info or {}).get('playlist_index')
+    track_str = f"{int(playlist_index):02d}" if isinstance(playlist_index, int) and playlist_index > 0 else ''
 
     # Tier 1: yt-dlp structured music fields (e.g. YouTube Music)
     if (info or {}).get('track') and (info or {}).get('album'):
         clean_t = NOISE_SUFFIX_RE.sub(' ', str(info['track'])).strip()
         art = str((info or {}).get('artist') or uploader or '').strip()
-        alb = str(info['album']).strip()
+        alb = clean_album_title(str(info['album']), artist_hint=art)
         return {
             'title': clean_t,
             'artist': art,
             'album': alb,
             'album_artist': art or 'Various Artists',
             'composer': '',
+            'track': track_str,
         }, 'yt_dlp'
 
-    fallback = parse_music_metadata(raw_title, uploader=uploader, playlist_title=playlist_title)
+    fallback = parse_music_metadata(raw_title, uploader=uploader, playlist_title=playlist_title, playlist_index=playlist_index)
     # Tier 2: MusicBrainz lookup (skip obvious covers / fan-made Cosmere OSTs)
     if use_musicbrainz and fallback.get('album') not in ('Cover Song',):
         mb = lookup_musicbrainz_metadata(fallback.get('title'), artist=fallback.get('artist'))
         if mb:
+            if track_str and not mb.get('track'):
+                mb['track'] = track_str
             return mb, 'musicbrainz'
 
     return fallback, 'regex'
