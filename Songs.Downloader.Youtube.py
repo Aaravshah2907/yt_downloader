@@ -809,10 +809,20 @@ def lookup_musicbrainz_metadata(title, artist=None, timeout=5):
         url,
         headers={'User-Agent': MUSICBRAINZ_USER_AGENT, 'Accept': 'application/json'},
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
-    except Exception:
+    data = None
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+            break
+        except urllib.error.HTTPError as e:
+            if e.code == 503 and attempt == 0:
+                time.sleep(2.0)
+                continue
+            return None
+        except Exception:
+            return None
+    if not data:
         return None
 
     recordings = data.get('recordings') or []
