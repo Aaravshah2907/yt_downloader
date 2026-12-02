@@ -7,7 +7,17 @@ MUSIC_DIR="${YT_DOWNLOAD_DIR:-$HOME/Documents/Personal/Yt-Music}"
 MPD_MUSIC_DIR="$HOME/Documents/Personal/mpd/music"
 FILE="${1:-}"
 
-if [ "$FILE" = "--current" ]; then
+if [ "$FILE" = "--selected" ]; then
+  REL_FILE="${2:-}"
+  if [ -z "$REL_FILE" ]; then
+    REL_FILE="$(rmpc song 2>/dev/null | jq -r '.file // empty' || true)"
+  fi
+  if [ -n "$REL_FILE" ] && [ -f "$MPD_MUSIC_DIR/$REL_FILE" ]; then
+    FILE="$(readlink -f "$MPD_MUSIC_DIR/$REL_FILE" 2>/dev/null || echo "$MPD_MUSIC_DIR/$REL_FILE")"
+  else
+    FILE=""
+  fi
+elif [ "$FILE" = "--current" ]; then
   REL_FILE="$(rmpc song 2>/dev/null | jq -r '.file // empty' || true)"
   if [ -n "$REL_FILE" ] && [ -f "$MPD_MUSIC_DIR/$REL_FILE" ]; then
     FILE="$(readlink -f "$MPD_MUSIC_DIR/$REL_FILE" 2>/dev/null || echo "$MPD_MUSIC_DIR/$REL_FILE")"
