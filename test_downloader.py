@@ -919,10 +919,10 @@ class DownloaderTests(unittest.TestCase):
             "A Thousand Years by Christina Perri | cover by Jada Facer ft. Kyson Facer",
             uploader="Acoustic Channel",
         )
-        self.assertEqual(cover["title"], "A Thousand Years")
-        self.assertEqual(cover["artist"], "Christina Perri")
+        self.assertEqual(cover["title"], "A Thousand Years (Christina Perri)")
+        self.assertEqual(cover["artist"], "Cover Song")
         self.assertEqual(cover["album"], "Cover Song")
-        self.assertEqual(cover["album_artist"], "Various Artists")
+        self.assertEqual(cover["album_artist"], "Cover Song")
         self.assertEqual(cover["composer"], "Jada Facer ft. Kyson Facer")
 
         cosmere = SCRIPT.parse_music_metadata(
@@ -945,8 +945,8 @@ class DownloaderTests(unittest.TestCase):
             "BTS - Butter (Acoustic Cover) by Abigail Meredith",
             uploader="Random Channel",
         )
-        self.assertEqual(paren_cover["title"], "Butter")
-        self.assertEqual(paren_cover["artist"], "BTS")
+        self.assertEqual(paren_cover["title"], "Butter (BTS)")
+        self.assertEqual(paren_cover["artist"], "Cover Song")
         self.assertEqual(paren_cover["album"], "Cover Song")
         self.assertEqual(paren_cover["composer"], "Abigail Meredith")
 
@@ -989,8 +989,36 @@ class DownloaderTests(unittest.TestCase):
             uploader="Acoustic Covers",
         )
         self.assertEqual(mashup["title"], "See You Again / Love Me Like You Do / Sugar (Acoustic Mashup)")
+        self.assertEqual(mashup["artist"], "Cover Song")
         self.assertEqual(mashup["album"], "Cover Song")
-        self.assertEqual(mashup["album_artist"], "Various Artists")
+        self.assertEqual(mashup["album_artist"], "Cover Song")
+
+        # LRCLIB lyrics fetch writes .lrc into lyrics_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_root = os.path.join(tmp, "Yt-Music")
+            lyrics_dir = os.path.join(tmp, "lyrics")
+            os.makedirs(audio_root, exist_ok=True)
+            os.makedirs(lyrics_dir, exist_ok=True)
+            song_path = os.path.join(audio_root, "Rasputin.mp3")
+            open(song_path, "wb").close()
+
+            lrc_json = json.dumps({"syncedLyrics": "[00:10.00] Hey hey hey"}).encode("utf-8")
+            class DummyLrcResp:
+                def __enter__(self): return self
+                def __exit__(self, *_): return False
+                def read(self): return lrc_json
+
+            with patch.object(SCRIPT.urllib.request, "urlopen", return_value=DummyLrcResp()):
+                saved = SCRIPT.fetch_and_save_lyrics(
+                    song_path,
+                    {"title": "Rasputin", "artist": "Boney M", "album": "Nightflight to Venus"},
+                    lyrics_dir=lyrics_dir,
+                    audio_root=audio_root,
+                )
+            self.assertIsNotNone(saved)
+            self.assertTrue(saved.endswith(os.path.join("Yt-Music", "Rasputin.lrc")))
+            with open(saved, "r", encoding="utf-8") as f:
+                self.assertIn("[00:10.00] Hey hey hey", f.read())
 
     def test_musicbrainz_resolution_tiers_and_review_queue(self):
         # Tier 1: yt-dlp structured track + album bypasses MusicBrainz

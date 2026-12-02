@@ -31,6 +31,7 @@ def expand_path(path):
 VIDEO_DIR = expand_path('~/Documents/Personal/Yt-Videos/')
 AUDIO_DIR = expand_path('~/Documents/Personal/Yt-Music/')
 MPD_PLAYLIST_DIR = expand_path('~/Documents/Personal/mpd/playlists/')
+MPD_LYRICS_DIR = expand_path('~/Documents/Personal/mpd/lyrics/')
 METADATA_REVIEW_JSON = os.path.join(AUDIO_DIR, 'metadata_review.json')
 AUDIO_CODECS = ('mp3', 'm4a', 'opus')
 MUSICBRAINZ_USER_AGENT = 'yt-downloader/1.0 (https://github.com/Aaravshah2907)'
@@ -774,12 +775,15 @@ def parse_music_metadata(raw_title, uploader=None, playlist_title=None, playlist
 
     cover_m = COVER_BY_RE.match(title)
     if cover_m:
+        orig = cover_m.group('orig').strip()
+        song_t = cover_m.group('title').strip()
         return {
-            'title': cover_m.group('title').strip(),
-            'artist': cover_m.group('orig').strip(),
+            'title': f"{song_t} ({orig})" if orig else song_t,
+            'artist': 'Cover Song',
             'album': album or 'Cover Song',
-            'album_artist': 'Various Artists',
+            'album_artist': 'Cover Song',
             'composer': cover_m.group('cover').strip(),
+            'track': track,
         }
 
     cover_pm = COVER_PAREN_RE.match(title)
@@ -788,14 +792,14 @@ def parse_music_metadata(raw_title, uploader=None, playlist_title=None, playlist
         composer = (cover_pm.group('cover') or cover_pm.group('cover_after') or '').strip()
         if ' - ' in core:
             left, right = core.split(' - ', 1)
-            artist, title = left.strip(), right.strip()
+            orig, song_t = left.strip(), right.strip()
         else:
-            title = core
+            orig, song_t = '', core
         return {
-            'title': title,
-            'artist': artist or 'Various Artists',
+            'title': f"{song_t} ({orig})" if orig else song_t,
+            'artist': 'Cover Song',
             'album': album or 'Cover Song',
-            'album_artist': 'Various Artists',
+            'album_artist': 'Cover Song',
             'composer': composer,
             'track': track,
         }
@@ -808,11 +812,12 @@ def parse_music_metadata(raw_title, uploader=None, playlist_title=None, playlist
         if ' - ' in core:
             left, right = core.split(' - ', 1)
             artist, core = left.strip(), right.strip()
+        is_acoustic = 'acoustic' in kind.lower()
         return {
             'title': f"{core} ({kind})",
-            'artist': artist or 'Various Artists',
-            'album': album or ('Cover Song' if 'acoustic' in kind.lower() else 'Mashup'),
-            'album_artist': 'Various Artists',
+            'artist': 'Cover Song' if is_acoustic else (artist or 'Various Artists'),
+            'album': album or ('Cover Song' if is_acoustic else 'Mashup'),
+            'album_artist': 'Cover Song' if is_acoustic else 'Various Artists',
             'composer': composer,
             'track': track,
         }
@@ -1036,12 +1041,49 @@ def _record_metadata_review(filepath, info, meta, reason="musicbrainz_not_found"
     _save_metadata_review(items, review_path)
 
 
+def fetch_and_save_lyrics(filepath, meta, lyrics_dir=MPD_LYRICS_DIR, audio_root=AUDIO_DIR, timeout=5):
+    """Fetch synced or plain .lrc lyrics from lrclib.net and save to rmpc's lyrics_dir."""
+    if not filepath or not lyrics_dir or not os.path.isdir(lyrics_dir):
+        return None
+    title = (meta or {}).get('title') or ''
+    artist = (meta or {}).get('artist') or ''
+    if not title or artist in ('', 'Various Artists', 'Cover Song'):
+        return None
+    # Mirror relative path under Yt-Music/ when inside audio_root so rmpc matches cleanly
+    try:
+        rel = os.path.relpath(os.path.splitext(filepath)[0], audio_root)
+        rel_lrc = os.path.join('Yt-Music', f"{rel}.lrc") if not rel.startswith('..') else f"{os.path.splitext(os.path.basename(filepath))[0]}.lrc"
+    except ValueError:
+        rel_lrc = f"{os.path.splitext(os.path.basename(filepath))[0]}.lrc"
+    out_path = os.path.join(lyrics_dir, rel_lrc)
+    if os.path.exists(out_path):
+        return out_path
+
+    url = f"https://lrclib.net/api/get?artist_name={quote(artist)}&track_name={quote(title)}"
+    if meta.get('album') and meta['album'] not in ('Singles', 'Cover Song', 'Mashup'):
+        url += f"&album_name={quote(meta['album'])}"
+    req = urllib.request.Request(url, headers={'User-Agent': MUSICBRAINZ_USER_AGENT, 'Accept': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+    except Exception:
+        return None
+    lrc_text = data.get('syncedLyrics') or data.get('plainLyrics') or ''
+    if not lrc_text.strip():
+        return None
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, 'w', encoding='utf-8') as f:
+        f.write(lrc_text.strip() + '\n')
+    return out_path
+
+
 def _apply_standard_audio_tags(filepath, info, use_musicbrainz=True, review_path=None):
-    """Normalize audio tags and queue unresolved tracks into metadata_review.json."""
+    """Normalize audio tags, fetch .lrc lyrics, and queue unresolved tracks into metadata_review.json."""
     if not filepath or not os.path.exists(filepath) or not check_ffmpeg_available():
         return False
     meta, source = resolve_music_metadata(info, filepath=filepath, use_musicbrainz=use_musicbrainz)
     ok = _write_audio_tags(filepath, meta)
+    fetch_and_save_lyrics(filepath, meta)
     if use_musicbrainz and source == 'regex':
         _record_metadata_review(filepath, info, meta, reason="musicbrainz_no_match", review_path=review_path)
     return ok
