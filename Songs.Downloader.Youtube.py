@@ -1145,8 +1145,14 @@ def fetch_and_save_lyrics(filepath, meta, lyrics_dir=MPD_LYRICS_DIR, audio_root=
         return out_path
 
     data = {}
-    if title and artist not in ('', 'Various Artists', 'Cover Song'):
-        url = f"https://lrclib.net/api/get?artist_name={quote(artist)}&track_name={quote(title)}"
+    q_title, q_artist = title, artist
+    if q_artist == 'Cover Song':
+        cm = re.match(r'^(?P<t>.+?)\s*\((?P<orig>[^)]+)\)\s*$', title)
+        if cm:
+            q_title, q_artist = cm.group('t').strip(), cm.group('orig').strip()
+
+    if q_title and q_artist not in ('', 'Various Artists', 'Cover Song'):
+        url = f"https://lrclib.net/api/get?artist_name={quote(q_artist)}&track_name={quote(q_title)}"
         if meta.get('album') and meta['album'] not in ('Singles', 'Cover Song', 'Mashup'):
             url += f"&album_name={quote(meta['album'])}"
         req = urllib.request.Request(url, headers={'User-Agent': MUSICBRAINZ_USER_AGENT, 'Accept': 'application/json'})
@@ -1155,6 +1161,21 @@ def fetch_and_save_lyrics(filepath, meta, lyrics_dir=MPD_LYRICS_DIR, audio_root=
                 data = json.loads(resp.read().decode('utf-8'))
         except Exception:
             data = {}
+        # Fallback to lrclib fuzzy search when exact /api/get misses
+        if not data:
+            s_url = f"https://lrclib.net/api/search?q={quote(f'{q_artist} {q_title}')}"
+            s_req = urllib.request.Request(s_url, headers={'User-Agent': MUSICBRAINZ_USER_AGENT, 'Accept': 'application/json'})
+            try:
+                with urllib.request.urlopen(s_req, timeout=timeout) as resp:
+                    results = json.loads(resp.read().decode('utf-8'))
+                if isinstance(results, list) and results:
+                    if duration is not None:
+                        matched = [r for r in results if r.get('duration') is not None and abs(float(r['duration']) - float(duration)) <= 2.0]
+                        data = matched[0] if matched else results[0]
+                    else:
+                        data = results[0]
+            except Exception:
+                data = {}
 
     lrc_text = ''
     synced = (data.get('syncedLyrics') or '').strip()
