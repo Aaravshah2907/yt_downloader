@@ -4,7 +4,8 @@ A python-based YouTube downloader leveraging `yt-dlp` to download single videos,
 
 ## Features
 
-- **Single Audio Download**: Downloads best audio and converts to MP3 with embedded cover art thumbnail and metadata (selectable bitrate: 320k, 256k, 192k, 128k; default: 320k).
+- **Single Audio Download**: Downloads best audio and converts to MP3, M4A, or Opus (`--codec {mp3,m4a,opus}`, default: `mp3`) with 1:1 square-cropped cover art and standardized ID3/container metadata (selectable bitrate: 320k, 256k, 192k, 128k; default: 320k).
+- **MPD / `rmpc` Integration**: Automatically writes `.m3u` playlists to `~/Documents/Personal/mpd/playlists/`, refreshes MPD via `rmpc update`, resolves metadata via a 3-tier pipeline (`yt-dlp` structured fields → MusicBrainz API → regex fallback, with `--review-metadata` for unresolved tracks and `--no-musicbrainz` for offline runs), and saves `.lrc` lyrics (`lrclib.net` `<= 2s` duration match → YouTube official/auto subtitles → plain lyrics) into `~/Documents/Personal/mpd/lyrics/`.
 - **Single Video Download**: Downloads high quality MP4 (default 1080p, configurable to 720p or best) with embedded cover art metadata.
 - **Playlist Downloads**: Supports downloading full playlists for both audio (`-a -p`) and video (`-v -p`) into dedicated playlist folders.
 - **Channel & User Downloads**: Supports downloading full channels or user pages (`-a -c` or `-v -c`) organized by channel name.
@@ -33,10 +34,11 @@ pip install -r requirements.txt
 ```
 usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o OUTPUT_DIR]
                                    [-q {1080p,720p,best,1080,720,320k,256k,192k,128k,320,256,192,128}]
-                                   [--po-token PO_TOKEN] [--auto-po-token] [--dry-run] [--quiet | --verbose]
-                                   [-d | --list-history | --prune-history | --doctor] [--id DEL_ID]
-                                   [--url DEL_URL] [--path DEL_PATH] [--prune-min-kb PRUNE_MIN_KB]
-                                   [--json] [--search-history SEARCH_HISTORY]
+                                   [--codec {mp3,m4a,opus}] [--po-token PO_TOKEN] [--auto-po-token]
+                                   [--no-musicbrainz] [--dry-run] [--quiet | --verbose]
+                                   [-d | --list-history | --prune-history | --review-metadata | --doctor]
+                                   [--id DEL_ID] [--url DEL_URL] [--path DEL_PATH]
+                                   [--prune-min-kb PRUNE_MIN_KB] [--json] [--search-history SEARCH_HISTORY]
                                    [--filter {audio,video,present,missing}] [--info]
                                    [--web] [--port PORT] [--no-browser]
                                    [url]
@@ -105,6 +107,16 @@ usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o 
    - Delete entry by ID:
      ```bash
      python3 Songs.Downloader.Youtube.py -d --id EXAMPLE_ID
+     ```
+
+   - Review and fix unresolved MusicBrainz metadata (`metadata_review.json`):
+     ```bash
+     python3 Songs.Downloader.Youtube.py --review-metadata
+     ```
+   - Backfill `.lrc` lyrics for existing tracks in `~/Documents/Personal/Yt-Music`:
+     ```bash
+     python3 sync_lyrics.py --dry-run
+     python3 sync_lyrics.py
      ```
 
 8. **Launch Web Interface & GUI**:
