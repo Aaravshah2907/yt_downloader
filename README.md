@@ -113,6 +113,11 @@ usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o 
      ```bash
      python3 Songs.Downloader.Youtube.py --review-metadata
      ```
+   - Edit any track's metadata interactively (`yazi` picker → `nvim` with original reference → `ffmpeg -c copy`):
+     ```bash
+     python3 Songs.Downloader.Youtube.py --edit-metadata
+     ./edit_metadata.sh /path/to/song.mp3
+     ```
    - Backfill `.lrc` lyrics for existing tracks in `~/Documents/Personal/Yt-Music`:
      ```bash
      python3 sync_lyrics.py --dry-run

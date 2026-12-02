@@ -2060,6 +2060,7 @@ def parse_args(args=None):
     maintenance_group.add_argument('--list-history', action='store_true', help='List all tracked download history entries and their disk status')
     maintenance_group.add_argument('--prune-history', action='store_true', help='Clean up missing or invalid files from history tracking')
     maintenance_group.add_argument('--review-metadata', '--fix-metadata', dest='review_metadata', action='store_true', help='Retry MusicBrainz lookups on unresolved tracks and manually fix remaining tags')
+    maintenance_group.add_argument('--edit-metadata', dest='edit_metadata', action='store_true', help='Pick a file with yazi, edit metadata in nvim with original reference, and apply via ffmpeg')
     maintenance_group.add_argument('--doctor', '--check', dest='doctor', action='store_true', help='Run a system reliability check on dependencies, permissions, and archive integrity')
     parser.add_argument('--id', dest='del_id', help='Video ID to delete with --delete')
     parser.add_argument('--url', dest='del_url', help='Video URL to delete with --delete')
@@ -2168,6 +2169,12 @@ def main(argv=None):
     if getattr(args, 'review_metadata', False):
         ok = review_metadata()
         return 0 if ok else 1
+    if getattr(args, 'edit_metadata', False):
+        script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'edit_metadata.sh')
+        target = getattr(args, 'url', None)
+        cmd = [script_file] + ([target] if target else [])
+        res = subprocess.run(cmd)
+        return res.returncode
     if getattr(args, 'doctor', False):
         ok = run_doctor()
         return 0 if ok else 1
