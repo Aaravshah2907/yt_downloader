@@ -85,10 +85,10 @@ is listed, redownloaded, or used for deletion. It changes only paths with an
 existing matching audio file and retains a timestamped archive backup before
 writing. `--repair-history` remains available for an explicit check or repair.
 
-History entries with an `unknown` media kind are checked against their stored
-paths and the media library. Existing files are classified from their extension;
-a unique exact title match can repair a stale path. Entries with no present file
-or unique match move into `deleted_history.json` with the reason
+History entries with an `unknown` media kind or stale file paths are checked
+against their stored paths and the media library. Existing files are classified
+from their extension; a unique exact title match can repair a stale path. Entries
+with no present file or unique match move into `deleted_history.json` with the reason
 `missing_media_during_history_reconciliation`. Both history files and archive
 indexes are backed up before reconciliation when those files already exist.
 

@@ -703,7 +703,8 @@ class DownloaderTests(unittest.TestCase):
                 }
             }
             SCRIPT.save_archive(archive_json, data)
-            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json):
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "ensure_history_paths_repaired"):
                 # Test json output
                 import io
                 from contextlib import redirect_stdout
@@ -743,7 +744,8 @@ class DownloaderTests(unittest.TestCase):
                 }
             }
             SCRIPT.save_archive(archive_json, data)
-            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json):
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "ensure_history_paths_repaired"):
                 import io
                 from contextlib import redirect_stdout
 
@@ -997,6 +999,8 @@ class DownloaderTests(unittest.TestCase):
             SCRIPT.save_archive(archive, {'entries': {
                 'present': {'title': 'Known Video', 'media_kind': None, 'primary_file': present, 'files': [present]},
                 'missing': {'title': 'Missing Video', 'media_kind': None, 'primary_file': os.path.join(video_root, 'gone.mp4'), 'files': [os.path.join(video_root, 'gone.mp4')]},
+                'stale': {'title': 'Known Video', 'media_kind': 'video', 'primary_file': os.path.join(video_root, 'old-name.mp4'), 'files': [os.path.join(video_root, 'old-name.mp4')]},
+                'known_missing': {'title': 'Also Missing', 'media_kind': 'video', 'primary_file': os.path.join(video_root, 'also-gone.mp4'), 'files': [os.path.join(video_root, 'also-gone.mp4')]},
             }})
             with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
                  patch.object(SCRIPT, 'DELETED_HISTORY_JSON', deleted), \
@@ -1008,10 +1012,11 @@ class DownloaderTests(unittest.TestCase):
                 result = SCRIPT.reconcile_unknown_history_entries()
             current = SCRIPT.load_archive(archive)['entries']
             self.assertEqual(current['present']['media_kind'], 'video')
+            self.assertEqual(current['stale']['primary_file'], present)
             self.assertNotIn('missing', current)
-            self.assertEqual(result, {'classified': 1, 'moved': 1})
+            self.assertEqual(result, {'classified': 2, 'moved': 2})
             tombstones = SCRIPT.load_deleted_history(deleted)['entries']
-            self.assertEqual(tombstones[0]['video_id'], 'missing')
+            self.assertEqual({row['video_id'] for row in tombstones}, {'missing', 'known_missing'})
 
     def test_video_download_enables_subtitles_in_dedicated_folder(self):
         with tempfile.TemporaryDirectory() as tmp:

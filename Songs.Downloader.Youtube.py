@@ -815,12 +815,19 @@ def _history_match_key(value):
     return ''.join(char for char in value if char.isalnum())
 
 def reconcile_unknown_history_entries():
-    """Classify unknown entries from existing files; audit entries with no file."""
+    """Classify unknown entries, repair stale paths, and audit missing files."""
     history = load_archive(ARCHIVE_JSON)
     entries = history.get('entries', {})
-    unknown = [(vid, entry) for vid, entry in entries.items()
-               if entry.get('media_kind') not in ('audio', 'video')]
-    if not unknown:
+    to_check = []
+    for vid, entry in entries.items():
+        paths = [entry.get('primary_file')] + list(entry.get('files') or [])
+        has_present_path = any(
+            isinstance(path, str) and os.path.isfile(os.path.expanduser(path))
+            for path in paths
+        )
+        if entry.get('media_kind') not in ('audio', 'video') or not has_present_path:
+            to_check.append((vid, entry))
+    if not to_check:
         return {'classified': 0, 'moved': 0}
 
     media_files = []
@@ -839,7 +846,8 @@ def reconcile_unknown_history_entries():
 
     classified = 0
     moved = []
-    for video_id, entry in unknown:
+    for video_id, entry in to_check:
+        needs_classification = entry.get('media_kind') not in ('audio', 'video')
         candidates = [entry.get('primary_file')] + list(entry.get('files') or [])
         existing = list(dict.fromkeys(
             os.path.abspath(os.path.expanduser(path)) for path in candidates
@@ -852,10 +860,11 @@ def reconcile_unknown_history_entries():
         if existing:
             selected = existing[0]
             kind = 'video' if os.path.splitext(selected)[1].lower() in VIDEO_EXTENSIONS else 'audio'
-            entry['media_kind'] = kind
-            entry['files'] = existing
-            entry['primary_file'] = selected
-            classified += 1
+            if needs_classification or not any(os.path.isfile(os.path.expanduser(path)) for path in candidates if isinstance(path, str)):
+                entry['media_kind'] = kind
+                entry['files'] = existing
+                entry['primary_file'] = selected
+                classified += 1
         else:
             moved.append(video_id)
 
