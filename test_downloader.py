@@ -947,10 +947,19 @@ class DownloaderTests(unittest.TestCase):
                         self.assertIn("tab-commands", html)
                         self.assertIn("tab-maintenance", html)
                         self.assertIn("maint-output", html)
+                        self.assertIn("maint-task", html)
+                        self.assertIn("tag-comparison", html)
+                        self.assertIn("task-history", html)
+                        self.assertIn("hist-kind", html)
+                        self.assertIn("hist-from", html)
+                        self.assertIn("artwork-preview", html)
                         self.assertIn("dl-auto-token", html)
                         self.assertNotIn("pyytdl --review-metadata |", html)
 
                     with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/history") as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIsInstance(json.loads(resp.read().decode('utf-8')), list)
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/task-history") as resp:
                         self.assertEqual(resp.status, 200)
                         self.assertIsInstance(json.loads(resp.read().decode('utf-8')), list)
                     with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/doctor") as resp:
@@ -988,6 +997,12 @@ class DownloaderTests(unittest.TestCase):
         self.assertIn("tab-maintenance", html)
         self.assertIn("maint-dry-run", html)
         self.assertIn("maint-output", html)
+        for control in ("maint-task", "tag-comparison", "task-history", "hist-kind", "hist-status-filter", "hist-from", "hist-to", "artwork-preview"):
+            self.assertIn(control, html)
+        self.assertIn("/api/artwork-preview", html)
+        self.assertIn("/api/task-history", html)
+        self.assertIn("Attention required:", html)
+        self.assertIn("/api/answer", html)
         for op in ("batch", "prune", "repair", "optimize", "lyrics", "review", "edit", "backfill"):
             self.assertIn(f"runMaintenance('{op}')", html)
         self.assertNotIn("pyytdl --review-metadata |", html)
@@ -1292,13 +1307,55 @@ class DownloaderTests(unittest.TestCase):
             handler.headers = {'Content-Length': str(len(body))}
             handler.rfile = io.BytesIO(body)
             handler.send_json = lambda data, status=200: response.update(data=data, status=status)
-            probe_data = json.dumps({'format': {'tags': {'TITLE': 'Track', 'ARTIST': 'Artist'}}})
+            probe_data = json.dumps({
+                'format': {'tags': {}},
+                'streams': [{'codec_type': 'audio', 'tags': {
+                    'TITLE': 'Track', 'ARTIST': 'Artist', 'ALBUM': 'Album',
+                    'album_artist': 'Various Artists', 'COMPOSER': 'Composer',
+                }}],
+            })
             with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
                  patch.object(SCRIPT.subprocess, 'run', return_value=types.SimpleNamespace(returncode=0, stdout=probe_data)):
                 handler.do_POST()
             self.assertEqual(response['status'], 200)
             self.assertEqual(response['data']['tags']['title'], 'Track')
             self.assertEqual(response['data']['tags']['artist'], 'Artist')
+            self.assertEqual(response['data']['tags']['album'], 'Album')
+            self.assertEqual(response['data']['tags']['album_artist'], 'Various Artists')
+            self.assertEqual(response['data']['tags']['composer'], 'Composer')
+
+    def test_gui_prompt_answers_waiting_maintenance_worker(self):
+        import io
+        import time
+        result = {}
+        old_prompt = SCRIPT.GLOBAL_DOWNLOAD_STATE.get('prompt')
+
+        def wait_for_browser_answer():
+            result['answer'] = SCRIPT.gui_prompt_input('Action: [m] Manual entry, [k] Keep in list > ')
+
+        worker = SCRIPT.threading.Thread(target=wait_for_browser_answer, daemon=True)
+        worker.start()
+        deadline = time.time() + 2
+        while time.time() < deadline and not SCRIPT.GLOBAL_DOWNLOAD_STATE.get('prompt'):
+            time.sleep(0.01)
+        prompt = SCRIPT.GLOBAL_DOWNLOAD_STATE.get('prompt')
+        self.assertIsNotNone(prompt)
+        self.assertEqual([choice['value'] for choice in prompt['choices']], ['m', 'k'])
+
+        body = json.dumps({'prompt_id': prompt['id'], 'answer': 'm'}).encode()
+        response = {}
+        handler = object.__new__(SCRIPT.WebUIHandler)
+        handler.path = '/api/answer'
+        handler.headers = {'Content-Length': str(len(body))}
+        handler.rfile = io.BytesIO(body)
+        handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+        handler.do_POST()
+        worker.join(timeout=2)
+        try:
+            self.assertEqual(response['status'], 200)
+            self.assertEqual(result.get('answer'), 'm')
+        finally:
+            SCRIPT.GLOBAL_DOWNLOAD_STATE['prompt'] = old_prompt
 
     def test_web_metadata_endpoint_rejects_video_or_untracked_id(self):
         import io
@@ -1910,6 +1967,7 @@ class DownloaderTests(unittest.TestCase):
             remaining = SCRIPT._load_metadata_review(review_file)
             self.assertEqual(len(remaining), 1)
             self.assertEqual(remaining[0]["file"], os.path.normpath(f3))
+            self.assertTrue(any(name.startswith('song2.mp3.bak.') for name in os.listdir(tmp)))
 
     def test_download_youtube_defaults_to_compact_opus_and_supports_no_compact(self):
         with tempfile.TemporaryDirectory() as tmp:

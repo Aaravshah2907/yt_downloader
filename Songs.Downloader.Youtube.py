@@ -26,6 +26,7 @@ import importlib.util
 import contextlib
 import io
 import unicodedata
+import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs, quote
 
@@ -1632,7 +1633,7 @@ def _refresh_genre_playlists():
             pass
 
 
-def confirm_downloaded_metadata(tagged_items, input_fn=input):
+def confirm_downloaded_metadata(tagged_items, input_fn=input, web=False):
     """Display resolved tags for downloaded tracks and offer [y] Accept or [e] Edit in nvim."""
     if not tagged_items:
         return True
@@ -1644,8 +1645,11 @@ def confirm_downloaded_metadata(tagged_items, input_fn=input):
             f"Album={meta.get('album', '')!r} | Genre={meta.get('genre', '')!r}"
             + (f" | Cover={meta['composer']!r}" if meta.get('composer') else "")
         )
-    choice = input_fn("\nAccept metadata? [Y/e (edit in nvim)] > ").strip().lower()
-    if choice == 'e':
+    prompt = "\nAccept metadata? [Y/e (edit in nvim)] > "
+    if web:
+        prompt = "\nAccept metadata? [y] Accept / [e] Edit later in the GUI > "
+    choice = input_fn(prompt).strip().lower()
+    if choice == 'e' and not web:
         editor_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'edit_metadata.sh')
         if os.path.isfile(editor_script):
             subprocess.run([editor_script] + [fp for fp, _, _ in tagged_items])
@@ -1731,10 +1735,17 @@ def review_metadata(review_path=None, input_fn=input, dry_run=False):
                 'album_artist': new_aa,
                 'composer': new_comp,
             }
+            backup = create_timestamped_backup(fpath)
+            if not backup:
+                print("  [!] Could not create a backup; keeping the item in the review list.")
+                remaining.append(item)
+                continue
             if _write_audio_tags(fpath, meta):
                 print("  [✓] Updated tags and removed from review list.")
+                print(f"  Backup retained: {backup}")
                 updated_any = True
                 continue
+            shutil.copy2(backup, fpath)
             print("  [!] Failed to write tags; keeping in list.")
         remaining.append(item)
 
@@ -2061,8 +2072,9 @@ def download_youtube(url, media_type, options=None):
         if tag_queue is not None and tag_thread is not None:
             tag_queue.put(None)
             tag_thread.join()
-        if tagged_items and sys.stdin.isatty() and not (options or {}).get('no_confirm_metadata') and verbosity >= VERBOSITY_NORMAL:
-            confirm_downloaded_metadata(tagged_items)
+        web_prompt = bool((options or {}).get('web_prompt'))
+        if tagged_items and (sys.stdin.isatty() or web_prompt) and not (options or {}).get('no_confirm_metadata') and verbosity >= VERBOSITY_NORMAL:
+            confirm_downloaded_metadata(tagged_items, input_fn=gui_prompt_input if web_prompt else input, web=web_prompt)
         if media_type == MEDIA_TYPE_PLAYLIST_AUDIO and not custom_dir:
             _write_mpd_playlist(playlist_title_ref[0], playlist_tracks, audio_root=path_audio)
         if media_kind == 'audio':
@@ -2101,8 +2113,47 @@ GLOBAL_DOWNLOAD_STATE = {
     'speed': None,
     'eta': None,
     'output': '',
+    'started_at': None,
+    'items_completed': None,
+    'items_total': None,
 }
 GLOBAL_DOWNLOAD_LOCK = threading.Lock()
+GUI_TASK_HISTORY = []
+GUI_TASK_HISTORY_LOCK = threading.Lock()
+GUI_TASK_HISTORY_LIMIT = 40
+GUI_PROMPT_LOCK = threading.Lock()
+GUI_PENDING_PROMPTS = {}
+
+
+def gui_prompt_input(prompt_text):
+    """Pause a GUI worker for an answer shown in the browser, with a safe timeout."""
+    prompt_id = str(uuid.uuid4())
+    event = threading.Event()
+    choices = [{'value': key.lower(), 'label': label.strip()} for key, label in
+               re.findall(r'\[([a-zA-Z])\]\s*([^,>]+)', prompt_text)]
+    prompt = {'id': prompt_id, 'text': prompt_text.strip(), 'choices': choices,
+              'free_text': not bool(choices), 'answered': False}
+    with GUI_PROMPT_LOCK:
+        GUI_PENDING_PROMPTS[prompt_id] = {'event': event, 'answer': None}
+        GLOBAL_DOWNLOAD_STATE['prompt'] = prompt
+        GLOBAL_DOWNLOAD_STATE['phase'] = 'attention-required'
+        GLOBAL_DOWNLOAD_STATE['message'] = 'Waiting for your answer in the browser.'
+    notice_stream = getattr(sys, '__stdout__', None) or sys.stderr
+    print(f'[!] Browser input required: {prompt_text.strip()}', file=notice_stream)
+    if not event.wait(1800):
+        with GUI_PROMPT_LOCK:
+            GUI_PENDING_PROMPTS.pop(prompt_id, None)
+            current = GLOBAL_DOWNLOAD_STATE.get('prompt') or {}
+            if current.get('id') == prompt_id:
+                GLOBAL_DOWNLOAD_STATE['prompt'] = None
+        print(f'[!] Browser response timed out for prompt: {prompt_text}. Continuing safely.')
+        return 'k' if 'Action:' in prompt_text else ''
+    with GUI_PROMPT_LOCK:
+        pending = GUI_PENDING_PROMPTS.pop(prompt_id, {})
+        current = GLOBAL_DOWNLOAD_STATE.get('prompt') or {}
+        if current.get('id') == prompt_id:
+            GLOBAL_DOWNLOAD_STATE['prompt'] = None
+    return pending.get('answer') or ''
 
 def update_progress_state(status=None, title=None, downloaded=None, total=None,
                           speed=None, eta=None, percent=None, message=None):
@@ -2128,12 +2179,23 @@ def update_progress_state(status=None, title=None, downloaded=None, total=None,
         GLOBAL_DOWNLOAD_STATE['message'] = message
 
 def finish_web_operation(status, message, output=None):
+    finished_at = datetime.now(timezone.utc).isoformat()
     GLOBAL_DOWNLOAD_STATE.update({
         'status': status, 'message': message, 'phase': status,
         'percent': None, 'speed': None, 'eta': None,
+        'finished_at': finished_at,
     })
     if output is not None:
         GLOBAL_DOWNLOAD_STATE['output'] = output
+    GLOBAL_DOWNLOAD_STATE['prompt'] = None
+    with GUI_TASK_HISTORY_LOCK:
+        GUI_TASK_HISTORY.insert(0, {
+            'id': str(uuid.uuid4()), 'operation': GLOBAL_DOWNLOAD_STATE.get('operation') or 'task',
+            'message': message, 'status': status,
+            'started_at': GLOBAL_DOWNLOAD_STATE.get('started_at'), 'finished_at': finished_at,
+            'output': (output if output is not None else GLOBAL_DOWNLOAD_STATE.get('output', ''))[-30000:],
+        })
+        del GUI_TASK_HISTORY[GUI_TASK_HISTORY_LIMIT:]
 
 def cli_progress(label, completed, total, final=False):
     total = max(1, total)
@@ -2156,7 +2218,8 @@ def begin_web_download(message):
             'operation': message.split(' ', 1)[0].rstrip('…'),
             'phase': 'starting', 'title': None, 'percent': None,
             'downloaded_bytes': 0, 'total_bytes': 0, 'speed': None, 'eta': None,
-            'output': '',
+            'output': '', 'started_at': datetime.now(timezone.utc).isoformat(),
+            'finished_at': None, 'items_completed': None, 'items_total': None, 'prompt': None,
         })
         return True
 
@@ -2228,6 +2291,14 @@ th { color: var(--muted); font-weight: 600; }
 .action-group .btn { white-space: nowrap; }
 .action-group .danger-btn { background: #ef4444; color: #fff; }
 .action-group .danger-btn:hover { background: #b91c1c; }
+.maintenance-panel { display:none; padding:14px 0; }
+.tag-comparison { margin:14px 0; padding:14px; border:1px solid var(--card-border); border-radius:8px; }
+.tag-row { display:grid; grid-template-columns:130px 1fr 1fr; gap:10px; padding:6px 0; border-bottom:1px solid var(--card-border); overflow-wrap:anywhere; }
+.tag-row.changed { color:#fbbf24; }
+.task-history-item { border:1px solid var(--card-border); border-radius:8px; padding:10px; margin-top:8px; display:flex; justify-content:space-between; gap:10px; align-items:center; }
+.artwork-preview { display:flex; gap:14px; align-items:center; margin:10px 0; }
+.artwork-preview img { max-width:220px; max-height:150px; object-fit:contain; border-radius:8px; }
+.history-filters { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin:12px 0; }
 @media (max-width: 640px) { body { padding: 14px; } .card { padding: 16px; } .row, .flag-grid { grid-template-columns: 1fr; } header { gap: 12px; } }
 </style>
 </head>
@@ -2323,6 +2394,13 @@ th { color: var(--muted); font-weight: 600; }
     <label class="check-label" style="margin-bottom:14px"><input id="hist-compact" type="checkbox" checked> Compact audio and cover art</label>
     <div class="row"><div><label for="hist-subtitle-lang">Subtitle language:</label><select id="hist-subtitle-lang"><option value="en">English</option><option value="all">All available</option></select></div></div>
     <input type="text" id="hist-search" oninput="filterHistory()" placeholder="Search history by title or ID...">
+    <div class="history-filters">
+      <div><label for="hist-kind">Media type</label><select id="hist-kind" onchange="filterHistory()"><option value="all">All types</option><option value="audio">Audio</option><option value="video">Video</option><option value="unknown">Unknown</option></select></div>
+      <div><label for="hist-status-filter">File status</label><select id="hist-status-filter" onchange="filterHistory()"><option value="all">All files</option><option value="present">Present</option><option value="missing">Missing</option></select></div>
+      <div><label for="hist-from">Downloaded from</label><input id="hist-from" type="date" onchange="filterHistory()"></div>
+      <div><label for="hist-to">Downloaded through</label><input id="hist-to" type="date" onchange="filterHistory()"></div>
+    </div>
+    <div id="artwork-preview" class="artwork-preview" style="display:none"></div>
     <div class="table-wrap">
       <table>
         <thead>
@@ -2352,35 +2430,37 @@ th { color: var(--muted); font-weight: 600; }
     <h3>Library maintenance</h3>
     <p class="hint">Preview first with dry-run checked. Results and progress appear below. Apply actions keep backups where they change existing files.</p>
     <label class="check-label"><input id="maint-dry-run" type="checkbox" checked> Dry-run / preview only</label>
-    <h4>Batch download</h4>
-    <label for="maint-urls">One URL per line</label>
-    <textarea id="maint-urls" rows="4" placeholder="https://www.youtube.com/watch?v=..." style="width:100%;padding:10px 14px;background:#0a0f1d;border:1px solid var(--card-border);border-radius:8px;color:var(--text);margin-bottom:12px"></textarea>
-    <div class="row">
-      <div><label for="maint-media-type">Media type</label><select id="maint-media-type"><option value="2">Audio</option><option value="1">Video</option></select></div>
-      <div><label for="maint-codec">Audio codec</label><select id="maint-codec"><option>opus</option><option>mp3</option><option>m4a</option></select></div>
-    </div>
-    <button class="btn" onclick="runMaintenance('batch')">Run batch download</button>
-    <h4 style="margin-top:20px">Library tasks</h4>
-    <div class="flag-grid">
-      <button class="btn" onclick="runMaintenance('prune')">Prune history</button>
-      <button class="btn" onclick="runMaintenance('repair')">Repair history</button>
-      <button class="btn" onclick="runMaintenance('optimize')">Optimize audio library</button>
-      <button class="btn" onclick="runMaintenance('lyrics')">Sync lyrics</button>
-      <button class="btn" onclick="runMaintenance('review')">Review metadata matches</button>
-      <button class="btn" onclick="runMaintenance('backfill')">Backfill missing tags</button>
-    </div>
-    <h4 style="margin-top:20px">Edit audio tags</h4>
-    <label for="maint-track">Tracked audio file</label><select id="maint-track"><option value="">Loading audio history...</option></select>
-    <button class="btn" style="margin-bottom:12px" onclick="loadSelectedTags()">Load current tags</button>
-    <div class="row">
-      <div><label for="maint-title">Title</label><input id="maint-title"></div><div><label for="maint-artist">Artist</label><input id="maint-artist"></div>
+    <label for="maint-task">Choose a task</label>
+    <select id="maint-task" onchange="showMaintenanceTask()">
+      <option value="batch">Batch download</option><option value="prune">Prune history</option>
+      <option value="repair">Repair history paths</option><option value="optimize">Optimize audio library</option>
+      <option value="lyrics">Sync lyrics</option><option value="review">Review metadata matches</option>
+      <option value="backfill">Backfill missing tags</option><option value="edit">Edit audio tags</option>
+    </select>
+    <section class="maintenance-panel" data-task="batch">
+      <h4>Batch download</h4><label for="maint-urls">One URL per line</label>
+      <textarea id="maint-urls" rows="4" placeholder="https://www.youtube.com/watch?v=..." style="width:100%;padding:10px 14px;background:#0a0f1d;border:1px solid var(--card-border);border-radius:8px;color:var(--text);margin-bottom:12px"></textarea>
+      <div class="row"><div><label for="maint-media-type">Media type</label><select id="maint-media-type"><option value="2">Audio</option><option value="1">Video</option></select></div><div><label for="maint-codec">Audio codec</label><select id="maint-codec"><option>opus</option><option>mp3</option><option>m4a</option></select></div></div>
+      <button class="btn" onclick="runMaintenance('batch')">Run batch download</button>
+    </section>
+    <section class="maintenance-panel" data-task="prune"><h4>Prune history</h4><p class="hint">Remove stale or invalid active history entries. Preview first with dry-run enabled.</p><button class="btn" onclick="runMaintenance('prune')">Prune history</button></section>
+    <section class="maintenance-panel" data-task="repair"><h4>Repair history paths</h4><p class="hint">Match changed audio extensions against files that are present on disk.</p><button class="btn" onclick="runMaintenance('repair')">Repair history paths</button></section>
+    <section class="maintenance-panel" data-task="optimize"><h4>Optimize audio library</h4><p class="hint">Convert eligible MP3 and M4A files to Opus with backups.</p><button class="btn" onclick="runMaintenance('optimize')">Optimize library</button></section>
+    <section class="maintenance-panel" data-task="lyrics"><h4>Sync lyrics</h4><p class="hint">Find and write missing synced lyrics for tracked audio.</p><button class="btn" onclick="runMaintenance('lyrics')">Sync lyrics</button></section>
+    <section class="maintenance-panel" data-task="review"><h4>Review metadata matches</h4><p class="hint">Recheck unresolved metadata matches.</p><button class="btn" onclick="runMaintenance('review')">Review metadata</button></section>
+    <section class="maintenance-panel" data-task="backfill"><h4>Backfill missing tags</h4><p class="hint">Fill supported missing genre and comment tags.</p><button class="btn" onclick="runMaintenance('backfill')">Backfill tags</button></section>
+    <section class="maintenance-panel" data-task="edit">
+      <h4>Edit audio tags</h4><label for="maint-track">Tracked audio file</label><select id="maint-track"><option value="">Loading audio history...</option></select>
+      <button class="btn" style="margin-bottom:12px" onclick="loadSelectedTags()">Load current tags</button>
+      <div class="row"><div><label for="maint-title">Title</label><input id="maint-title"></div><div><label for="maint-artist">Artist</label><input id="maint-artist"></div>
       <div><label for="maint-album">Album</label><input id="maint-album"></div><div><label for="maint-album-artist">Album artist</label><input id="maint-album-artist"></div>
-      <div><label for="maint-genre">Genre</label><input id="maint-genre"></div><div><label for="maint-composer">Composer</label><input id="maint-composer"></div>
-      <div><label for="maint-comment">Comment</label><input id="maint-comment"></div>
-    </div>
-    <button class="btn" onclick="runMaintenance('edit')">Preview / apply tag edits</button>
+      <div><label for="maint-genre">Genre</label><input id="maint-genre"></div><div><label for="maint-composer">Composer</label><input id="maint-composer"></div><div><label for="maint-comment">Comment</label><input id="maint-comment"></div></div>
+      <div id="maint-tag-comparison" class="tag-comparison" style="display:none"></div>
+      <button class="btn" onclick="runMaintenance('edit')">Preview / apply tag edits</button>
+    </section>
     <div id="maint-status" class="status-box"></div>
     <pre id="maint-output" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;background:#0a0f1d;border:1px solid var(--card-border);border-radius:8px;padding:14px;margin-top:14px;color:#cbd5e1">Task output will appear here.</pre>
+    <h4 style="margin-top:22px">Recent task history</h4><div id="task-history" class="task-history">Loading tasks…</div>
   </div>
 
   <div id="tab-commands" class="card" style="display:none">
@@ -2456,7 +2536,7 @@ function showTab(tab, btn) {
   if (btn) btn.classList.add('active');
   if (tab === 'history') loadHistory();
   if (tab === 'doctor') loadDoctor();
-  if (tab === 'maintenance') loadMaintenanceAudio();
+  if (tab === 'maintenance') { loadMaintenanceAudio(); loadTaskHistory(); }
 }
 
 async function startDownload() {
@@ -2509,12 +2589,14 @@ function pollStatus(statusId, buttonId) {
         renderOperationStatus(status, {...data, message: '✓ ' + data.message});
         if (btn) btn.disabled = false;
         clearInterval(interval);
+        loadTaskHistory();
         if (statusId === 'hist-status') loadHistory();
         if (statusId === 'maint-status') document.getElementById('maint-output').textContent = data.output || data.message;
       } else if (data.status === 'error') {
         renderOperationStatus(status, {...data, message: '✗ ' + data.message});
         if (btn) btn.disabled = false;
         clearInterval(interval);
+        loadTaskHistory();
         if (statusId === 'maint-status') document.getElementById('maint-output').textContent = data.output || data.message;
       }
     } catch (_) {}
@@ -2539,6 +2621,8 @@ async function loadSelectedTags() {
   for (const key of ['title','artist','album','album_artist','composer','genre','comment']) {
     document.getElementById('maint-' + key.replace('_','-')).value = data.tags[key] || '';
   }
+  originalMetadataTags = {...data.tags};
+  document.getElementById('maint-tag-comparison').style.display = 'none';
   document.getElementById('maint-output').textContent = `Loaded current tags for ${data.path}`;
 }
 
@@ -2556,6 +2640,7 @@ async function runMaintenance(operation) {
   if (operation === 'edit') {
     payload.video_id = document.getElementById('maint-track').value;
     payload.tags = Object.fromEntries(['title','artist','album','album_artist','genre','composer','comment'].map(k => [k, document.getElementById('maint-' + k.replace('_','-')).value]));
+    renderTagComparison(payload.tags);
   }
   status.className = 'status-box show downloading'; status.textContent = dryRun ? 'Preparing dry-run preview...' : 'Starting task...';
   output.textContent = 'Working...';
@@ -2564,6 +2649,42 @@ async function runMaintenance(operation) {
     const data = await res.json(); if (!res.ok) throw new Error(data.error || 'Could not start task');
     status.textContent = data.message || 'Task started'; pollStatus('maint-status', null);
   } catch (err) { status.className = 'status-box show error'; status.textContent = err.message; output.textContent = err.message; }
+}
+
+function renderTagComparison(proposed) {
+  const panel = document.getElementById('maint-tag-comparison');
+  const keys = ['title','artist','album','album_artist','composer','genre','comment'];
+  panel.replaceChildren();
+  const heading = document.createElement('strong'); heading.textContent = 'Current and proposed tags'; panel.append(heading);
+  for (const key of keys) {
+    const next = String(proposed[key] || '').trim(); if (!next) continue;
+    const previous = String(originalMetadataTags[key] || originalMetadataTags[key.toUpperCase()] || '');
+    const row = document.createElement('div'); row.className = 'tag-row' + (previous !== next ? ' changed' : '');
+    for (const value of [key.replace('_',' '), previous || '(empty)', next]) { const cell = document.createElement('span'); cell.textContent = value; row.append(cell); }
+    panel.append(row);
+  }
+  panel.style.display = 'block';
+}
+
+async function loadTaskHistory() {
+  const el = document.getElementById('task-history'); if (!el) return;
+  try {
+    const res = await fetch('/api/task-history'); const tasks = await res.json();
+    el.replaceChildren();
+    if (!tasks.length) { el.textContent = 'No tasks recorded in this GUI session.'; return; }
+    tasks.forEach(task => {
+      const row = document.createElement('div'); row.className = 'task-history-item';
+      const summary = document.createElement('span');
+      summary.textContent = `${task.operation} · ${task.status} · ${task.finished_at ? new Date(task.finished_at).toLocaleString() : ''} · ${task.message}`;
+      const button = document.createElement('button'); button.className = 'btn'; button.style.cssText = 'width:auto;padding:6px 10px;font-size:.8rem'; button.textContent = 'View output';
+      button.addEventListener('click', async () => {
+        const detail = await fetch('/api/task-history?id=' + encodeURIComponent(task.id)); const data = await detail.json();
+        document.getElementById('maint-output').textContent = data.output || data.message || 'No output captured.';
+        document.getElementById('maint-output').scrollIntoView({behavior:'smooth', block:'nearest'});
+      });
+      row.append(summary, button); el.append(row);
+    });
+  } catch (_) { el.textContent = 'Could not load task history.'; }
 }
 
 async function inspectUrl() {
@@ -2601,13 +2722,19 @@ async function inspectUrl() {
 
 let historyCache = [];
 let historyView = 'active';
+let originalMetadataTags = {};
+function showMaintenanceTask() {
+  const selected = document.getElementById('maint-task').value;
+  document.querySelectorAll('.maintenance-panel').forEach(panel => panel.style.display = panel.dataset.task === selected ? 'block' : 'none');
+}
+showMaintenanceTask();
+
 async function loadHistory() {
   const tbody = document.getElementById('hist-tbody');
   try {
     const res = await fetch(historyView === 'deleted' ? '/api/deleted' : '/api/history');
     historyCache = await res.json();
-    if (historyView === 'deleted') renderDeletedHistory(historyCache);
-    else renderHistory(historyCache);
+    filterHistory();
   } catch (err) {
     tbody.innerHTML = '<tr><td colspan="6" style="color:var(--danger)">Failed to load history</td></tr>';
   }
@@ -2618,6 +2745,9 @@ function showHistoryView(view) {
   document.getElementById('active-history-btn').classList.toggle('active', view === 'active');
   document.getElementById('deleted-history-btn').classList.toggle('active', view === 'deleted');
   document.getElementById('hist-search').placeholder = view === 'deleted' ? 'Search deleted entries by title or ID...' : 'Search history by title or ID...';
+  document.getElementById('hist-status-filter').disabled = view === 'deleted';
+  document.querySelector('label[for=hist-from]').textContent = view === 'deleted' ? 'Deleted from' : 'Downloaded from';
+  document.querySelector('label[for=hist-to]').textContent = view === 'deleted' ? 'Deleted through' : 'Downloaded through';
   loadHistory();
 }
 
@@ -2683,7 +2813,19 @@ async function historyMediaAction(endpoint, videoId, title, actionLabel, extra =
 function downloadHistorySubtitles(videoId, title) {
   return historyMediaAction('/api/subtitles', videoId, title, 'Download subtitles', {language:document.getElementById('hist-subtitle-lang').value});
 }
-function refreshHistoryArtwork(videoId, title, mediaKind) { return historyMediaAction('/api/artwork', videoId, title, mediaKind === 'video' ? 'Refresh poster' : 'Refresh cover art'); }
+async function refreshHistoryArtwork(videoId, title, mediaKind) {
+  const preview = document.getElementById('artwork-preview'); preview.style.display = 'flex'; preview.textContent = 'Loading artwork preview…';
+  try {
+    const res = await fetch('/api/artwork-preview', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({video_id:videoId})});
+    const data = await res.json(); if (!res.ok) throw new Error(data.error || 'Could not preview artwork');
+    preview.replaceChildren();
+    const img = document.createElement('img'); img.src = data.thumbnail; img.alt = 'Artwork preview';
+    const caption = document.createElement('span'); caption.textContent = `${mediaKind === 'video' ? 'Poster' : 'Cover art'} preview for ${title || videoId}`;
+    const apply = document.createElement('button'); apply.className = 'btn'; apply.style.cssText = 'width:auto;padding:8px 12px'; apply.textContent = 'Apply artwork';
+    apply.addEventListener('click', () => historyMediaAction('/api/artwork', videoId, title, mediaKind === 'video' ? 'Apply poster' : 'Apply cover art'));
+    preview.append(img, caption, apply);
+  } catch (err) { preview.textContent = err.message; }
+}
 
 async function redownloadHistory(videoId, mediaKind) {
   if (!confirm(`Redownload this tracked ${mediaKind || 'media'} file?`)) return;
@@ -2718,9 +2860,49 @@ async function deleteHistory(videoId, title) {
 
 function filterHistory() {
   const q = document.getElementById('hist-search').value.toLowerCase();
-  const filtered = historyCache.filter(i => (i.title || '').toLowerCase().includes(q) || (i.video_id || '').toLowerCase().includes(q));
+  const kind = document.getElementById('hist-kind').value;
+  const status = document.getElementById('hist-status-filter').value;
+  const from = document.getElementById('hist-from').value;
+  const to = document.getElementById('hist-to').value;
+  const filtered = historyCache.filter(i => {
+    const date = (historyView === 'deleted' ? i.deleted_at : i.downloaded_at || '').slice(0, 10);
+    return ((i.title || '').toLowerCase().includes(q) || (i.video_id || '').toLowerCase().includes(q)) &&
+      (kind === 'all' || (i.media_kind || 'unknown') === kind) &&
+      (historyView === 'deleted' || status === 'all' || i.status === status) &&
+      (!from || !date || date >= from) && (!to || !date || date <= to);
+  });
   if (historyView === 'deleted') renderDeletedHistory(filtered);
   else renderHistory(filtered);
+}
+
+let activeWebPromptId = null;
+let webPromptPanel = null;
+function submitWebPrompt(promptId, answer) {
+  fetch('/api/answer', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({prompt_id:promptId, answer})})
+    .then(async res => { const data = await res.json(); if (!res.ok) throw new Error(data.error || 'Could not send response'); })
+    .catch(err => alert(err.message));
+}
+
+function renderWebPrompt(prompt) {
+  if (!prompt) { activeWebPromptId = null; webPromptPanel = null; return null; }
+  if (activeWebPromptId !== prompt.id) {
+    activeWebPromptId = prompt.id;
+    webPromptPanel = document.createElement('div'); webPromptPanel.className = 'web-prompt-panel';
+    const label = document.createElement('p'); label.textContent = `Attention required: ${prompt.text}`; webPromptPanel.append(label);
+    if (prompt.choices && prompt.choices.length) {
+      prompt.choices.forEach(choice => {
+        const button = document.createElement('button'); button.className = 'btn'; button.style.cssText = 'width:auto;padding:8px 12px;margin:8px 8px 0 0';
+        button.textContent = `${choice.value.toUpperCase()} · ${choice.label}`;
+        button.addEventListener('click', () => { button.disabled = true; submitWebPrompt(prompt.id, choice.value); }); webPromptPanel.append(button);
+      });
+    } else {
+      const input = document.createElement('input'); input.type = 'text'; input.placeholder = 'Type your response'; input.style.marginTop = '8px'; webPromptPanel.append(input);
+      const button = document.createElement('button'); button.className = 'btn'; button.style.cssText = 'width:auto;padding:8px 12px'; button.textContent = 'Send response';
+      button.addEventListener('click', () => { button.disabled = true; submitWebPrompt(prompt.id, input.value); }); webPromptPanel.append(button);
+    }
+  }
+  if (prompt.answered) { webPromptPanel.replaceChildren(); const note = document.createElement('p'); note.textContent = 'Response received. Continuing…'; webPromptPanel.append(note); }
+  return webPromptPanel;
 }
 
 function renderOperationStatus(status, data) {
@@ -2735,6 +2917,7 @@ function renderOperationStatus(status, data) {
     details.push(`${downloaded}${total}`);
   }
   if (data.title) details.push(data.title);
+  if (data.items_total) details.push(`${data.items_completed || 0}/${data.items_total} items`);
   if (data.speed) details.push(`${(data.speed / 1024 / 1024).toFixed(1)} MB/s`);
   if (data.eta) details.push(`ETA ${data.eta}s`);
   message.textContent = [data.message || 'Working...', ...details].join(' · ');
@@ -2745,6 +2928,8 @@ function renderOperationStatus(status, data) {
     if (data.percent !== null && data.percent !== undefined) progress.value = data.percent;
     status.append(progress);
   }
+  const promptPanel = renderWebPrompt(data.prompt);
+  if (promptPanel) status.append(promptPanel);
 }
 
 async function loadDoctor() {
@@ -2805,14 +2990,17 @@ def run_gui_maintenance(operation, payload):
                 allowed_quality = {'128k', '192k', '256k', '320k', '128', '192', '256', '320'} if media_type == MEDIA_TYPE_AUDIO else {'720p', '1080p', 'best', '720', '1080'}
                 if quality not in allowed_quality:
                     raise ValueError('Unsupported quality for the selected media type.')
-                options = {'codec': codec, 'quality': quality, 'verbosity': VERBOSITY_NORMAL}
+                options = {'codec': codec, 'quality': quality, 'verbosity': VERBOSITY_NORMAL, 'web_prompt': True}
                 for index, url in enumerate(clean_urls, 1):
                     update_progress_state(status='processing', percent=(index - 1) * 100 / len(clean_urls),
                                           message=f'Downloading {index}/{len(clean_urls)}: {url}')
+                    GLOBAL_DOWNLOAD_STATE['items_completed'] = index - 1
+                    GLOBAL_DOWNLOAD_STATE['items_total'] = len(clean_urls)
                     print(f'[{index}/{len(clean_urls)}] {url}')
                     if download_youtube(url, media_type, options) is False:
                         success = False
                         print(f'[!] Failed: {url}')
+                    GLOBAL_DOWNLOAD_STATE['items_completed'] = index
         elif operation == 'prune':
             args = type('PruneArgs', (), {'prune_min_kb': payload.get('prune_min_kb'), 'dry_run': dry_run})()
             success = prune_history(args) is not False
@@ -2851,7 +3039,7 @@ def run_gui_maintenance(operation, payload):
             output.write(res.stderr or '')
             success = res.returncode == 0
         elif operation == 'review':
-            success = review_metadata(dry_run=dry_run, input_fn=lambda _prompt: 'k')
+            success = review_metadata(dry_run=dry_run, input_fn=gui_prompt_input)
         elif operation == 'edit':
             video_id = str(payload.get('video_id') or '')
             entry = load_archive(ARCHIVE_JSON).get('entries', {}).get(video_id)
@@ -2981,6 +3169,17 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             self.send_json(GLOBAL_DOWNLOAD_STATE)
             return
 
+        if parsed.path == '/api/task-history':
+            task_id = parse_qs(parsed.query).get('id', [None])[0]
+            with GUI_TASK_HISTORY_LOCK:
+                tasks = list(GUI_TASK_HISTORY)
+            if task_id:
+                task = next((item for item in tasks if item['id'] == task_id), None)
+                self.send_json(task or {'error': 'Task not found'}, status=200 if task else 404)
+            else:
+                self.send_json([{key: value for key, value in item.items() if key != 'output'} for item in tasks])
+            return
+
         self.send_response(404)
         self.end_headers()
 
@@ -3016,6 +3215,44 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json(clean_info)
             except Exception as e:
                 self.send_json({'error': str(e)}, status=500)
+            return
+
+        if parsed.path == '/api/artwork-preview':
+            video_id = str(payload.get('video_id') or '').strip()
+            entry = load_archive(ARCHIVE_JSON).get('entries', {}).get(video_id)
+            if not video_id or not entry:
+                self.send_json({'error': 'History entry not found'}, status=404)
+                return
+            source_url = entry.get('webpage_url') or entry.get('url') or f'https://www.youtube.com/watch?v={video_id}'
+            try:
+                with yt_dlp.YoutubeDL({'quiet': True, 'skip_download': True}) as ydl:
+                    info = ydl.extract_info(source_url, download=False)
+                thumbnail = info.get('thumbnail')
+                if not isinstance(thumbnail, str) or not thumbnail.startswith(('https://', 'http://')):
+                    raise ValueError('No artwork thumbnail is available for this entry.')
+                self.send_json({'thumbnail': thumbnail, 'title': entry.get('title') or info.get('title'),
+                                'media_kind': entry.get('media_kind') or infer_entry_media_kind(entry)})
+            except Exception as exc:
+                self.send_json({'error': f'Could not load artwork preview: {exc}'}, status=502)
+            return
+
+        if parsed.path == '/api/answer':
+            prompt_id = payload.get('prompt_id')
+            answer = payload.get('answer')
+            if not isinstance(prompt_id, str) or not isinstance(answer, str) or len(answer) > 4096:
+                self.send_json({'error': 'A valid prompt_id and response are required'}, status=400)
+                return
+            with GUI_PROMPT_LOCK:
+                pending = GUI_PENDING_PROMPTS.get(prompt_id)
+                if not pending:
+                    self.send_json({'error': 'This prompt is no longer waiting for a response'}, status=404)
+                    return
+                pending['answer'] = answer.strip()
+                current = GLOBAL_DOWNLOAD_STATE.get('prompt') or {}
+                if current.get('id') == prompt_id:
+                    current['answered'] = True
+                pending['event'].set()
+            self.send_json({'message': 'Response received'})
             return
 
         if parsed.path == '/api/download':
@@ -3062,7 +3299,7 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
 
             def worker():
                 try:
-                    options = {'quality': quality, 'verbosity': VERBOSITY_NORMAL}
+                    options = {'quality': quality, 'verbosity': VERBOSITY_NORMAL, 'web_prompt': True}
                     for key in ('codec', 'compact', 'no_musicbrainz', 'po_token', 'auto_po_token'):
                         if key in payload:
                             options[key] = payload[key]
@@ -3125,7 +3362,7 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
 
             def worker():
                 try:
-                    success = redownload_tracked(video_id=video_id, options={'quality': quality, 'codec': codec, 'compact': compact, 'verbosity': VERBOSITY_NORMAL})
+                    success = redownload_tracked(video_id=video_id, options={'quality': quality, 'codec': codec, 'compact': compact, 'verbosity': VERBOSITY_NORMAL, 'web_prompt': True})
                     finish_web_operation('completed' if success else 'error', 'Redownload finished successfully!' if success else 'Redownload failed.')
                 except Exception as e:
                     finish_web_operation('error', f'Error: {e}')
@@ -3209,10 +3446,26 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             if not os.path.isfile(path):
                 self.send_json({'error': 'Audio file is missing'}, status=404)
                 return
-            probe = subprocess.run(['ffprobe', '-v', 'quiet', '-print_format', 'json', '-show_format', path], capture_output=True, text=True)
+            probe = subprocess.run(['ffprobe', '-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', path], capture_output=True, text=True)
             try:
-                raw_tags = json.loads(probe.stdout).get('format', {}).get('tags', {}) if probe.returncode == 0 else {}
-                tags = {str(key).lower(): str(value) for key, value in raw_tags.items()}
+                probe_data = json.loads(probe.stdout) if probe.returncode == 0 else {}
+                raw_tags = {}
+                # FFmpeg stores Opus/MP3 metadata on the audio stream for some
+                # containers; format.tags alone therefore returned an empty map.
+                for stream in probe_data.get('streams', []):
+                    if stream.get('codec_type') == 'audio':
+                        raw_tags.update(stream.get('tags') or {})
+                raw_tags.update(probe_data.get('format', {}).get('tags') or {})
+                tags = {str(key).strip().lower(): str(value) for key, value in raw_tags.items()}
+                for alias, canonical in (('albumartist', 'album_artist'), ('album artist', 'album_artist'),
+                                         ('tracknumber', 'track'), ('description', 'comment')):
+                    if canonical not in tags and alias in tags:
+                        tags[canonical] = tags[alias]
+                entry_tags = entry.get('tags') or entry.get('metadata') or {}
+                if isinstance(entry_tags, dict):
+                    for key, value in entry_tags.items():
+                        tags.setdefault(str(key).lower(), str(value))
+                tags.setdefault('title', str(entry.get('title') or ''))
             except (ValueError, AttributeError):
                 tags = {}
             self.send_json({'path': path, 'tags': tags})
@@ -3233,6 +3486,11 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             if not begin_web_download(f'Running {operation}...'):
                 self.send_json({'error': 'Another task is already in progress'}, status=409)
                 return
+            GLOBAL_DOWNLOAD_STATE['operation'] = operation
+            if operation == 'batch':
+                urls = payload.get('urls')
+                GLOBAL_DOWNLOAD_STATE['items_total'] = len(urls) if isinstance(urls, list) else None
+                GLOBAL_DOWNLOAD_STATE['items_completed'] = 0
 
             def worker():
                 captured = ''
