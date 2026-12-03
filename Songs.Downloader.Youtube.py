@@ -1699,6 +1699,15 @@ GLOBAL_DOWNLOAD_STATE = {
     'status': 'idle',
     'message': 'Ready',
 }
+GLOBAL_DOWNLOAD_LOCK = threading.Lock()
+
+def begin_web_download(message):
+    with GLOBAL_DOWNLOAD_LOCK:
+        if GLOBAL_DOWNLOAD_STATE['status'] == 'downloading':
+            return False
+        GLOBAL_DOWNLOAD_STATE['status'] = 'downloading'
+        GLOBAL_DOWNLOAD_STATE['message'] = message
+        return True
 
 INDEX_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -1753,6 +1762,15 @@ th { color: var(--muted); font-weight: 600; }
 .tag.missing { background: #831843; color: #fbcfe8; }
 .tag.audio { background: #3730a3; color: #c7d2fe; }
 .tag.video { background: #0e7490; color: #cffafe; }
+.flag-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; margin: 4px 0 16px; }
+.check-label { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text); font-weight: 500; }
+.check-label input { width: auto; margin: 0; accent-color: var(--accent); }
+.hint { color: var(--muted); font-size: .82rem; line-height: 1.5; margin: -6px 0 14px; }
+.command-list { display: grid; gap: 10px; }
+.command-item { background: #0a0f1d; border: 1px solid var(--card-border); padding: 12px 14px; border-radius: 8px; }
+.command-item code { color: #7dd3fc; display: block; overflow-wrap: anywhere; margin-bottom: 4px; }
+.command-item span { color: var(--muted); font-size: .82rem; }
+@media (max-width: 640px) { body { padding: 14px; } .card { padding: 16px; } .row, .flag-grid { grid-template-columns: 1fr; } header { gap: 12px; } }
 </style>
 </head>
 <body>
@@ -1767,6 +1785,7 @@ th { color: var(--muted); font-weight: 600; }
     <button class="tab-btn" onclick="showTab('inspect', this)">🔍 Inspect</button>
     <button class="tab-btn" onclick="showTab('history', this)">📜 History</button>
     <button class="tab-btn" onclick="showTab('doctor', this)">🩺 Doctor</button>
+    <button class="tab-btn" onclick="showTab('commands', this)">⌘ Commands</button>
   </div>
 
   <div id="tab-download" class="card">
@@ -1777,11 +1796,11 @@ th { color: var(--muted); font-weight: 600; }
       <div>
         <label for="dl-type">Media Format:</label>
         <select id="dl-type" onchange="updateQualityOptions()">
-          <option value="2">Audio (MP3 + Cover Art)</option>
+          <option value="2">Audio (Opus + Cover Art)</option>
           <option value="1" selected>Video (MP4)</option>
-          <option value="4">Playlist Audio (MP3s)</option>
+          <option value="4">Playlist Audio</option>
           <option value="3">Playlist Video (MP4s)</option>
-          <option value="6">Channel Audio (MP3s)</option>
+          <option value="6">Channel Audio</option>
           <option value="5">Channel Video (MP4s)</option>
         </select>
       </div>
@@ -1797,6 +1816,23 @@ th { color: var(--muted); font-weight: 600; }
 
     <label for="dl-outdir">Custom Output Directory (optional):</label>
     <input type="text" id="dl-outdir" placeholder="Default: ~/Documents/Personal/...">
+
+    <div class="row">
+      <div>
+        <label for="dl-codec">Audio Codec:</label>
+        <select id="dl-codec"><option value="opus">Opus (compact default)</option><option value="mp3">MP3</option><option value="m4a">M4A</option></select>
+      </div>
+      <div>
+        <label for="dl-po-token">PO Token (optional):</label>
+        <input type="text" id="dl-po-token" placeholder="client.context+token" style="margin-bottom:0">
+      </div>
+    </div>
+    <div class="flag-grid">
+      <label class="check-label"><input id="dl-compact" type="checkbox" checked> Compact audio (128k + 600px cover)</label>
+      <label class="check-label"><input id="dl-no-mb" type="checkbox"> Skip MusicBrainz lookups</label>
+      <label class="check-label"><input id="dl-auto-token" type="checkbox"> Fetch PO token automatically</label>
+      <label class="check-label"><input id="dl-no-alerts" type="checkbox"> Suppress alert notifications</label>
+    </div>
 
     <button class="btn" id="dl-btn" onclick="startDownload()">Start Download</button>
     <div id="dl-status" class="status-box"></div>
@@ -1817,6 +1853,11 @@ th { color: var(--muted); font-weight: 600; }
   </div>
 
   <div id="tab-history" class="card" style="display:none">
+    <div class="row">
+      <div><label for="hist-codec">Redownload codec:</label><select id="hist-codec"><option value="opus">Opus</option><option value="mp3">MP3</option><option value="m4a">M4A</option></select></div>
+      <div><label for="hist-quality">Redownload bitrate:</label><select id="hist-quality"><option>128k</option><option>192k</option><option>256k</option><option>320k</option></select></div>
+    </div>
+    <label class="check-label" style="margin-bottom:14px"><input id="hist-compact" type="checkbox" checked> Compact audio and cover art</label>
     <input type="text" id="hist-search" oninput="filterHistory()" placeholder="Search history by title or ID...">
     <div class="table-wrap">
       <table>
@@ -1835,11 +1876,32 @@ th { color: var(--muted); font-weight: 600; }
         </tbody>
       </table>
     </div>
+    <div id="hist-status" class="status-box"></div>
   </div>
 
   <div id="tab-doctor" class="card" style="display:none">
     <h3 style="margin-bottom:16px">System Reliability Health Check</h3>
     <div id="doc-content" style="font-size:0.9rem; line-height:1.8">Loading...</div>
+  </div>
+
+  <div id="tab-commands" class="card" style="display:none">
+    <h3 style="margin-bottom:8px">CLI flags and commands</h3>
+    <p class="hint">Run these in Terminal. Replace values in angle brackets with your own paths, URLs, IDs, or search text.</p>
+    <div class="command-list">
+      <div class="command-item"><code>pyytdl -a &lt;url&gt; [--codec opus|mp3|m4a] [-q 128k|192k|256k|320k]</code><span>Download audio. Opus compact mode is the default.</span></div>
+      <div class="command-item"><code>pyytdl -a --no-compact &lt;url&gt; [--codec mp3|m4a]</code><span>Disable compact cover scaling and choose a larger audio format.</span></div>
+      <div class="command-item"><code>pyytdl -v [-q 720p|1080p|best] &lt;url&gt;</code><span>Download a video at the selected resolution.</span></div>
+      <div class="command-item"><code>pyytdl -a &lt;url&gt; [--po-token &lt;client.context+token&gt; | --auto-po-token] [--no-musicbrainz] [--no-alerts]</code><span>Use YouTube PO tokens, skip online tag lookup, or suppress alerts.</span></div>
+      <div class="command-item"><code>pyytdl --redownload [--path &lt;file&gt; | --id &lt;id&gt;] [--codec opus|mp3|m4a] [-q &lt;bitrate&gt;] [--no-compact]</code><span>Retry a tracked download using a different format or bitrate.</span></div>
+      <div class="command-item"><code>pyytdl --list-history [--filter audio|video|present|missing] [--search-history &lt;text&gt;] [--json]</code><span>Inspect tracked files and find missing or problematic entries.</span></div>
+      <div class="command-item"><code>pyytdl --redownload-cover [--timestamp 01:23] --path &lt;file&gt;</code><span>Replace cover art from the YouTube thumbnail or a video frame.</span></div>
+      <div class="command-item"><code>pyytdl --optimize-library [--dry-run]</code><span>Convert MP3/M4A library files to Opus after a confirmation and backup.</span></div>
+      <div class="command-item"><code>pyytdl --sync-lyrics [--dry-run]</code><span>Backfill missing synced lyrics.</span></div>
+      <div class="command-item"><code>pyytdl --doctor</code><span>Check dependencies, directories, and archive integrity.</span></div>
+      <div class="command-item"><code>pyytdl --delete --id &lt;id&gt; [--dry-run]</code><span>Delete a tracked download and preview changes safely first.</span></div>
+      <div class="command-item"><code>pyytdl --prune-history [--prune-min-kb &lt;kb&gt;] [--dry-run]</code><span>Remove stale or invalid history entries.</span></div>
+      <div class="command-item"><code>pyytdl --review-metadata | --edit-metadata | --backfill-tags</code><span>Review, edit, or backfill embedded metadata.</span></div>
+    </div>
   </div>
 </div>
 
@@ -1851,10 +1913,10 @@ const VIDEO_QUALITIES = [
 ];
 
 const AUDIO_QUALITIES = [
-  { value: '320k', label: '320 kbps (Best Quality)' },
-  { value: '256k', label: '256 kbps (High Quality)' },
-  { value: '192k', label: '192 kbps (Standard)' },
   { value: '128k', label: '128 kbps (Economy)' },
+  { value: '192k', label: '192 kbps (Standard)' },
+  { value: '256k', label: '256 kbps (High Quality)' },
+  { value: '320k', label: '320 kbps (Best Quality)' },
   { value: 'best', label: 'Best Available' }
 ];
 
@@ -1879,7 +1941,7 @@ updateQualityOptions();
 
 function showTab(tab, btn) {
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-  ['download', 'inspect', 'history', 'doctor'].forEach(t => {
+  ['download', 'inspect', 'history', 'doctor', 'commands'].forEach(t => {
     document.getElementById('tab-' + t).style.display = (t === tab) ? 'block' : 'none';
   });
   if (btn) btn.classList.add('active');
@@ -1893,6 +1955,14 @@ async function startDownload() {
   const type = document.getElementById('dl-type').value;
   const quality = document.getElementById('dl-quality').value;
   const outdir = document.getElementById('dl-outdir').value.trim();
+  const options = {
+    codec: document.getElementById('dl-codec').value,
+    compact: document.getElementById('dl-compact').checked,
+    no_musicbrainz: document.getElementById('dl-no-mb').checked,
+    auto_po_token: document.getElementById('dl-auto-token').checked,
+    po_token: document.getElementById('dl-po-token').value.trim() || null,
+    no_alerts: document.getElementById('dl-no-alerts').checked
+  };
   const btn = document.getElementById('dl-btn');
   const status = document.getElementById('dl-status');
 
@@ -1904,11 +1974,11 @@ async function startDownload() {
     const res = await fetch('/api/download', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ url, media_type: type, quality, output_dir: outdir || null })
+      body: JSON.stringify({ url, media_type: type, quality, output_dir: outdir || null, ...options })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to start download');
-    pollStatus();
+    pollStatus('dl-status', 'dl-btn');
   } catch (err) {
     status.className = 'status-box show error';
     status.textContent = err.message;
@@ -1916,9 +1986,9 @@ async function startDownload() {
   }
 }
 
-function pollStatus() {
-  const status = document.getElementById('dl-status');
-  const btn = document.getElementById('dl-btn');
+function pollStatus(statusId, buttonId) {
+  const status = document.getElementById(statusId);
+  const btn = buttonId ? document.getElementById(buttonId) : null;
   const interval = setInterval(async () => {
     try {
       const res = await fetch('/api/status');
@@ -1929,12 +1999,13 @@ function pollStatus() {
       } else if (data.status === 'completed') {
         status.className = 'status-box show completed';
         status.textContent = '✓ ' + data.message;
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
         clearInterval(interval);
+        if (statusId === 'hist-status') loadHistory();
       } else if (data.status === 'error') {
         status.className = 'status-box show error';
         status.textContent = '✗ ' + data.message;
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
         clearInterval(interval);
       }
     } catch (_) {}
@@ -2009,13 +2080,16 @@ function renderHistory(items) {
 
 async function redownloadHistory(videoId) {
   if (!confirm('Redownload this tracked audio file?')) return;
+  const status = document.getElementById('hist-status');
+  status.className = 'status-box show downloading'; status.textContent = 'Starting redownload...';
   try {
-    const res = await fetch('/api/redownload', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({video_id: videoId}) });
+    const res = await fetch('/api/redownload', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({video_id: videoId, codec: document.getElementById('hist-codec').value, quality: document.getElementById('hist-quality').value, compact: document.getElementById('hist-compact').checked}) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Could not start redownload');
-    alert(data.message || 'Redownload started');
+    status.className = 'status-box show downloading'; status.textContent = data.message || 'Redownload started';
+    pollStatus('hist-status', null);
   } catch (err) {
-    alert(err.message);
+    status.className = 'status-box show error'; status.textContent = err.message;
   }
 }
 
@@ -2152,18 +2226,33 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             quality = payload.get('quality') or default_quality
             output_dir = payload.get('output_dir')
 
-            if GLOBAL_DOWNLOAD_STATE['status'] == 'downloading':
+            if not begin_web_download(f'Downloading {url}...'):
                 self.send_json({'error': 'Another download is already in progress'}, status=409)
                 return
 
             def worker():
-                GLOBAL_DOWNLOAD_STATE['status'] = 'downloading'
-                GLOBAL_DOWNLOAD_STATE['message'] = f'Downloading {url}...'
                 try:
                     options = {'quality': quality, 'verbosity': VERBOSITY_NORMAL}
+                    for key in ('codec', 'compact', 'no_musicbrainz', 'po_token', 'auto_po_token'):
+                        if key in payload:
+                            options[key] = payload[key]
                     if output_dir:
                         options['output_dir'] = output_dir
-                    success = download_youtube(url, media_type, options)
+                    options['po_token'] = resolve_po_token(
+                        user_token=options.get('po_token'),
+                        auto_fetch=bool(options.get('auto_po_token')),
+                        verbosity=VERBOSITY_NORMAL,
+                    )
+                    old_no_alerts = os.environ.get('YTDL_NO_ALERTS')
+                    try:
+                        if payload.get('no_alerts'):
+                            os.environ['YTDL_NO_ALERTS'] = '1'
+                        success = download_youtube(url, media_type, options)
+                    finally:
+                        if old_no_alerts is None:
+                            os.environ.pop('YTDL_NO_ALERTS', None)
+                        else:
+                            os.environ['YTDL_NO_ALERTS'] = old_no_alerts
                     if success is not False:
                         GLOBAL_DOWNLOAD_STATE['status'] = 'completed'
                         GLOBAL_DOWNLOAD_STATE['message'] = 'Download finished successfully!'
@@ -2184,15 +2273,29 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             if not video_id:
                 self.send_json({'error': 'Missing video_id'}, status=400)
                 return
-            if GLOBAL_DOWNLOAD_STATE['status'] == 'downloading':
+            entry = load_archive(ARCHIVE_JSON).get('entries', {}).get(video_id)
+            if not entry:
+                self.send_json({'error': 'History entry not found'}, status=404)
+                return
+            if (entry.get('media_kind') or 'audio') != 'audio':
+                self.send_json({'error': 'History redownload currently supports audio entries only'}, status=400)
+                return
+            codec = payload.get('codec', 'opus')
+            if codec not in AUDIO_CODECS:
+                self.send_json({'error': 'Unsupported audio codec'}, status=400)
+                return
+            quality = normalize_audio_quality_choice(payload.get('quality') or '128k')
+            if quality not in ('128', '192', '256', '320', 'best'):
+                self.send_json({'error': 'Unsupported audio bitrate'}, status=400)
+                return
+            compact = bool(payload.get('compact', True))
+            if not begin_web_download(f'Redownloading {video_id}...'):
                 self.send_json({'error': 'Another download is already in progress'}, status=409)
                 return
 
             def worker():
-                GLOBAL_DOWNLOAD_STATE['status'] = 'downloading'
-                GLOBAL_DOWNLOAD_STATE['message'] = f'Redownloading {video_id}...'
                 try:
-                    success = redownload_tracked(video_id=video_id, options={'quality': '128k', 'codec': 'opus', 'compact': True, 'verbosity': VERBOSITY_NORMAL})
+                    success = redownload_tracked(video_id=video_id, options={'quality': quality, 'codec': codec, 'compact': compact, 'verbosity': VERBOSITY_NORMAL})
                     GLOBAL_DOWNLOAD_STATE['status'] = 'completed' if success else 'error'
                     GLOBAL_DOWNLOAD_STATE['message'] = 'Redownload finished successfully!' if success else 'Redownload failed.'
                 except Exception as e:

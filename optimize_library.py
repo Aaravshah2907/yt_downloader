@@ -73,6 +73,11 @@ def preserve_mp3_cover_to_opus(mp3_path, opus_path):
             return False
 
 
+def verify_embedded_cover(path):
+    streams = probe_streams(path)
+    return any(s.get("codec_type") == "video" and s.get("disposition", {}).get("attached_pic") for s in streams)
+
+
 def render_progress(idx, total, name, saved_bytes, is_tty=None):
     if total <= 0:
         return ""
@@ -154,7 +159,15 @@ def main():
             ]
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode == 0 and os.path.exists(out_opus) and verify_opus_file(out_opus):
-                preserve_mp3_cover_to_opus(fp, out_opus)
+                had_cover = any(s.get("codec_type") == "video" and s.get("disposition", {}).get("attached_pic") for s in probe_streams(fp))
+                cover_ok = preserve_mp3_cover_to_opus(fp, out_opus) if had_cover else True
+                if not cover_ok or (had_cover and not verify_embedded_cover(out_opus)):
+                    print(f"[!] Cover art preservation failed; keeping original: {fp}", file=sys.stderr)
+                    if os.path.exists(out_opus):
+                        os.remove(out_opus)
+                    failed_files.append(fp)
+                    total_after += size_before
+                    continue
                 if shutil.which("rsgain"):
                     subprocess.run(["rsgain", "custom", "-s", "i", out_opus], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 os.remove(fp)

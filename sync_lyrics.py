@@ -83,7 +83,7 @@ def main():
                     continue
                 for fp in ([e.get("primary_file")] + (e.get("files") or [])):
                     if fp:
-                        url_by_file[os.path.normpath(fp)] = url
+                        url_by_file[os.path.normcase(os.path.realpath(os.path.expanduser(fp)))] = url
 
     if args.single_file is not None:
         target = args.single_file.strip()
@@ -101,8 +101,9 @@ def main():
         rel = os.path.relpath(os.path.splitext(target)[0], root)
         lrc_out = os.path.join(ytdl.MPD_LYRICS_DIR, "Yt-Music", f"{rel}.lrc")
         out = ytdl.fetch_and_save_lyrics(target, meta, duration=dur, timeout=4)
-        if not out and target in url_by_file:
-            fetch_yt_subs_for_url(ytdl, url_by_file[target], target, lrc_out)
+        target_key = os.path.normcase(os.path.realpath(target))
+        if not out and target_key in url_by_file:
+            fetch_yt_subs_for_url(ytdl, url_by_file[target_key], target, lrc_out)
         return
 
     saved = skipped = missed = 0
@@ -130,7 +131,7 @@ def main():
             if out:
                 print(f"[✓] lrclib: {rel}")
                 saved += 1
-            elif fp in url_by_file and fetch_yt_subs_for_url(ytdl, url_by_file[fp], fp, lrc_out):
+            elif os.path.normcase(os.path.realpath(fp)) in url_by_file and fetch_yt_subs_for_url(ytdl, url_by_file[os.path.normcase(os.path.realpath(fp))], fp, lrc_out):
                 print(f"[✓] yt-sub: {rel}")
                 saved += 1
             else:
