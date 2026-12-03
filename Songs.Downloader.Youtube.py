@@ -1827,10 +1827,11 @@ th { color: var(--muted); font-weight: 600; }
             <th>Status</th>
             <th>Title</th>
             <th>Date</th>
+            <th>Actions</th>
           </tr>
         </thead>
         <tbody id="hist-tbody">
-          <tr><td colspan="5" style="text-align:center; color:var(--muted)">Loading...</td></tr>
+          <tr><td colspan="6" style="text-align:center; color:var(--muted)">Loading...</td></tr>
         </tbody>
       </table>
     </div>
@@ -1981,25 +1982,41 @@ async function loadHistory() {
     historyCache = await res.json();
     renderHistory(historyCache);
   } catch (err) {
-    tbody.innerHTML = '<tr><td colspan="5" style="color:var(--danger)">Failed to load history</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" style="color:var(--danger)">Failed to load history</td></tr>';
   }
 }
 
 function renderHistory(items) {
   const tbody = document.getElementById('hist-tbody');
   if (!items.length) {
-    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:var(--muted)">No history entries found</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:var(--muted)">No history entries found</td></tr>';
     return;
   }
-  tbody.innerHTML = items.map(i => `
-    <tr>
-      <td><code>${i.video_id}</code></td>
-      <td><span class="tag ${i.media_kind}">${i.media_kind}</span></td>
-      <td><span class="tag ${i.status}">${i.status}</span></td>
-      <td>${i.title}</td>
-      <td style="color:var(--muted)">${(i.downloaded_at || '').substring(0, 10)}</td>
-    </tr>
-  `).join('');
+  tbody.replaceChildren(...items.map(i => {
+    const row = document.createElement('tr');
+    const id = document.createElement('code'); id.textContent = i.video_id || '';
+    const kind = document.createElement('span'); kind.className = `tag ${i.media_kind || 'unknown'}`; kind.textContent = i.media_kind || 'unknown';
+    const status = document.createElement('span'); status.className = `tag ${i.status || 'unknown'}`; status.textContent = i.status || 'unknown';
+    const title = document.createElement('span'); title.textContent = i.title || '(untitled)';
+    const date = document.createElement('span'); date.textContent = (i.downloaded_at || '').substring(0, 10);
+    const action = document.createElement('button'); action.className = 'btn'; action.style.cssText = 'width:auto;padding:6px 10px;font-size:.8rem';
+    action.textContent = 'Redownload'; action.disabled = i.media_kind === 'video';
+    action.addEventListener('click', () => redownloadHistory(i.video_id));
+    for (const value of [id, kind, status, title, date, action]) { const cell = document.createElement('td'); cell.append(value); row.append(cell); }
+    return row;
+  }));
+}
+
+async function redownloadHistory(videoId) {
+  if (!confirm('Redownload this tracked audio file?')) return;
+  try {
+    const res = await fetch('/api/redownload', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({video_id: videoId}) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not start redownload');
+    alert(data.message || 'Redownload started');
+  } catch (err) {
+    alert(err.message);
+  }
 }
 
 function filterHistory() {
@@ -2160,6 +2177,30 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             t = threading.Thread(target=worker, daemon=True)
             t.start()
             self.send_json({'message': 'Download started', 'url': url})
+            return
+
+        if parsed.path == '/api/redownload':
+            video_id = str(payload.get('video_id') or '').strip()
+            if not video_id:
+                self.send_json({'error': 'Missing video_id'}, status=400)
+                return
+            if GLOBAL_DOWNLOAD_STATE['status'] == 'downloading':
+                self.send_json({'error': 'Another download is already in progress'}, status=409)
+                return
+
+            def worker():
+                GLOBAL_DOWNLOAD_STATE['status'] = 'downloading'
+                GLOBAL_DOWNLOAD_STATE['message'] = f'Redownloading {video_id}...'
+                try:
+                    success = redownload_tracked(video_id=video_id, options={'quality': '128k', 'codec': 'opus', 'compact': True, 'verbosity': VERBOSITY_NORMAL})
+                    GLOBAL_DOWNLOAD_STATE['status'] = 'completed' if success else 'error'
+                    GLOBAL_DOWNLOAD_STATE['message'] = 'Redownload finished successfully!' if success else 'Redownload failed.'
+                except Exception as e:
+                    GLOBAL_DOWNLOAD_STATE['status'] = 'error'
+                    GLOBAL_DOWNLOAD_STATE['message'] = f'Error: {e}'
+
+            threading.Thread(target=worker, daemon=True).start()
+            self.send_json({'message': 'Redownload started', 'video_id': video_id})
             return
 
         self.send_response(404)
@@ -2350,7 +2391,6 @@ def redownload_tracked(target=None, video_id=None, options=None):
     media_kind = entry.get('media_kind') or 'audio'
     media_type = MEDIA_TYPE_VIDEO if media_kind == 'video' else MEDIA_TYPE_AUDIO
     source_url = entry.get('url') or f'https://www.youtube.com/watch?v={vid}'
-    remove_video_ids_from_archive_files({vid}, media_kind=media_kind)
     return bool(download_youtube(source_url, media_type, options))
 
 

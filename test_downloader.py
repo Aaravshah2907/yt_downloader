@@ -1413,7 +1413,7 @@ class DownloaderTests(unittest.TestCase):
                  patch.object(SCRIPT, "download_youtube", return_value=True) as mock_dl:
                 self.assertFalse(SCRIPT.redownload_tracked(target=os.path.join(tmp, "missing.opus")))
                 self.assertTrue(SCRIPT.redownload_tracked(target=opus_path, options={"compact": False}))
-                mock_rm.assert_called_once_with({"vid999"}, media_kind="audio")
+                mock_rm.assert_not_called()
                 mock_dl.assert_called_once_with("https://www.youtube.com/watch?v=vid999", SCRIPT.MEDIA_TYPE_AUDIO, {"compact": False})
             self.assertTrue(SCRIPT.parse_args(["--redownload", "--no-compact", opus_path]).redownload)
 
