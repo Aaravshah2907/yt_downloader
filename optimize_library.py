@@ -170,7 +170,6 @@ def main():
                     continue
                 if shutil.which("rsgain"):
                     subprocess.run(["rsgain", "custom", "-s", "i", out_opus], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                os.remove(fp)
                 converted_map[os.path.normpath(fp)] = os.path.normpath(out_opus)
                 total_after += os.path.getsize(out_opus)
                 changed += 1
@@ -221,6 +220,7 @@ def main():
     label = "projected_saved" if args.dry_run else "saved"
     print(f"Done. optimized={changed}, before={before_mb:.1f} MB, after={after_mb:.1f} MB, {label}={saved_mb:.1f} MB ({pct:.1f}%)")
 
+    history_update_failed = False
     if converted_map:
         hist_path = os.path.join(MUSIC_DIR, "download_history.json")
         if os.path.exists(hist_path):
@@ -241,11 +241,30 @@ def main():
                             updated_hist = True
                 if updated_hist:
                     tmp_hist = f"{hist_path}.tmp"
-                    with open(tmp_hist, "w", encoding="utf-8") as f:
-                        json.dump(data, f, indent=4, ensure_ascii=False)
-                    os.replace(tmp_hist, hist_path)
+                    try:
+                        with open(tmp_hist, "w", encoding="utf-8") as f:
+                            json.dump(data, f, indent=4, ensure_ascii=False)
+                            f.flush()
+                            os.fsync(f.fileno())
+                        os.replace(tmp_hist, hist_path)
+                    finally:
+                        if os.path.exists(tmp_hist):
+                            os.remove(tmp_hist)
             except Exception as e:
+                history_update_failed = True
                 print(f"Warning: could not update download_history.json: {e}", file=sys.stderr)
+
+    for source, converted in list(converted_map.items()):
+        if history_update_failed:
+            print(f"[!] History update failed; retaining original and removing converted file: {source}", file=sys.stderr)
+            converted_size = os.path.getsize(converted) if os.path.exists(converted) else 0
+            if os.path.exists(converted):
+                os.remove(converted)
+            total_after += os.path.getsize(source) - converted_size
+            failed_files.append(source)
+            changed -= 1
+        else:
+            os.remove(source)
 
     if not args.dry_run and changed > 0 and args.to_opus:
         subprocess.run(["rmpc", "update"], check=False)

@@ -1157,7 +1157,12 @@ def fetch_and_save_lyrics(filepath, meta, lyrics_dir=MPD_LYRICS_DIR, audio_root=
 
     try:
         rel = os.path.relpath(os.path.splitext(filepath)[0], audio_root)
-        rel_lrc = os.path.join('Yt-Music', f"{rel}.lrc") if not rel.startswith('..') else f"{os.path.splitext(os.path.basename(filepath))[0]}.lrc"
+        if not rel.startswith('..'):
+            rel_lrc = os.path.join('Yt-Music', f"{rel}.lrc")
+        else:
+            mpd_music_root = expand_path('~/Documents/Personal/mpd/music')
+            mpd_rel = os.path.relpath(os.path.splitext(filepath)[0], mpd_music_root)
+            rel_lrc = f"{mpd_rel}.lrc" if not mpd_rel.startswith('..') else f"{os.path.splitext(os.path.basename(filepath))[0]}.lrc"
     except ValueError:
         rel_lrc = f"{os.path.splitext(os.path.basename(filepath))[0]}.lrc"
     out_path = os.path.join(lyrics_dir, rel_lrc)
@@ -2192,6 +2197,8 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             payload = json.loads(raw_body)
         except Exception:
             payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
 
         if parsed.path == '/api/info':
             url = payload.get('url', '').strip()
@@ -2217,14 +2224,42 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if parsed.path == '/api/download':
-            url = payload.get('url', '').strip()
+            raw_url = payload.get('url')
+            if not isinstance(raw_url, str):
+                self.send_json({'error': 'URL must be a string'}, status=400)
+                return
+            url = raw_url.strip()
             if not url:
                 self.send_json({'error': 'Missing URL'}, status=400)
                 return
             media_type = str(payload.get('media_type', '1'))
-            default_quality = '320k' if media_type in ('2', '4', '6') else '1080p'
-            quality = payload.get('quality') or default_quality
+            if media_type not in (MEDIA_TYPE_VIDEO, MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_VIDEO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_VIDEO, MEDIA_TYPE_CHANNEL_AUDIO):
+                self.send_json({'error': 'Unsupported media_type'}, status=400)
+                return
+            quality = payload.get('quality') or ('320k' if media_type in (MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_AUDIO) else '1080p')
+            if not isinstance(quality, str):
+                self.send_json({'error': 'Quality must be a string'}, status=400)
+                return
+            is_audio = media_type in (MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_AUDIO)
+            allowed_quality = {'320k', '256k', '192k', '128k', '320', '256', '192', '128', 'best'} if is_audio else {'1080p', '720p', '1080', '720', 'best'}
+            if quality not in allowed_quality:
+                self.send_json({'error': 'Unsupported quality'}, status=400)
+                return
+            codec = payload.get('codec', 'opus')
+            if codec not in AUDIO_CODECS:
+                self.send_json({'error': 'Unsupported audio codec'}, status=400)
+                return
             output_dir = payload.get('output_dir')
+            if output_dir is not None and not isinstance(output_dir, str):
+                self.send_json({'error': 'output_dir must be a string'}, status=400)
+                return
+            for flag in ('compact', 'no_musicbrainz', 'auto_po_token', 'no_alerts'):
+                if flag in payload and not isinstance(payload[flag], bool):
+                    self.send_json({'error': f'{flag} must be a boolean'}, status=400)
+                    return
+            if payload.get('po_token') is not None and not isinstance(payload['po_token'], str):
+                self.send_json({'error': 'po_token must be a string'}, status=400)
+                return
 
             if not begin_web_download(f'Downloading {url}...'):
                 self.send_json({'error': 'Another download is already in progress'}, status=409)

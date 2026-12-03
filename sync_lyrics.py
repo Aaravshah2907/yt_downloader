@@ -32,6 +32,26 @@ def probe_track(filepath):
     return tags, float(dur) if dur is not None else None
 
 
+def lyrics_output_path(filepath, audio_root, mpd_music_root, lyrics_root):
+    """Mirror Yt-Music and shared MPD paths without allowing ../ escapes."""
+    track = os.path.realpath(filepath)
+    audio_root = os.path.realpath(audio_root)
+    mpd_music_root = os.path.realpath(mpd_music_root)
+    try:
+        rel = os.path.relpath(track, audio_root)
+        if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
+            return os.path.join(lyrics_root, "Yt-Music", os.path.splitext(rel)[0] + ".lrc")
+    except ValueError:
+        pass
+    try:
+        rel = os.path.relpath(track, mpd_music_root)
+        if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
+            return os.path.join(lyrics_root, os.path.splitext(rel)[0] + ".lrc")
+    except ValueError:
+        pass
+    return os.path.join(lyrics_root, os.path.splitext(os.path.basename(track))[0] + ".lrc")
+
+
 def fetch_yt_subs_for_url(ytdl, yt_url, audio_path, lyrics_out):
     """Download official/auto YT subtitles via yt-dlp into a temp dir and convert to .lrc."""
     if not yt_url:
@@ -98,8 +118,7 @@ def main():
             sys.exit(1)
         tags, dur = probe_track(target)
         meta = {"title": tags.get("title", ""), "artist": tags.get("artist", ""), "album": tags.get("album", "")}
-        rel = os.path.relpath(os.path.splitext(target)[0], root)
-        lrc_out = os.path.join(ytdl.MPD_LYRICS_DIR, "Yt-Music", f"{rel}.lrc")
+        lrc_out = lyrics_output_path(target, root, mpd_music, ytdl.MPD_LYRICS_DIR)
         out = ytdl.fetch_and_save_lyrics(target, meta, duration=dur, timeout=4)
         target_key = os.path.normcase(os.path.realpath(target))
         if not out and target_key in url_by_file:
