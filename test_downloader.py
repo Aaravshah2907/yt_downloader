@@ -657,11 +657,14 @@ class DownloaderTests(unittest.TestCase):
             archive_json = os.path.join(tmp, "download_history.json")
             deleted_json = os.path.join(tmp, "deleted_history.json")
             archive_txt = os.path.join(tmp, "archive_audio.txt")
-            media_file = os.path.join(tmp, "track.mp4")
-            sidecar = os.path.join(tmp, "track.jpg")
-            subtitle = os.path.join(tmp, 'Subtitles', 'track.en.srt')
+            playlist_dir = os.path.join(tmp, 'Playlist')
+            media_file = os.path.join(playlist_dir, "track.mp4")
+            sidecar = os.path.join(playlist_dir, "track.jpg")
+            subtitle = os.path.join(playlist_dir, 'Subtitles', 'track.en.srt')
+            legacy_subtitle = os.path.join(tmp, 'Subtitles', 'Playlist', 'track.en.srt')
             os.makedirs(os.path.dirname(subtitle))
-            for path in (media_file, sidecar, subtitle):
+            os.makedirs(os.path.dirname(legacy_subtitle))
+            for path in (media_file, sidecar, subtitle, legacy_subtitle):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write("data")
             SCRIPT.save_archive(archive_json, {"schema_version": SCRIPT.HISTORY_SCHEMA_VERSION, "entries": {
@@ -683,6 +686,7 @@ class DownloaderTests(unittest.TestCase):
             self.assertFalse(os.path.exists(media_file))
             self.assertFalse(os.path.exists(sidecar))
             self.assertFalse(os.path.exists(subtitle))
+            self.assertFalse(os.path.exists(legacy_subtitle))
             self.assertNotIn("vid1", SCRIPT.load_archive(archive_json)["entries"])
             deleted = SCRIPT.load_deleted_history(deleted_json)
             self.assertEqual(deleted["entries"][0]["video_id"], "vid1")

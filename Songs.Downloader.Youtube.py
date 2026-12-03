@@ -207,16 +207,39 @@ def collect_delete_targets(paths):
     return {p for p in targets if os.path.exists(p)}
 
 def find_video_subtitle_sidecars(media_path):
-    """Find SRT/VTT files in the dedicated Subtitles tree for one video."""
+    """Find SRT/VTT files beside one video, including the previous folder layout."""
     media_path = os.path.abspath(os.path.expanduser(media_path))
-    subtitle_dir = os.path.join(os.path.dirname(media_path), 'Subtitles')
-    if not os.path.isdir(subtitle_dir):
-        return set()
     stem = os.path.splitext(os.path.basename(media_path))[0]
-    return {
-        os.path.join(subtitle_dir, name) for name in os.listdir(subtitle_dir)
-        if name.startswith(stem + '.') and os.path.splitext(name)[1].lower() in ('.srt', '.vtt')
-    }
+    media_dir = os.path.dirname(media_path)
+    subtitle_dirs = [os.path.join(media_dir, 'Subtitles')]
+
+    # Older builds put every subtitle under <output>/Subtitles/<playlist-or-channel>/.
+    video_root = os.path.abspath(os.path.expanduser(VIDEO_DIR))
+    try:
+        if os.path.commonpath((media_path, video_root)) == video_root:
+            relative_dir = os.path.relpath(media_dir, video_root)
+            subtitle_dirs.append(os.path.join(video_root, 'Subtitles', relative_dir))
+        else:
+            parent = media_dir
+            for _ in range(8):
+                relative_dir = os.path.relpath(media_dir, parent)
+                subtitle_dirs.append(os.path.join(parent, 'Subtitles', relative_dir))
+                next_parent = os.path.dirname(parent)
+                if next_parent == parent:
+                    break
+                parent = next_parent
+    except ValueError:
+        pass
+
+    matches = set()
+    for subtitle_dir in dict.fromkeys(subtitle_dirs):
+        if not os.path.isdir(subtitle_dir):
+            continue
+        matches.update(
+            os.path.join(subtitle_dir, name) for name in os.listdir(subtitle_dir)
+            if name.startswith(stem + '.') and os.path.splitext(name)[1].lower() in ('.srt', '.vtt')
+        )
+    return matches
 
 def _normalize_entry(video_id, entry):
     if not isinstance(entry, dict):
