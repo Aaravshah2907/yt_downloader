@@ -1227,17 +1227,66 @@ def _apply_replaygain(filepath):
             pass
 
 
+def find_duplicate_audio_entry(raw_title, history_entries):
+    """Return an existing audio history entry if a normalized title already exists on disk."""
+    if not raw_title or not history_entries:
+        return None
+    norm_new = re.sub(r'[^a-z0-9]+', '', parse_music_metadata(raw_title).get('title', '').lower())
+    if len(norm_new) < 4:
+        return None
+    for entry in history_entries.values():
+        if entry.get('media_kind') != 'audio':
+            continue
+        pf = entry.get('primary_file')
+        if not pf or not os.path.exists(pf):
+            continue
+        norm_old = re.sub(r'[^a-z0-9]+', '', parse_music_metadata(entry.get('title', '')).get('title', '').lower())
+        if norm_old == norm_new:
+            return entry
+    return None
+
+
+def _refresh_genre_playlists():
+    """Regenerate genre/Cosmere .m3u playlists via generate_playlists.py if present."""
+    script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'generate_playlists.py')
+    if os.path.isfile(script_file):
+        try:
+            subprocess.run([sys.executable, script_file], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+
+def confirm_downloaded_metadata(tagged_items, input_fn=input):
+    """Display resolved tags for downloaded tracks and offer [y] Accept or [e] Edit in nvim."""
+    if not tagged_items:
+        return True
+    print("\n[*] Metadata summary for downloaded audio:")
+    for idx, (fpath, meta, source) in enumerate(tagged_items, 1):
+        print(
+            f"  {idx:02d}. {os.path.basename(fpath)} [{source}]\n"
+            f"      Title={meta.get('title', '')!r} | Artist={meta.get('artist', '')!r} | "
+            f"Album={meta.get('album', '')!r} | Genre={meta.get('genre', '')!r}"
+            + (f" | Cover={meta['composer']!r}" if meta.get('composer') else "")
+        )
+    choice = input_fn("\nAccept metadata? [Y/e (edit in nvim)] > ").strip().lower()
+    if choice == 'e':
+        editor_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'edit_metadata.sh')
+        if os.path.isfile(editor_script):
+            subprocess.run([editor_script] + [fp for fp, _, _ in tagged_items])
+    return True
+
+
 def _apply_standard_audio_tags(filepath, info, use_musicbrainz=True, review_path=None):
     """Normalize audio tags, apply ReplayGain, fetch .lrc lyrics, and queue unresolved tracks."""
     if not filepath or not os.path.exists(filepath) or not check_ffmpeg_available():
-        return False
+        return None
     meta, source = resolve_music_metadata(info, filepath=filepath, use_musicbrainz=use_musicbrainz)
     ok = _write_audio_tags(filepath, meta)
     _apply_replaygain(filepath)
     fetch_and_save_lyrics(filepath, meta, duration=(info or {}).get('duration'), info=info)
     if use_musicbrainz and source == 'regex':
         _record_metadata_review(filepath, info, meta, reason="musicbrainz_no_match", review_path=review_path)
-    return ok
+    return (meta, source) if ok else None
 
 
 def review_metadata(review_path=None, input_fn=input):
@@ -1388,8 +1437,21 @@ def download_youtube(url, media_type, options=None):
 
     playlist_tracks = []
     playlist_title_ref = [None]
+    tagged_items = []
     use_musicbrainz = not bool((options or {}).get('no_musicbrainz', False))
     tag_queue = queue.Queue() if media_kind == 'audio' else None
+
+    if media_type == MEDIA_TYPE_AUDIO and sys.stdin.isatty() and not (options or {}).get('no_confirm_metadata'):
+        try:
+            with yt_dlp.YoutubeDL({'quiet': True, 'no_warnings': True, 'skip_download': True}) as probe_ydl:
+                probe_info = probe_ydl.extract_info(url, download=False) or {}
+            dup = find_duplicate_audio_entry(probe_info.get('title'), history_entries)
+            if dup:
+                ans = input(f"[!] Possible duplicate on disk: {dup.get('primary_file')}\n    Continue anyway? [y/N] > ").strip().lower()
+                if ans not in ('y', 'yes'):
+                    return False
+        except Exception:
+            pass
 
     def _tag_worker():
         while True:
@@ -1399,7 +1461,9 @@ def download_youtube(url, media_type, options=None):
                 break
             fpath, item_info = item
             try:
-                _apply_standard_audio_tags(fpath, item_info, use_musicbrainz=use_musicbrainz)
+                res = _apply_standard_audio_tags(fpath, item_info, use_musicbrainz=use_musicbrainz)
+                if res:
+                    tagged_items.append((fpath, res[0], res[1]))
             finally:
                 tag_queue.task_done()
 
@@ -1562,9 +1626,13 @@ def download_youtube(url, media_type, options=None):
         if tag_queue is not None and tag_thread is not None:
             tag_queue.put(None)
             tag_thread.join()
+        if tagged_items and sys.stdin.isatty() and not (options or {}).get('no_confirm_metadata') and verbosity >= VERBOSITY_NORMAL:
+            confirm_downloaded_metadata(tagged_items)
         if media_type == MEDIA_TYPE_PLAYLIST_AUDIO and not custom_dir:
             _write_mpd_playlist(playlist_title_ref[0], playlist_tracks, audio_root=path_audio)
         if media_kind == 'audio':
+            if not custom_dir:
+                _refresh_genre_playlists()
             _refresh_mpd_database()
         if verbosity >= VERBOSITY_NORMAL:
             print('\n[*] Download sequence completed.')

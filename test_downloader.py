@@ -1069,6 +1069,23 @@ class DownloaderTests(unittest.TestCase):
             self.assertEqual(meta["comment"], "https://youtu.be/xyz")
             mock_mb.assert_not_called()
 
+    def test_duplicate_guard_and_confirm_downloaded_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            existing = os.path.join(tmp, "Rasputin.mp3")
+            open(existing, "wb").close()
+            entries = {
+                "v1": {"media_kind": "audio", "title": "Boney M - Rasputin (Lyrics)", "primary_file": existing}
+            }
+            dup = SCRIPT.find_duplicate_audio_entry("Boney M - Rasputin (Official Video)", entries)
+            self.assertIsNotNone(dup)
+            self.assertEqual(dup["primary_file"], existing)
+
+            tagged = [(existing, {"title": "Rasputin", "artist": "Boney M", "album": "Nightflight to Venus", "genre": "Pop"}, "musicbrainz")]
+            with patch.object(SCRIPT.subprocess, "run") as mock_run:
+                SCRIPT.confirm_downloaded_metadata(tagged, input_fn=lambda _p: "e")
+                mock_run.assert_called_once()
+                self.assertTrue(mock_run.call_args[0][0][0].endswith("edit_metadata.sh"))
+
         # Tier 2: MusicBrainz API response with score >= 85 and proper User-Agent
         mb_payload = json.dumps({
             "recordings": [{
