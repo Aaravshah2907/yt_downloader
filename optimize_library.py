@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 MUSIC_DIR = os.path.expanduser("~/Documents/Personal/Yt-Music")
 
@@ -20,6 +21,13 @@ def probe_streams(path):
     if res.returncode != 0 or not res.stdout.strip():
         return []
     return json.loads(res.stdout).get("streams", [])
+
+
+def verify_opus_file(opus_path):
+    if not os.path.exists(opus_path) or os.path.getsize(opus_path) == 0:
+        return False
+    streams = probe_streams(opus_path)
+    return any(s.get("codec_type") == "audio" for s in streams)
 
 
 def preserve_mp3_cover_to_opus(mp3_path, opus_path):
@@ -71,21 +79,26 @@ def main():
     parser.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt before converting and deleting original MP3s")
     args = parser.parse_args()
 
-    if args.to_opus and not args.dry_run and not args.yes:
-        mp3s = [
-            os.path.join(dp, fn)
-            for dp, _, fns in os.walk(MUSIC_DIR)
-            for fn in fns if fn.lower().endswith(".mp3")
-        ]
-        if mp3s:
+    mp3s = [
+        os.path.join(dp, fn)
+        for dp, _, fns in os.walk(MUSIC_DIR)
+        for fn in fns if fn.lower().endswith(".mp3")
+    ]
+    bak_dir = None
+    if args.to_opus and not args.dry_run and mp3s:
+        if not args.yes:
             mp3_mb = sum(os.path.getsize(p) for p in mp3s) / (1024 * 1024)
             est_saved = mp3_mb * 0.55
             ans = input(
-                f"Convert {len(mp3s)} MP3 file(s) ({mp3_mb:.1f} MB, est. saved {est_saved:.1f} MB) to Opus and delete original MP3s? [y/N]: "
+                f"Convert {len(mp3s)} MP3 file(s) ({mp3_mb:.1f} MB, est. saved {est_saved:.1f} MB) to Opus (with full backup first)? [y/N]: "
             ).strip().lower()
             if ans not in ("y", "yes"):
                 print("Cancelled.")
                 return
+        bak_dir = f"{os.path.normpath(MUSIC_DIR)}.bak.{int(time.time())}"
+        print(f"Creating backup: {bak_dir} ...")
+        shutil.copytree(MUSIC_DIR, bak_dir)
+        print(f"[✓] Backup created: {bak_dir}")
 
     files = sorted(
         os.path.join(dp, fn)
@@ -101,6 +114,7 @@ def main():
     total_after = 0
     changed = 0
     converted_map = {}
+    failed_files = []
 
     for idx, fp in enumerate(files, 1):
         fn = os.path.basename(fp)
@@ -120,7 +134,7 @@ def main():
                 "-map_metadata", "0", out_opus,
             ]
             r = subprocess.run(cmd, capture_output=True, text=True)
-            if r.returncode == 0 and os.path.exists(out_opus):
+            if r.returncode == 0 and os.path.exists(out_opus) and verify_opus_file(out_opus):
                 preserve_mp3_cover_to_opus(fp, out_opus)
                 if shutil.which("rsgain"):
                     subprocess.run(["rsgain", "custom", "-s", "i", out_opus], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -131,6 +145,7 @@ def main():
             else:
                 if os.path.exists(out_opus):
                     os.remove(out_opus)
+                failed_files.append(fp)
                 total_after += size_before
             continue
 
@@ -205,6 +220,20 @@ def main():
         gen = Path(__file__).with_name("generate_playlists.py")
         if gen.exists():
             subprocess.run([sys.executable, str(gen)], check=False)
+
+    if bak_dir and os.path.exists(bak_dir):
+        all_verified = (not failed_files) and all(verify_opus_file(p) for p in converted_map.values())
+        if all_verified:
+            del_ans = input(
+                f"[✓] All {len(converted_map)} converted Opus file(s) verified. Delete backup {bak_dir}? [y/N]: "
+            ).strip().lower()
+            if del_ans in ("y", "yes"):
+                shutil.rmtree(bak_dir)
+                print(f"[✓] Backup deleted: {bak_dir}")
+            else:
+                print(f"[i] Backup kept at: {bak_dir}")
+        else:
+            print(f"[!] {len(failed_files)} file(s) failed conversion/verification; keeping backup: {bak_dir}")
 
     if not args.dry_run and changed > 0:
         try:

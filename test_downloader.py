@@ -1215,6 +1215,7 @@ class DownloaderTests(unittest.TestCase):
 
     def test_optimize_library_dry_run_and_to_opus_savings(self):
         import io
+        import shutil
         import sys
         import types
         from contextlib import redirect_stdout
@@ -1264,8 +1265,10 @@ class DownloaderTests(unittest.TestCase):
                 return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
             with patch.object(optimize_library, "MUSIC_DIR", tmp), \
+                 patch.object(optimize_library, "verify_opus_file", return_value=True), \
                  patch.object(optimize_library.shutil, "which", return_value=None), \
                  patch.object(optimize_library.subprocess, "run", fake_run), \
+                 patch("builtins.input", return_value="n"), \
                  patch.object(sys, "argv", ["optimize_library.py", "--to-opus", "--yes"]):
                 buf = io.StringIO()
                 with redirect_stdout(buf):
@@ -1274,6 +1277,11 @@ class DownloaderTests(unittest.TestCase):
             opus_path = os.path.join(tmp, "track.opus")
             self.assertIn("optimized=1", out)
             self.assertIn("saved=", out)
+            self.assertIn("Backup created:", out)
+            self.assertIn("Backup kept at:", out)
+            bak_dirs = [p for p in os.listdir(os.path.dirname(tmp)) if p.startswith(os.path.basename(tmp) + ".bak.")]
+            self.assertEqual(len(bak_dirs), 1)
+            shutil.rmtree(os.path.join(os.path.dirname(tmp), bak_dirs[0]), ignore_errors=True)
             self.assertFalse(os.path.exists(mp3_path))
             self.assertTrue(os.path.exists(opus_path))
             self.assertIn(["rmpc", "update"], calls)
@@ -1360,6 +1368,13 @@ class DownloaderTests(unittest.TestCase):
                 self.assertTrue(called_cmd[1].endswith("optimize_library.py"))
                 self.assertIn("--to-opus", called_cmd)
                 self.assertIn("--dry-run", called_cmd)
+
+            with patch.object(SCRIPT.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)) as mock_sync:
+                rc = SCRIPT.main(["--sync-lyrics", "--dry-run"])
+                self.assertEqual(rc, 0)
+                sync_cmd = mock_sync.call_args[0][0]
+                self.assertTrue(sync_cmd[1].endswith("sync_lyrics.py"))
+                self.assertIn("--dry-run", sync_cmd)
 
     def test_send_alert_notification(self):
         import types
