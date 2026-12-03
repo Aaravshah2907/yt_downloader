@@ -67,10 +67,12 @@ def main():
     parser = argparse.ArgumentParser(description="Download .lrc lyrics for Yt-Music tracks.")
     parser.add_argument("--dry-run", action="store_true", help="List missing .lrc files without downloading")
     parser.add_argument("--limit", type=int, default=0, help="Max number of tracks to process (0 = all)")
+    parser.add_argument("--file", dest="single_file", default=None, help="Fetch lyrics for a single file (absolute or MPD-relative)")
     args = parser.parse_args()
 
     ytdl = load_ytdl()
     root = ytdl.AUDIO_DIR
+    mpd_music = os.path.expanduser("~/Documents/Personal/mpd/music")
     hist_path = ytdl.ARCHIVE_JSON
     url_by_file = {}
     if os.path.exists(hist_path):
@@ -82,6 +84,26 @@ def main():
                 for fp in ([e.get("primary_file")] + (e.get("files") or [])):
                     if fp:
                         url_by_file[os.path.normpath(fp)] = url
+
+    if args.single_file is not None:
+        target = args.single_file.strip()
+        if not target:
+            res = subprocess.run(["rmpc", "song"], capture_output=True, text=True)
+            if res.returncode == 0 and res.stdout.strip():
+                target = json.loads(res.stdout).get("file", "")
+        if target and not os.path.isabs(target):
+            target = os.path.realpath(os.path.join(mpd_music, target))
+        if not target or not os.path.isfile(target):
+            print("No valid audio file found.", file=sys.stderr)
+            sys.exit(1)
+        tags, dur = probe_track(target)
+        meta = {"title": tags.get("title", ""), "artist": tags.get("artist", ""), "album": tags.get("album", "")}
+        rel = os.path.relpath(os.path.splitext(target)[0], root)
+        lrc_out = os.path.join(ytdl.MPD_LYRICS_DIR, "Yt-Music", f"{rel}.lrc")
+        out = ytdl.fetch_and_save_lyrics(target, meta, duration=dur, timeout=4)
+        if not out and target in url_by_file:
+            fetch_yt_subs_for_url(ytdl, url_by_file[target], target, lrc_out)
+        return
 
     saved = skipped = missed = 0
     processed = 0
