@@ -2197,6 +2197,7 @@ def parse_args(args=None):
             "Examples & shortcuts:\n"
             "  pyytdl -a <url>                                  Download 128k Opus + 600x600 art (default)\n"
             "  pyytdl -a --no-compact <url>                     Download 320k MP3 + full-res square art\n"
+            "  pyytdl --redownload [--path <file> | --id <id>]  Redownload a tracked file via history\n"
             "  pyytdl --redownload-cover [--timestamp 01:23]    Replace cover art (thumbnail or video frame)\n"
             "  pyytdl --edit-metadata                           Pick track in yazi and edit tags in nvim\n"
             "  pyytdl --review-metadata                         Retry MusicBrainz / fix unresolved tags\n"
@@ -2250,6 +2251,7 @@ def parse_args(args=None):
     maintenance_group.add_argument('--review-metadata', '--fix-metadata', dest='review_metadata', action='store_true', help='Retry MusicBrainz lookups on unresolved tracks and manually fix remaining tags')
     maintenance_group.add_argument('--edit-metadata', dest='edit_metadata', action='store_true', help='Pick a file with yazi, edit metadata in nvim with original reference, and apply via ffmpeg')
     maintenance_group.add_argument('--backfill-tags', dest='backfill_tags', action='store_true', help='Backfill missing genre and comment tags for existing Yt-Music files')
+    maintenance_group.add_argument('--redownload', dest='redownload', action='store_true', help='Redownload a tracked file via download_history.json (supports --no-compact / --codec / -q)')
     maintenance_group.add_argument('--redownload-cover', dest='redownload_cover', action='store_true', help='Redownload cover art for a tracked file (thumbnail default, or frame at --timestamp)')
     maintenance_group.add_argument('--optimize-library', dest='optimize_library', action='store_true', help='Shrink existing MP3s to 128k Opus + 600x600 cover art (supports --dry-run)')
     maintenance_group.add_argument('--sync-lyrics', dest='sync_lyrics', action='store_true', help='Backfill missing .lrc lyrics for existing Yt-Music tracks (supports --dry-run)')
@@ -2310,22 +2312,53 @@ def _embed_cover_art(file_path, cover_jpg):
     return True
 
 
+def _pick_audio_file():
+    target = ''
+    if shutil.which('yazi'):
+        with tempfile.NamedTemporaryFile(prefix='yt_pick_', suffix='.txt', delete=False) as tf:
+            chooser = tf.name
+        try:
+            subprocess.run(['yazi', f'--chooser-file={chooser}', AUDIO_DIR], check=False)
+            if os.path.exists(chooser):
+                with open(chooser, 'r', encoding='utf-8') as f:
+                    lines = f.read().strip().splitlines()
+                    target = lines[0] if lines else ''
+        finally:
+            if os.path.exists(chooser):
+                os.remove(chooser)
+    if not target:
+        target = input('Enter audio file path:\n>> ').strip()
+    return target
+
+
+def redownload_tracked(target=None, video_id=None, options=None):
+    history = load_archive(ARCHIVE_JSON)
+    entries = history.get('entries', {})
+    vid = video_id
+    entry = entries.get(vid) if vid else None
+    if not entry:
+        if not target:
+            target = _pick_audio_file()
+        if not target:
+            print('No file selected.', file=sys.stderr)
+            return False
+        file_path = expand_path(target)
+        vid, entry = _find_history_entry_for_file(file_path, history=history)
+    if not vid or not entry:
+        print('Track not found in download_history.json; only files downloaded by pyytdl are supported.', file=sys.stderr)
+        return False
+    media_kind = entry.get('media_kind') or 'audio'
+    media_type = MEDIA_TYPE_VIDEO if media_kind == 'video' else MEDIA_TYPE_AUDIO
+    source_url = entry.get('url') or f'https://www.youtube.com/watch?v={vid}'
+    remove_video_ids_from_archive_files({vid}, media_kind=media_kind)
+    return bool(download_youtube(source_url, media_type, options))
+
+
 def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=input):
     if not check_ffmpeg_available():
         return False
     if not target:
-        if shutil.which('yazi'):
-            with tempfile.NamedTemporaryFile(prefix='yt_cover_pick_', suffix='.txt', delete=False) as tf:
-                chooser = tf.name
-            try:
-                subprocess.run(['yazi', f'--chooser-file={chooser}', AUDIO_DIR], check=False)
-                with open(chooser, 'r', encoding='utf-8') as f:
-                    target = f.read().strip().splitlines()[0] if os.path.exists(chooser) else ''
-            finally:
-                if os.path.exists(chooser):
-                    os.remove(chooser)
-        if not target:
-            target = input('Enter audio file path:\n>> ').strip()
+        target = _pick_audio_file()
     if not target:
         print('No file selected.', file=sys.stderr)
         return False
@@ -2513,6 +2546,22 @@ def main(argv=None):
         script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backfill_tags.py')
         res = subprocess.run([sys.executable, script_file])
         return res.returncode
+    if getattr(args, 'redownload', False):
+        opts = {}
+        if getattr(args, 'output_dir', None):
+            opts['output_dir'] = args.output_dir
+        if getattr(args, 'quality', None):
+            opts['quality'] = normalize_quality_choice(args.quality)
+        if getattr(args, 'codec', None) and args.codec != 'opus':
+            opts['codec'] = args.codec
+        if not getattr(args, 'compact', True):
+            opts['compact'] = False
+        if getattr(args, 'no_musicbrainz', False):
+            opts['no_musicbrainz'] = True
+        opts['verbosity'] = resolve_verbosity(args)
+        target = getattr(args, 'del_path', None) or getattr(args, 'url', None)
+        ok = redownload_tracked(target=target, video_id=getattr(args, 'del_id', None), options=opts)
+        return 0 if ok else 1
     if getattr(args, 'redownload_cover', False):
         target = getattr(args, 'del_path', None) or getattr(args, 'url', None)
         ok = redownload_cover_art(target=target, timestamp=getattr(args, 'timestamp', None))

@@ -1225,6 +1225,8 @@ class DownloaderTests(unittest.TestCase):
             mp3_path = os.path.join(tmp, "track.mp3")
             with open(mp3_path, "wb") as f:
                 f.write(b"x" * 10000)
+            with open(os.path.join(tmp, "already.opus"), "wb") as f:
+                f.write(b"z" * 5000)
             hist_path = os.path.join(tmp, "download_history.json")
             SCRIPT.save_archive(hist_path, {
                 "entries": {
@@ -1390,6 +1392,30 @@ class DownloaderTests(unittest.TestCase):
         with patch.dict(os.environ, {"YTDL_NO_ALERTS": "1"}, clear=False):
             self.assertFalse(SCRIPT.send_alert_notification("Suppressed"))
         self.assertTrue(SCRIPT.parse_args(["--no-alerts"]).no_alerts)
+
+    def test_redownload_tracked_via_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_json = os.path.join(tmp, "download_history.json")
+            opus_path = os.path.join(tmp, "track.opus")
+            open(opus_path, "wb").close()
+            SCRIPT.save_archive(archive_json, {
+                "entries": {
+                    "vid999": {
+                        "url": "https://www.youtube.com/watch?v=vid999",
+                        "media_kind": "audio",
+                        "primary_file": opus_path,
+                        "files": [opus_path],
+                    }
+                }
+            })
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "remove_video_ids_from_archive_files") as mock_rm, \
+                 patch.object(SCRIPT, "download_youtube", return_value=True) as mock_dl:
+                self.assertFalse(SCRIPT.redownload_tracked(target=os.path.join(tmp, "missing.opus")))
+                self.assertTrue(SCRIPT.redownload_tracked(target=opus_path, options={"compact": False}))
+                mock_rm.assert_called_once_with({"vid999"}, media_kind="audio")
+                mock_dl.assert_called_once_with("https://www.youtube.com/watch?v=vid999", SCRIPT.MEDIA_TYPE_AUDIO, {"compact": False})
+            self.assertTrue(SCRIPT.parse_args(["--redownload", "--no-compact", opus_path]).redownload)
 
 
 if __name__ == "__main__":

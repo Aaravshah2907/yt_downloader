@@ -23,6 +23,25 @@ def probe_streams(path):
     return json.loads(res.stdout).get("streams", [])
 
 
+def read_confirm_char(prompt):
+    if not sys.stdin.isatty():
+        return input(prompt).strip().lower()
+    import termios
+    import tty
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        ch = sys.stdin.read(1)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    sys.stdout.write(ch + "\n")
+    sys.stdout.flush()
+    return ch.strip().lower()
+
+
 def verify_opus_file(opus_path):
     if not os.path.exists(opus_path) or os.path.getsize(opus_path) == 0:
         return False
@@ -82,16 +101,16 @@ def main():
     mp3s = [
         os.path.join(dp, fn)
         for dp, _, fns in os.walk(MUSIC_DIR)
-        for fn in fns if fn.lower().endswith(".mp3")
+        for fn in fns if fn.lower().endswith((".mp3", ".m4a"))
     ]
     bak_dir = None
     if args.to_opus and not args.dry_run and mp3s:
         if not args.yes:
             mp3_mb = sum(os.path.getsize(p) for p in mp3s) / (1024 * 1024)
             est_saved = mp3_mb * 0.55
-            ans = input(
-                f"Convert {len(mp3s)} MP3 file(s) ({mp3_mb:.1f} MB, est. saved {est_saved:.1f} MB) to Opus (with full backup first)? [y/N]: "
-            ).strip().lower()
+            ans = read_confirm_char(
+                f"Convert {len(mp3s)} MP3/M4A file(s) ({mp3_mb:.1f} MB, est. saved {est_saved:.1f} MB) to Opus (with full backup first)? [y/N]: "
+            )
             if ans not in ("y", "yes"):
                 print("Cancelled.")
                 return
@@ -104,7 +123,7 @@ def main():
         os.path.join(dp, fn)
         for dp, _, fns in os.walk(MUSIC_DIR)
         for fn in fns
-        if fn.lower().endswith((".mp3", ".m4a", ".opus"))
+        if fn.lower().endswith((".mp3", ".m4a"))
     )
     mode_tag = "128k Opus + 600x600 art" if args.to_opus else "lossless 600x600 cover shrink"
     dry_tag = " [dry-run]" if args.dry_run else ""
@@ -122,7 +141,7 @@ def main():
         size_before = os.path.getsize(fp)
         total_before += size_before
 
-        if args.to_opus and fn.lower().endswith(".mp3"):
+        if args.to_opus and fn.lower().endswith((".mp3", ".m4a")):
             out_opus = os.path.splitext(fp)[0] + ".opus"
             if args.dry_run:
                 print(f"[dry-run] ->opus: {os.path.relpath(fp, MUSIC_DIR)}")
@@ -224,9 +243,9 @@ def main():
     if bak_dir and os.path.exists(bak_dir):
         all_verified = (not failed_files) and all(verify_opus_file(p) for p in converted_map.values())
         if all_verified:
-            del_ans = input(
+            del_ans = read_confirm_char(
                 f"[✓] All {len(converted_map)} converted Opus file(s) verified. Delete backup {bak_dir}? [y/N]: "
-            ).strip().lower()
+            )
             if del_ans in ("y", "yes"):
                 shutil.rmtree(bak_dir)
                 print(f"[✓] Backup deleted: {bak_dir}")
