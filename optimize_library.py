@@ -152,9 +152,11 @@ def main():
 
     if not args.dry_run and changed > 0:
         try:
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            from importlib import import_module
-            ytdl = import_module("Songs.Downloader.Youtube")
+            import importlib.util
+            ytdl_path = Path(__file__).with_name("Songs.Downloader.Youtube.py")
+            spec = importlib.util.spec_from_file_location("songs_downloader_youtube", ytdl_path)
+            ytdl = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(ytdl)
             ytdl.send_alert_notification(
                 f"pyytdl Library Optimized: {changed} file(s), {before_mb:.1f} MB -> {after_mb:.1f} MB (saved {saved_mb:.1f} MB / {pct:.1f}%)"
             )
