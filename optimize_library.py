@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 MUSIC_DIR = os.path.expanduser("~/Documents/Personal/Yt-Music")
 
@@ -19,6 +20,30 @@ def probe_streams(path):
     if res.returncode != 0 or not res.stdout.strip():
         return []
     return json.loads(res.stdout).get("streams", [])
+
+
+def preserve_mp3_cover_to_opus(mp3_path, opus_path):
+    """Extract embedded cover art from MP3 (cropped/scaled to 600x600) and embed into Opus."""
+    with tempfile.TemporaryDirectory(prefix="opt_cover_") as tmp:
+        cover_jpg = os.path.join(tmp, "cover.jpg")
+        r = subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", mp3_path, "-an", "-vframes", "1",
+                "-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'",
+                "-q:v", "3", cover_jpg,
+            ],
+            capture_output=True, text=True,
+        )
+        if r.returncode != 0 or not os.path.exists(cover_jpg) or os.path.getsize(cover_jpg) == 0:
+            return False
+        try:
+            import yt_dlp
+            from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
+            pp = EmbedThumbnailPP(yt_dlp.YoutubeDL({"quiet": True}))
+            pp.run({"filepath": opus_path, "ext": "opus", "thumbnails": [{"filepath": cover_jpg}]})
+            return True
+        except Exception:
+            return False
 
 
 def main():
@@ -70,6 +95,7 @@ def main():
                 ]
                 r = subprocess.run(cmd, capture_output=True, text=True)
                 if r.returncode == 0 and os.path.exists(out_opus):
+                    preserve_mp3_cover_to_opus(fp, out_opus)
                     if shutil.which("rsgain"):
                         subprocess.run(["rsgain", "custom", "-s", "i", out_opus], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     os.remove(fp)
