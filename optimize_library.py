@@ -25,11 +25,29 @@ def main():
     parser = argparse.ArgumentParser(description="Optimize Yt-Music file sizes.")
     parser.add_argument("--to-opus", action="store_true", help="Convert MP3s to 128k Opus (~55% smaller)")
     parser.add_argument("--dry-run", action="store_true", help="Preview files to optimize without modifying")
+    parser.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt before converting and deleting original MP3s")
     args = parser.parse_args()
+
+    if args.to_opus and not args.dry_run and not args.yes:
+        mp3s = [
+            os.path.join(dp, fn)
+            for dp, _, fns in os.walk(MUSIC_DIR)
+            for fn in fns if fn.lower().endswith(".mp3")
+        ]
+        if mp3s:
+            mp3_mb = sum(os.path.getsize(p) for p in mp3s) / (1024 * 1024)
+            est_saved = mp3_mb * 0.55
+            ans = input(
+                f"Convert {len(mp3s)} MP3 file(s) ({mp3_mb:.1f} MB, est. saved {est_saved:.1f} MB) to Opus and delete original MP3s? [y/N]: "
+            ).strip().lower()
+            if ans not in ("y", "yes"):
+                print("Cancelled.")
+                return
 
     total_before = 0
     total_after = 0
     changed = 0
+    converted_map = {}
 
     for dp, _, fns in os.walk(MUSIC_DIR):
         for fn in sorted(fns):
@@ -55,6 +73,7 @@ def main():
                     if shutil.which("rsgain"):
                         subprocess.run(["rsgain", "custom", "-s", "i", out_opus], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     os.remove(fp)
+                    converted_map[os.path.normpath(fp)] = os.path.normpath(out_opus)
                     total_after += os.path.getsize(out_opus)
                     changed += 1
                 else:
@@ -98,6 +117,32 @@ def main():
     pct = (saved_mb / before_mb * 100) if before_mb > 0 else 0.0
     label = "projected_saved" if args.dry_run else "saved"
     print(f"Done. optimized={changed}, before={before_mb:.1f} MB, after={after_mb:.1f} MB, {label}={saved_mb:.1f} MB ({pct:.1f}%)")
+
+    if converted_map:
+        hist_path = os.path.join(MUSIC_DIR, "download_history.json")
+        if os.path.exists(hist_path):
+            try:
+                with open(hist_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                updated_hist = False
+                for entry in data.get("entries", {}).values():
+                    pf = entry.get("primary_file")
+                    if isinstance(pf, str) and os.path.normpath(pf) in converted_map:
+                        entry["primary_file"] = converted_map[os.path.normpath(pf)]
+                        updated_hist = True
+                    files = entry.get("files")
+                    if isinstance(files, list):
+                        new_files = [converted_map.get(os.path.normpath(p), p) if isinstance(p, str) else p for p in files]
+                        if new_files != files:
+                            entry["files"] = new_files
+                            updated_hist = True
+                if updated_hist:
+                    tmp_hist = f"{hist_path}.tmp"
+                    with open(tmp_hist, "w", encoding="utf-8") as f:
+                        json.dump(data, f, indent=4, ensure_ascii=False)
+                    os.replace(tmp_hist, hist_path)
+            except Exception as e:
+                print(f"Warning: could not update download_history.json: {e}", file=sys.stderr)
 
     if not args.dry_run and changed > 0 and args.to_opus:
         subprocess.run(["rmpc", "update"], check=False)

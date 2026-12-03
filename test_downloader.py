@@ -1224,6 +1224,16 @@ class DownloaderTests(unittest.TestCase):
             mp3_path = os.path.join(tmp, "track.mp3")
             with open(mp3_path, "wb") as f:
                 f.write(b"x" * 10000)
+            hist_path = os.path.join(tmp, "download_history.json")
+            SCRIPT.save_archive(hist_path, {
+                "entries": {
+                    "vid1": {
+                        "url": "https://www.youtube.com/watch?v=vid1",
+                        "primary_file": mp3_path,
+                        "files": [mp3_path],
+                    }
+                }
+            })
 
             with patch.object(optimize_library, "MUSIC_DIR", tmp), \
                  patch.object(sys, "argv", ["optimize_library.py", "--to-opus", "--dry-run"]):
@@ -1233,6 +1243,16 @@ class DownloaderTests(unittest.TestCase):
             out = buf.getvalue()
             self.assertIn("optimized=1", out)
             self.assertIn("projected_saved=", out)
+            self.assertTrue(os.path.exists(mp3_path))
+
+            # Declining confirmation leaves MP3 untouched
+            with patch.object(optimize_library, "MUSIC_DIR", tmp), \
+                 patch("builtins.input", return_value="n"), \
+                 patch.object(sys, "argv", ["optimize_library.py", "--to-opus"]):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    optimize_library.main()
+            self.assertIn("Cancelled.", buf.getvalue())
             self.assertTrue(os.path.exists(mp3_path))
 
             calls = []
@@ -1246,16 +1266,20 @@ class DownloaderTests(unittest.TestCase):
             with patch.object(optimize_library, "MUSIC_DIR", tmp), \
                  patch.object(optimize_library.shutil, "which", return_value=None), \
                  patch.object(optimize_library.subprocess, "run", fake_run), \
-                 patch.object(sys, "argv", ["optimize_library.py", "--to-opus"]):
+                 patch.object(sys, "argv", ["optimize_library.py", "--to-opus", "--yes"]):
                 buf = io.StringIO()
                 with redirect_stdout(buf):
                     optimize_library.main()
             out = buf.getvalue()
+            opus_path = os.path.join(tmp, "track.opus")
             self.assertIn("optimized=1", out)
             self.assertIn("saved=", out)
             self.assertFalse(os.path.exists(mp3_path))
-            self.assertTrue(os.path.exists(os.path.join(tmp, "track.opus")))
+            self.assertTrue(os.path.exists(opus_path))
             self.assertIn(["rmpc", "update"], calls)
+            updated = SCRIPT.load_archive(hist_path)["entries"]["vid1"]
+            self.assertEqual(updated["primary_file"], os.path.normpath(opus_path))
+            self.assertEqual(updated["files"], [os.path.normpath(opus_path)])
 
     def test_redownload_cover_art_thumbnail_and_timestamp(self):
         import types
@@ -1308,10 +1332,15 @@ class DownloaderTests(unittest.TestCase):
                 ffmpeg_cmds.clear()
                 mock_embed.reset_mock()
                 mock_refresh.reset_mock()
-                self.assertTrue(SCRIPT.redownload_cover_art(target=opus_path, timestamp="01:23"))
+                self.assertTrue(SCRIPT.redownload_cover_art(target=opus_path, timestamp="01:23", confirm=False))
                 self.assertTrue(any("-ss" in c and "01:23" in c and "https://cdn.example/video.mp4" in c for c in ffmpeg_cmds))
                 mock_embed.assert_called_once()
                 mock_refresh.assert_called_once()
+
+                mock_embed.reset_mock()
+                with patch.object(SCRIPT.shutil, "which", return_value=None):
+                    self.assertFalse(SCRIPT.redownload_cover_art(target=opus_path, timestamp="01:23", confirm=True, input_fn=lambda _p: "n"))
+                mock_embed.assert_not_called()
 
             parsed = SCRIPT.parse_args(["--redownload-cover", "--timestamp", "01:23", opus_path])
             self.assertTrue(parsed.redownload_cover)

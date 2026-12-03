@@ -2249,7 +2249,7 @@ def _embed_cover_art(file_path, cover_jpg):
     return True
 
 
-def redownload_cover_art(target=None, timestamp=None):
+def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=input):
     if not check_ffmpeg_available():
         return False
     if not target:
@@ -2320,6 +2320,19 @@ def redownload_cover_art(target=None, timestamp=None):
             )
             if res.returncode != 0 or not os.path.exists(cover_jpg):
                 print('Failed to process thumbnail image.', file=sys.stderr)
+                return False
+
+        should_confirm = (sys.stdin.isatty() and timestamp is not None) if confirm is None else bool(confirm)
+        if should_confirm:
+            if shutil.which('chafa'):
+                subprocess.run(['chafa', '--size=40x20', cover_jpg], check=False)
+            elif shutil.which('viu'):
+                subprocess.run(['viu', '-w', '40', cover_jpg], check=False)
+            elif sys.platform == 'darwin':
+                subprocess.run(['open', cover_jpg], check=False)
+            ans = input_fn('Apply this cover art? [Y/n]: ').strip().lower()
+            if ans in ('n', 'no'):
+                print('Cancelled; original cover art kept.')
                 return False
 
         if not _embed_cover_art(file_path, cover_jpg):
