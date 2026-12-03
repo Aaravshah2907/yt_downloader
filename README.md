@@ -4,7 +4,7 @@ A python-based YouTube downloader leveraging `yt-dlp` to download single videos,
 
 ## Features
 
-- **Single Audio Download**: Downloads best audio and converts to MP3, M4A, or Opus (`--codec {mp3,m4a,opus}`, default: `mp3`) with 1:1 square-cropped cover art and standardized ID3/container metadata (selectable bitrate: 320k, 256k, 192k, 128k; default: 320k).
+- **Single Audio Download**: Defaults to `128k` Opus + `600×600` square-cropped cover art (`--compact` default) for ~55% smaller files without audible loss; supports `--no-compact` (320k MP3 + full-res square art), `--codec {mp3,m4a,opus}`, and `-q {320k,256k,192k,128k}`.
 - **MPD / `rmpc` Integration**: Automatically writes `.m3u` playlists to `~/Documents/Personal/mpd/playlists/`, refreshes MPD via `rmpc update`, resolves metadata via a 3-tier pipeline (`yt-dlp` structured fields → MusicBrainz API → regex fallback, with `--review-metadata` for unresolved tracks and `--no-musicbrainz` for offline runs), and saves `.lrc` lyrics (`lrclib.net` `<= 2s` duration match → YouTube official/auto subtitles → plain lyrics) into `~/Documents/Personal/mpd/lyrics/`.
 - **Single Video Download**: Downloads high quality MP4 (default 1080p, configurable to 720p or best) with embedded cover art metadata.
 - **Playlist Downloads**: Supports downloading full playlists for both audio (`-a -p`) and video (`-v -p`) into dedicated playlist folders.
@@ -34,10 +34,13 @@ pip install -r requirements.txt
 ```
 usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o OUTPUT_DIR]
                                    [-q {1080p,720p,best,1080,720,320k,256k,192k,128k,320,256,192,128}]
-                                   [--codec {mp3,m4a,opus}] [--po-token PO_TOKEN] [--auto-po-token]
-                                   [--no-musicbrainz] [--dry-run] [--quiet | --verbose]
-                                   [-d | --list-history | --prune-history | --review-metadata | --doctor]
-                                   [--id DEL_ID] [--url DEL_URL] [--path DEL_PATH]
+                                   [--codec {mp3,m4a,opus}] [--compact] [--no-compact]
+                                   [--po-token PO_TOKEN] [--auto-po-token] [--no-musicbrainz]
+                                   [--dry-run] [--quiet | --verbose]
+                                   [-d | --list-history | --prune-history | --review-metadata |
+                                    --edit-metadata | --backfill-tags | --redownload-cover |
+                                    --optimize-library | --doctor]
+                                   [--timestamp TIMESTAMP] [--id DEL_ID] [--url DEL_URL] [--path DEL_PATH]
                                    [--prune-min-kb PRUNE_MIN_KB] [--json] [--search-history SEARCH_HISTORY]
                                    [--filter {audio,video,present,missing}] [--info]
                                    [--web] [--port PORT] [--no-browser]
@@ -127,6 +130,16 @@ usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o 
      ```bash
      python3 sync_lyrics.py --dry-run
      python3 sync_lyrics.py
+     ```
+   - Re-download cover art for a tracked file (thumbnail default, or capture a video frame at `--timestamp`):
+     ```bash
+     python3.14 Songs.Downloader.Youtube.py --redownload-cover
+     python3.14 Songs.Downloader.Youtube.py --redownload-cover --timestamp 01:23 /path/to/track.opus
+     ```
+   - Shrink existing MP3s to `128k` Opus + `600×600` cover art (updates `download_history.json`, MPD, and `.m3u` playlists; prompts `[y/N]` before deleting MP3s):
+     ```bash
+     python3.14 Songs.Downloader.Youtube.py --optimize-library --dry-run
+     python3.14 Songs.Downloader.Youtube.py --optimize-library
      ```
 
 8. **Launch Web Interface & GUI**:
