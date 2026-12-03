@@ -1,160 +1,143 @@
-# YouTube Downloader
+# YouTube Downloader (`pyytdl`)
 
-A python-based YouTube downloader leveraging `yt-dlp` to download single videos, single tracks, or full playlists in high-quality video or MP3 audio formats with automatic cover art and metadata embedding, history tracking, atomic json archiving, and cleanup tools.
+`pyytdl` uses `yt-dlp` to download YouTube videos, audio, playlists, channels, or batches. It embeds cover art and metadata, records file paths in a JSON history archive, and can maintain an MPD/rmpc music library.
 
-## Features
+## Quick start
 
-- **Single Audio Download**: Defaults to `128k` Opus + `600×600` square-cropped cover art (`--compact` default) for ~55% smaller files without audible loss; supports `--no-compact` (320k MP3 + full-res square art), `--codec {mp3,m4a,opus}`, and `-q {320k,256k,192k,128k}`.
-- **MPD / `rmpc` Integration**: Automatically writes `.m3u` playlists to `~/Documents/Personal/mpd/playlists/`, refreshes MPD via `rmpc update`, resolves metadata via a 3-tier pipeline (`yt-dlp` structured fields → MusicBrainz API → regex fallback, with `--review-metadata` for unresolved tracks and `--no-musicbrainz` for offline runs), and saves `.lrc` lyrics (`lrclib.net` `<= 2s` duration match → YouTube official/auto subtitles → plain lyrics) into `~/Documents/Personal/mpd/lyrics/`.
-- **Single Video Download**: Downloads high quality MP4 (default 1080p, configurable to 720p or best) with embedded cover art metadata.
-- **Playlist Downloads**: Supports downloading full playlists for both audio (`-a -p`) and video (`-v -p`) into dedicated playlist folders.
-- **Channel & User Downloads**: Supports downloading full channels or user pages (`-a -c` or `-v -c`) organized by channel name.
-- **Batch Processing**: Download a list of URLs from a text file using `-b / --batch-file`.
-- **Configurable Output Directory**: Save downloads to any folder using `-o / --output-dir` (or `YT_DOWNLOAD_DIR` env variable).
-- **Metadata Preview**: Inspect video or playlist details without downloading using `--info` (supports `--json`).
-- **Cover Art Embedding**: Embeds thumbnail cover art directly into output media files for all formats.
-- **History Tracking & Pruning**: Records downloads in `download_history.json` and supports listing, filtering (`--filter`), searching (`--search-history`), JSON export (`--json`), pruning stale/invalid entries, and deleting entries from disk.
-- **Proof-of-Origin (PO) Token**: Supports `--po-token` and `--auto-po-token` (fetching Android client token) for bot-detection bypass when required.
-- **UNIX Standard CLI**: Compliant exit codes (`0` on success, `1` on error, `2` on invalid usage) and error routing to `stderr`.
-- **System Doctor & Reliability Check**: Run `--doctor / --check` to self-test dependencies (`ffmpeg`, `ffprobe`, `yt-dlp`), storage permissions, and archive integrity.
-- **Interactive Web Interface & GUI**: Built-in zero-dependency browser GUI (`--web` or `--gui`) with dark mode, live download progress, metadata inspection, and history management.
+Install the system tools and Python dependencies:
 
-## Installation & Requirements
-
-Ensure `ffmpeg` and `yt-dlp` are available on your system:
-
-```bash
-pip install -r requirements.txt
+```sh
+brew install ffmpeg
+python3.14 -m pip install -r requirements.txt
 ```
 
-## Usage
+Download one track or video:
 
-### Command Line Flags
-
-```
-usage: Songs.Downloader.Youtube.py [-h] [-a | -v] [-p] [-c] [-b BATCH_FILE] [-o OUTPUT_DIR]
-                                   [-q {1080p,720p,best,1080,720,320k,256k,192k,128k,320,256,192,128}]
-                                   [--codec {mp3,m4a,opus}] [--compact] [--no-compact]
-                                   [--po-token PO_TOKEN] [--auto-po-token] [--no-musicbrainz]
-                                   [--dry-run] [--quiet | --verbose]
-                                   [-d | --list-history | --prune-history | --review-metadata |
-                                    --edit-metadata | --backfill-tags | --redownload-cover |
-                                    --optimize-library | --doctor]
-                                   [--timestamp TIMESTAMP] [--id DEL_ID] [--url DEL_URL] [--path DEL_PATH]
-                                   [--prune-min-kb PRUNE_MIN_KB] [--json] [--search-history SEARCH_HISTORY]
-                                   [--filter {audio,video,present,missing}] [--info]
-                                   [--web] [--port PORT] [--no-browser]
-                                   [url]
+```sh
+pyytdl -a "https://www.youtube.com/watch?v=VIDEO_ID"  # 128k Opus and compact cover art
+pyytdl -v "https://www.youtube.com/watch?v=VIDEO_ID"  # 1080p video by default
 ```
 
-### Examples
+If the `pyytdl` shell command is not installed, run the script directly:
 
-1. **Download Single Video (MP4)**:
-   ```bash
-   python3 Songs.Downloader.Youtube.py -v "https://www.youtube.com/watch?v=EXAMPLE"
-   ```
+```sh
+python3.14 Songs.Downloader.Youtube.py -a "https://www.youtube.com/watch?v=VIDEO_ID"
+```
 
-2. **Download Single Audio (MP3 with Cover Art & Custom Bitrate)**:
-   ```bash
-   python3 Songs.Downloader.Youtube.py -a "https://www.youtube.com/watch?v=EXAMPLE"
-   python3 Songs.Downloader.Youtube.py -a -q 192k "https://www.youtube.com/watch?v=EXAMPLE"
-   ```
+## Download options
 
-3. **Download Audio Playlist to a Custom Folder**:
-   ```bash
-   python3 Songs.Downloader.Youtube.py -a -p -o ~/Music/Albums "https://www.youtube.com/playlist?list=EXAMPLE"
-   ```
+| Task | Command |
+| --- | --- |
+| Choose an audio codec and bitrate | `pyytdl -a --codec opus -q 128k <url>` |
+| Use MP3 with full-size cover art | `pyytdl -a --no-compact --codec mp3 <url>` |
+| Download a playlist | `pyytdl -a -p <url>` or `pyytdl -v -p <url>` |
+| Download a channel | `pyytdl -a -c <url>` or `pyytdl -v -c <url>` |
+| Download URLs from a text file | `pyytdl -a --batch-file <file>` |
+| Choose a destination | `pyytdl -o <directory> -a <url>` |
+| Inspect without downloading | `pyytdl --info <url>` |
+| Skip MusicBrainz lookups | `pyytdl --no-musicbrainz -a <url>` |
+| Supply or fetch a YouTube PO token | `pyytdl --po-token <client.context+token> -a <url>` or `pyytdl --auto-po-token -a <url>` |
+| Suppress desktop alerts | `pyytdl --no-alerts -a <url>` |
 
-4. **Download All Videos from a Channel / User**:
-   ```bash
-   python3 Songs.Downloader.Youtube.py -v -c "https://www.youtube.com/@ChannelHandle"
-   ```
+Audio codecs are `opus`, `mp3`, and `m4a`. Audio bitrates are `128k`, `192k`, `256k`, and `320k`. Compact mode is enabled by default: it selects 128k Opus and scales cover art to 600×600. `--no-compact` disables the cover scaling and defaults to MP3 unless a codec or bitrate is selected explicitly.
 
-5. **Batch Download from File**:
-   ```bash
-   python3 Songs.Downloader.Youtube.py -a -b urls.txt
-   ```
+## History and recovery
 
-6. **Preview Video or Playlist Metadata (without downloading)**:
-   ```bash
-   python3 Songs.Downloader.Youtube.py --info "https://www.youtube.com/watch?v=EXAMPLE"
-   python3 Songs.Downloader.Youtube.py --info --json "https://www.youtube.com/watch?v=EXAMPLE"
-   ```
+The downloader stores history in `~/Documents/Personal/Yt-Music/download_history.json`. Entries contain a primary media path and, when applicable, a list of related files. The path fields must follow file conversions so history status checks can find the files on disk.
 
-7. **History & Maintenance**:
-   - Run system reliability check (doctor):
-     ```bash
-     python3 Songs.Downloader.Youtube.py --doctor
-     ```
-   - List history:
-     ```bash
-     python3 Songs.Downloader.Youtube.py --list-history
-     ```
-   - Search history by title or ID:
-     ```bash
-     python3 Songs.Downloader.Youtube.py --search-history "song name"
-     ```
-   - Filter history (e.g. show missing files, or only audio):
-     ```bash
-     python3 Songs.Downloader.Youtube.py --list-history --filter missing
-     python3 Songs.Downloader.Youtube.py --list-history --filter audio
-     ```
-   - Output history as JSON (for `jq` or piping):
-     ```bash
-     python3 Songs.Downloader.Youtube.py --list-history --json
-     ```
-   - Prune missing or tiny files (<64KB default):
-     ```bash
-     python3 Songs.Downloader.Youtube.py --prune-history
-     ```
-   - Delete entry by ID:
-     ```bash
-     python3 Songs.Downloader.Youtube.py -d --id EXAMPLE_ID
-     ```
+```sh
+pyytdl --list-history
+pyytdl --list-history --filter missing
+pyytdl --list-history --search-history "song title"
+pyytdl --list-history --json
+pyytdl --redownload --id VIDEO_ID --codec mp3 -q 320k
+pyytdl --redownload --path "/path/to/track.opus" --codec opus -q 128k
+```
 
-   - Review and fix unresolved MusicBrainz metadata (`metadata_review.json`):
-     ```bash
-     python3 Songs.Downloader.Youtube.py --review-metadata
-     ```
-   - Edit any track's metadata interactively (`yazi` picker → `nvim` with original reference → `ffmpeg -c copy`):
-     ```bash
-     python3 Songs.Downloader.Youtube.py --edit-metadata
-     ./edit_metadata.sh /path/to/song.mp3
-     ```
-   - Backfill missing `genre` and `comment` tags for existing tracks:
-     ```bash
-     python3 Songs.Downloader.Youtube.py --backfill-tags
-     python3 backfill_tags.py --dry-run
-     ```
-   - Backfill `.lrc` lyrics for existing tracks in `~/Documents/Personal/Yt-Music`:
-     ```bash
-     python3 sync_lyrics.py --dry-run
-     python3 sync_lyrics.py
-     ```
-   - Re-download cover art for a tracked file (thumbnail default, or capture a video frame at `--timestamp`):
-     ```bash
-     python3.14 Songs.Downloader.Youtube.py --redownload-cover
-     python3.14 Songs.Downloader.Youtube.py --redownload-cover --timestamp 01:23 /path/to/track.opus
-     ```
-   - Shrink existing MP3s to `128k` Opus + `600×600` cover art (updates `download_history.json`, MPD, and `.m3u` playlists; prompts `[y/N]` before deleting MP3s):
-     ```bash
-     python3.14 Songs.Downloader.Youtube.py --optimize-library --dry-run
-     python3.14 Songs.Downloader.Youtube.py --optimize-library
-     ```
+If an earlier MP3-to-Opus conversion left stale `.mp3` paths in history, repair only entries whose sibling `.opus` file exists:
 
-8. **Launch Web Interface & GUI**:
-   ```bash
-   python3 Songs.Downloader.Youtube.py --web
-   ```
-   Or without opening a browser automatically on custom port:
-   ```bash
-   python3 Songs.Downloader.Youtube.py --web --port 8080 --no-browser
-   ```
+```sh
+pyytdl --repair-history --dry-run
+pyytdl --repair-history
+```
 
-## Running Tests
+Repair mode makes a timestamped backup beside the archive before writing, updates both `primary_file` and `files`, atomically replaces the JSON file, then reopens it and checks that matching Opus files resolve. It retains the backup so you can inspect or restore it. It does not guess a replacement when the Opus file is missing.
 
-Run the test suite using `./run_tests.sh` or `pytest`:
+Other history maintenance:
 
-```bash
+```sh
+pyytdl --prune-history --dry-run
+pyytdl --prune-history
+pyytdl --delete --id VIDEO_ID --dry-run
+pyytdl --delete --id VIDEO_ID
+pyytdl --doctor
+```
+
+## Library tools
+
+Convert existing MP3/M4A files to Opus. The optimizer creates a full library backup before conversion, verifies audio and embedded cover art, updates history, refreshes MPD/playlists, and asks before removing the backup.
+
+```sh
+pyytdl --optimize-library --dry-run
+pyytdl --optimize-library
+```
+
+To backfill synced lyrics or metadata:
+
+```sh
+pyytdl --sync-lyrics --dry-run
+pyytdl --sync-lyrics
+pyytdl --backfill-tags
+pyytdl --review-metadata
+pyytdl --edit-metadata
+```
+
+`sync_lyrics.py --file <path>` handles a single MPD-relative or absolute path. Lyrics are saved under the matching path in `~/Documents/Personal/mpd/lyrics/`.
+
+To replace cover art from the YouTube thumbnail or a frame:
+
+```sh
+pyytdl --redownload-cover --path "/path/to/track.opus"
+pyytdl --redownload-cover --timestamp 01:23 --path "/path/to/track.opus"
+```
+
+## Web GUI
+
+Launch the local browser interface:
+
+```sh
+pyytdl --web
+pyytdl --web --port 8080 --no-browser
+```
+
+The GUI includes download controls for codec, bitrate, compact mode, PO tokens, MusicBrainz lookups, and alerts. Its History tab can re-download audio in a selected format. The Commands tab lists terminal examples for the current CLI options.
+
+## Code map
+
+| File | Responsibility |
+| --- | --- |
+| `Songs.Downloader.Youtube.py` | CLI argument handling, downloads, metadata, history, and local Web GUI/API |
+| `optimize_library.py` | Cover resizing, MP3/M4A-to-Opus conversion, and history path repair |
+| `sync_lyrics.py` | Lyrics lookup and MPD-compatible lyric paths |
+| `backfill_tags.py` | Fill missing media tags |
+| `generate_playlists.py` | Build genre and Cosmere MPD playlists |
+| `test_downloader.py` | Unit and local Web API regression tests |
+
+The main script is organized around CLI setup, media/history helpers, download processing, the embedded Web GUI, and command dispatch at the end of the file. Maintenance scripts keep their file operations in small helpers so conversion and recovery behavior can be tested without downloading media.
+
+## Tests
+
+Run the suite with:
+
+```sh
 ./run_tests.sh
+```
+
+For the focused conversion/history/API tests:
+
+```sh
+python3.14 -m unittest \
+  test_downloader.DownloaderTests.test_optimizer_retains_source_when_history_update_fails \
+  test_downloader.DownloaderTests.test_lyrics_output_path_mirrors_mpdmusic_and_blocks_parent_escape \
+  test_downloader.DownloaderTests.test_web_redownload_rejects_video_entries_and_invalid_codecs
 ```
