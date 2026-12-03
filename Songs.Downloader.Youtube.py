@@ -209,42 +209,14 @@ def collect_delete_targets(paths):
 def find_video_subtitle_sidecars(media_path):
     """Find SRT/VTT files in the dedicated Subtitles tree for one video."""
     media_path = os.path.abspath(os.path.expanduser(media_path))
-    video_root = os.path.abspath(os.path.expanduser(VIDEO_DIR))
-    try:
-        under_video_root = os.path.commonpath((media_path, video_root)) == video_root
-    except ValueError:
-        under_video_root = False
-    if under_video_root:
-        relative_dir = os.path.relpath(os.path.dirname(media_path), video_root)
-        subtitle_dir = os.path.join(video_root, 'Subtitles', relative_dir) if relative_dir != '.' else os.path.join(video_root, 'Subtitles')
-        if not os.path.isdir(subtitle_dir):
-            return set()
-        stem = os.path.splitext(os.path.basename(media_path))[0]
-        return {
-            os.path.join(subtitle_dir, name) for name in os.listdir(subtitle_dir)
-            if name.startswith(stem + '.') and os.path.splitext(name)[1].lower() in ('.srt', '.vtt')
-        }
-
-    # Custom output directories are not necessarily under VIDEO_DIR. Keep the
-    # ancestor search bounded so unusual paths cannot turn deletion into a walk
-    # across the entire filesystem.
-    parent = os.path.dirname(media_path)
-    for _ in range(8):
-        subtitle_dir = os.path.join(parent, 'Subtitles')
-        if os.path.isdir(subtitle_dir):
-            relative_dir = os.path.relpath(os.path.dirname(media_path), parent)
-            candidate_dir = os.path.join(subtitle_dir, relative_dir) if relative_dir != '.' else subtitle_dir
-            if os.path.isdir(candidate_dir):
-                stem = os.path.splitext(os.path.basename(media_path))[0]
-                return {
-                    os.path.join(candidate_dir, name) for name in os.listdir(candidate_dir)
-                    if name.startswith(stem + '.') and os.path.splitext(name)[1].lower() in ('.srt', '.vtt')
-                }
-        next_parent = os.path.dirname(parent)
-        if next_parent == parent:
-            break
-        parent = next_parent
-    return set()
+    subtitle_dir = os.path.join(os.path.dirname(media_path), 'Subtitles')
+    if not os.path.isdir(subtitle_dir):
+        return set()
+    stem = os.path.splitext(os.path.basename(media_path))[0]
+    return {
+        os.path.join(subtitle_dir, name) for name in os.listdir(subtitle_dir)
+        if name.startswith(stem + '.') and os.path.splitext(name)[1].lower() in ('.srt', '.vtt')
+    }
 
 def _normalize_entry(video_id, entry):
     if not isinstance(entry, dict):
@@ -1915,11 +1887,12 @@ def download_youtube(url, media_type, options=None):
             path_video,
             '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s' if media_type == MEDIA_TYPE_PLAYLIST_VIDEO else '%(title)s.%(ext)s'
         )
-        subtitle_template = '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(language)s.%(ext)s' if media_type == MEDIA_TYPE_PLAYLIST_VIDEO else '%(title)s.%(language)s.%(ext)s'
+        subtitle_template = '%(playlist_title)s/Subtitles/%(playlist_index)03d - %(title)s.%(language)s.%(ext)s' if media_type == MEDIA_TYPE_PLAYLIST_VIDEO else '%(title)s.%(language)s.%(ext)s'
+        subtitle_root = path_video if media_type == MEDIA_TYPE_PLAYLIST_VIDEO else os.path.join(path_video, 'Subtitles')
         ydl_opts.update({
             'format': fmt,
             'outtmpl': {'default': video_template, 'subtitle': subtitle_template},
-            'paths': {'subtitle': os.path.join(path_video, 'Subtitles')},
+            'paths': {'subtitle': subtitle_root},
             'merge_output_format': 'mp4',
             'noplaylist': media_type == MEDIA_TYPE_VIDEO,
         })
@@ -1931,9 +1904,9 @@ def download_youtube(url, media_type, options=None):
             'format': fmt,
             'outtmpl': {
                 'default': os.path.join(path_video, '%(channel)s/%(title)s.%(ext)s'),
-                'subtitle': '%(channel)s/%(title)s.%(language)s.%(ext)s',
+                'subtitle': '%(channel)s/Subtitles/%(title)s.%(language)s.%(ext)s',
             },
-            'paths': {'subtitle': os.path.join(path_video, 'Subtitles')},
+            'paths': {'subtitle': path_video},
             'merge_output_format': 'mp4',
             'noplaylist': False,
         })

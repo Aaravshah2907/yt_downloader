@@ -139,12 +139,12 @@ pyytdl --web --port 8080 --no-browser
 The GUI includes download controls for codec, bitrate, compact mode, PO tokens, MusicBrainz lookups, and alerts. Its History tab can re-download or delete an entry. Delete removes the entry from active history and indexes, cleans up unshared media and related files, and appends an audit record to `deleted_history.json`. The Commands tab lists terminal examples for the current CLI options, including `--list-deleted`.
 
 Video subtitles are downloaded in English when available and saved as SRT/VTT
-sidecars beneath `~/Documents/Personal/Yt-Videos/Subtitles/` (or the selected
-video output directory). To have VLC auto-detect them, add that `Subtitles`
-folder to VLC’s subtitle autodetection paths; subtitles remain separate files
-and can also be opened through VLC’s Subtitle menu. The GUI shows live progress
-for downloads, redownloads, and deletions, and its History tab has an Active and
-Deleted view.
+sidecars in a `Subtitles` subfolder beside each video (including playlist and
+channel folders). VLC’s default subtitle autodetection paths include
+`./Subtitles`, so it can find these files automatically. Subtitles remain
+separate files and can also be opened through VLC’s Subtitle menu. The GUI shows
+live progress for downloads, redownloads, and deletions, and its History tab has
+an Active and Deleted view.
 
 ## Code map
 

@@ -453,6 +453,7 @@ class DownloaderTests(unittest.TestCase):
             self.assertTrue(opts["ignoreerrors"])
             self.assertFalse(opts["noplaylist"])
             self.assertIn("%(playlist_index)03d - %(title)s.%(ext)s", opts["outtmpl"]["default"])
+            self.assertIn("Subtitles/%(playlist_index)03d", opts["outtmpl"]["subtitle"])
             self.assertTrue(opts['writesubtitles'])
             self.assertIn({'key': 'EmbedThumbnail', 'already_have_thumbnail': False}, opts["postprocessors"])
 
@@ -497,6 +498,8 @@ class DownloaderTests(unittest.TestCase):
             self.assertTrue(opts["ignoreerrors"])
             self.assertFalse(opts["noplaylist"])
             self.assertIn("%(channel)s/%(title)s.%(ext)s", opts["outtmpl"]["default"])
+            self.assertIn("%(channel)s/Subtitles/%(title)s", opts["outtmpl"]["subtitle"])
+            self.assertEqual(opts['paths']['subtitle'], video_dir)
             self.assertTrue(opts['writesubtitles'])
 
     def test_prune_history_removes_stale_entries_and_updates_archive_txt(self):
