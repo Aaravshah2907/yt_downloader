@@ -52,7 +52,13 @@ pyytdl --list-history --search-history "song title"
 pyytdl --list-history --json
 pyytdl --redownload --id VIDEO_ID --codec mp3 -q 320k
 pyytdl --redownload --path "/path/to/track.opus" --codec opus -q 128k
+pyytdl --redownload --id VIDEO_ID -q 1080p
 ```
+
+Tracked audio and video entries can be re-downloaded. Video entries accept
+`720p`, `1080p`, or `best`; audio entries accept a codec and bitrate. The CLI
+shows download progress, and the GUI reports percentage, speed, ETA, and the
+current operation as it runs.
 
 If an earlier MP3-to-Opus conversion left stale `.mp3` paths in history, repair only entries whose sibling `.opus` file exists:
 
@@ -78,6 +84,13 @@ History path repair runs automatically after library conversion and before histo
 is listed, redownloaded, or used for deletion. It changes only paths with an
 existing matching audio file and retains a timestamped archive backup before
 writing. `--repair-history` remains available for an explicit check or repair.
+
+History entries with an `unknown` media kind are checked against their stored
+paths and the media library. Existing files are classified from their extension;
+a unique exact title match can repair a stale path. Entries with no present file
+or unique match move into `deleted_history.json` with the reason
+`missing_media_during_history_reconciliation`. Both history files and archive
+indexes are backed up before reconciliation when those files already exist.
 
 Deletion first stages the media and related sidecars, then updates active JSON
 history, yt-dlp archive indexes, and matching MPD playlists. The active history
@@ -125,6 +138,14 @@ pyytdl --web --port 8080 --no-browser
 
 The GUI includes download controls for codec, bitrate, compact mode, PO tokens, MusicBrainz lookups, and alerts. Its History tab can re-download or delete an entry. Delete removes the entry from active history and indexes, cleans up unshared media and related files, and appends an audit record to `deleted_history.json`. The Commands tab lists terminal examples for the current CLI options, including `--list-deleted`.
 
+Video subtitles are downloaded in English when available and saved as SRT/VTT
+sidecars beneath `~/Documents/Personal/Yt-Videos/Subtitles/` (or the selected
+video output directory). To have VLC auto-detect them, add that `Subtitles`
+folder to VLC’s subtitle autodetection paths; subtitles remain separate files
+and can also be opened through VLC’s Subtitle menu. The GUI shows live progress
+for downloads, redownloads, and deletions, and its History tab has an Active and
+Deleted view.
+
 ## Code map
 
 | File | Responsibility |
@@ -152,5 +173,5 @@ For the focused conversion/history/API tests:
 python3.14 -m unittest \
   test_downloader.DownloaderTests.test_optimizer_retains_source_when_history_update_fails \
   test_downloader.DownloaderTests.test_lyrics_output_path_mirrors_mpdmusic_and_blocks_parent_escape \
-  test_downloader.DownloaderTests.test_web_redownload_rejects_video_entries_and_invalid_codecs
+  test_downloader.DownloaderTests.test_web_redownload_accepts_videos_and_rejects_invalid_audio_codecs
 ```

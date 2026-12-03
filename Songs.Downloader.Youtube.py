@@ -25,6 +25,7 @@ import urllib.error
 import importlib.util
 import contextlib
 import io
+import unicodedata
 from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs, quote
 
@@ -53,7 +54,8 @@ ARCHIVE_TXT_AUDIO = os.path.join(AUDIO_DIR, 'archive_audio.txt')
 ARCHIVE_TXT_VIDEO = os.path.join(VIDEO_DIR, 'archive_video.txt')
 LEGACY_ARCHIVE_TXT = os.path.join(AUDIO_DIR, 'archive.txt')
 HISTORY_SCHEMA_VERSION = 2
-MEDIA_EXTENSIONS = ('.mp3', '.mp4', '.m4a', '.webm', '.mkv', '.opus', '.wav')
+MEDIA_EXTENSIONS = ('.mp3', '.mp4', '.m4a', '.webm', '.mkv', '.opus', '.wav', '.mov', '.avi', '.m4v')
+VIDEO_EXTENSIONS = ('.mp4', '.webm', '.mkv', '.mov', '.avi', '.m4v')
 SIDECAR_EXTENSIONS = ('.info.json', '.jpg', '.webp', '.png', '.jpeg', '.description', '.srt', '.vtt')
 MIN_VALID_MEDIA_BYTES = 64 * 1024
 
@@ -195,12 +197,54 @@ def collect_delete_targets(paths):
         base, _ = os.path.splitext(expanded)
         for ext in MEDIA_EXTENSIONS:
             targets.add(base + ext)
+        if os.path.splitext(expanded)[1].lower() in VIDEO_EXTENSIONS:
+            targets.update(find_video_subtitle_sidecars(expanded))
 
     for media in list(targets):
         media_base, _ = os.path.splitext(media)
         for ext in SIDECAR_EXTENSIONS:
             targets.add(media_base + ext)
     return {p for p in targets if os.path.exists(p)}
+
+def find_video_subtitle_sidecars(media_path):
+    """Find SRT/VTT files in the dedicated Subtitles tree for one video."""
+    media_path = os.path.abspath(os.path.expanduser(media_path))
+    video_root = os.path.abspath(os.path.expanduser(VIDEO_DIR))
+    try:
+        under_video_root = os.path.commonpath((media_path, video_root)) == video_root
+    except ValueError:
+        under_video_root = False
+    if under_video_root:
+        relative_dir = os.path.relpath(os.path.dirname(media_path), video_root)
+        subtitle_dir = os.path.join(video_root, 'Subtitles', relative_dir) if relative_dir != '.' else os.path.join(video_root, 'Subtitles')
+        if not os.path.isdir(subtitle_dir):
+            return set()
+        stem = os.path.splitext(os.path.basename(media_path))[0]
+        return {
+            os.path.join(subtitle_dir, name) for name in os.listdir(subtitle_dir)
+            if name.startswith(stem + '.') and os.path.splitext(name)[1].lower() in ('.srt', '.vtt')
+        }
+
+    # Custom output directories are not necessarily under VIDEO_DIR. Keep the
+    # ancestor search bounded so unusual paths cannot turn deletion into a walk
+    # across the entire filesystem.
+    parent = os.path.dirname(media_path)
+    for _ in range(8):
+        subtitle_dir = os.path.join(parent, 'Subtitles')
+        if os.path.isdir(subtitle_dir):
+            relative_dir = os.path.relpath(os.path.dirname(media_path), parent)
+            candidate_dir = os.path.join(subtitle_dir, relative_dir) if relative_dir != '.' else subtitle_dir
+            if os.path.isdir(candidate_dir):
+                stem = os.path.splitext(os.path.basename(media_path))[0]
+                return {
+                    os.path.join(candidate_dir, name) for name in os.listdir(candidate_dir)
+                    if name.startswith(stem + '.') and os.path.splitext(name)[1].lower() in ('.srt', '.vtt')
+                }
+        next_parent = os.path.dirname(parent)
+        if next_parent == parent:
+            break
+        parent = next_parent
+    return set()
 
 def _normalize_entry(video_id, entry):
     if not isinstance(entry, dict):
@@ -733,7 +777,7 @@ def list_history(args=None):
             print(f"  primary: {item['primary_file']}")
 
 def list_deleted_history():
-    """Show the audit trail of entries removed with `--delete`."""
+    """Show deleted entries and history records auto-moved when media is missing."""
     try:
         deleted = load_deleted_history()
     except Exception as exc:
@@ -746,7 +790,8 @@ def list_deleted_history():
     print(f'Deleted history: {len(records)} entr(y/ies)')
     for record in reversed(records):
         entry = record.get('entry') or {}
-        print(f"- {record.get('video_id') or '(no ID)'} [{record.get('deleted_at', '')}] {entry.get('title') or '(untitled)'}")
+        reason = record.get('reason') or 'deleted'
+        print(f"- {record.get('video_id') or '(no ID)'} [{reason}] [{record.get('deleted_at', '')}] {entry.get('title') or '(untitled)'}")
         print(f"  removed files: {len(record.get('files_deleted', []))}; shared files retained: {len(record.get('shared_files', []))}")
     return True
 
@@ -761,7 +806,96 @@ def ensure_history_paths_repaired():
     # Keep machine-readable history output valid; repair diagnostics are not part
     # of the listing payload. The repair function raises on failed verification.
     with contextlib.redirect_stdout(io.StringIO()):
-        return optimizer.repair_history_archive(ARCHIVE_JSON, AUDIO_DIR)
+        result = optimizer.repair_history_archive(ARCHIVE_JSON, AUDIO_DIR)
+    reconcile_unknown_history_entries()
+    return result
+
+def _history_match_key(value):
+    value = unicodedata.normalize('NFKC', str(value or '')).casefold()
+    return ''.join(char for char in value if char.isalnum())
+
+def reconcile_unknown_history_entries():
+    """Classify unknown entries from existing files; audit entries with no file."""
+    history = load_archive(ARCHIVE_JSON)
+    entries = history.get('entries', {})
+    unknown = [(vid, entry) for vid, entry in entries.items()
+               if entry.get('media_kind') not in ('audio', 'video')]
+    if not unknown:
+        return {'classified': 0, 'moved': 0}
+
+    media_files = []
+    for root in (VIDEO_DIR, AUDIO_DIR):
+        if not os.path.isdir(root):
+            continue
+        for parent, _, names in os.walk(root):
+            for name in names:
+                if os.path.splitext(name)[1].lower() in MEDIA_EXTENSIONS:
+                    media_files.append(os.path.join(parent, name))
+    by_key = {}
+    for path in media_files:
+        stem = os.path.splitext(os.path.basename(path))[0]
+        stem = re.sub(r'^\s*\d+\s*[-_. ]+\s*', '', stem)
+        by_key.setdefault(_history_match_key(stem), []).append(path)
+
+    classified = 0
+    moved = []
+    for video_id, entry in unknown:
+        candidates = [entry.get('primary_file')] + list(entry.get('files') or [])
+        existing = list(dict.fromkeys(
+            os.path.abspath(os.path.expanduser(path)) for path in candidates
+            if isinstance(path, str) and os.path.isfile(os.path.expanduser(path))
+        ))
+        if not existing:
+            matches = by_key.get(_history_match_key(entry.get('title')), [])
+            if len(matches) == 1:
+                existing = matches
+        if existing:
+            selected = existing[0]
+            kind = 'video' if os.path.splitext(selected)[1].lower() in VIDEO_EXTENSIONS else 'audio'
+            entry['media_kind'] = kind
+            entry['files'] = existing
+            entry['primary_file'] = selected
+            classified += 1
+        else:
+            moved.append(video_id)
+
+    if not classified and not moved:
+        return {'classified': 0, 'moved': 0}
+
+    # Back up every mutable index before changing active or audit history.
+    metadata_paths = [ARCHIVE_JSON, DELETED_HISTORY_JSON, *get_archive_cleanup_paths(None)]
+    backups = {}
+    existed_before = {}
+    for path in dict.fromkeys(metadata_paths):
+        existed_before[path] = os.path.isfile(path)
+        backup = create_timestamped_backup(path)
+        if backup:
+            backups[path] = backup
+    try:
+        deleted = load_deleted_history()
+        now = datetime.now(timezone.utc).isoformat()
+        for video_id in moved:
+            entry = entries.pop(video_id)
+            deleted['entries'].append({
+                'video_id': video_id,
+                'deleted_at': now,
+                'reason': 'missing_media_during_history_reconciliation',
+                'entry': entry,
+                'files_deleted': [],
+                'shared_files': [],
+            })
+        save_archive(ARCHIVE_JSON, history)
+        if moved:
+            save_deleted_history(deleted)
+            remove_video_ids_from_archive_files(set(moved), media_kind=None, raise_errors=True)
+    except Exception:
+        for path, backup in backups.items():
+            shutil.copy2(backup, path)
+        for path, existed in existed_before.items():
+            if not existed and os.path.exists(path):
+                os.remove(path)
+        raise
+    return {'classified': classified, 'moved': len(moved)}
 
 def prune_history(args):
     history = load_archive(ARCHIVE_JSON)
@@ -1605,20 +1739,23 @@ def download_youtube(url, media_type, options=None):
     history_entries = history['entries']
     media_kind = 'audio' if media_type in [MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_AUDIO, "2", "4", "6"] else 'video'
     verbosity = (options or {}).get('verbosity', VERBOSITY_NORMAL)
+    force_redownload = bool((options or {}).get('force_redownload'))
 
     def progress_hook(d):
-        if verbosity == VERBOSITY_QUIET:
-            return
         status = d.get('status')
         if status == 'downloading':
             title = (d.get('info_dict') or {}).get('title', '')
-            title_part = f" {title[:40]}" if title else ''
-            downloaded = d.get('downloaded_bytes', 0)
+            downloaded = d.get('downloaded_bytes') or 0
             total = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
             speed = d.get('speed') or 0
             eta = d.get('eta') or 0
+            pct = min(downloaded / total * 100, 100) if total else None
+            update_progress_state('downloading', title=title, downloaded=downloaded,
+                                  total=total, speed=speed, eta=eta, percent=pct)
+            if verbosity == VERBOSITY_QUIET:
+                return
+            title_part = f" {title[:40]}" if title else ''
             if total:
-                pct = min(downloaded / total * 100, 100)
                 filled = int(pct / 5)   # 20-char bar
                 bar = '█' * filled + '░' * (20 - filled)
                 speed_str = f"{speed/1024/1024:.1f}MB/s" if speed >= 1024*1024 else (f"{speed/1024:.0f}KB/s" if speed else "?")
@@ -1628,6 +1765,11 @@ def download_youtube(url, media_type, options=None):
                 mb = downloaded / 1024 / 1024
                 print(f"\r  Downloading{title_part}… {mb:.1f}MB   ", end='', flush=True)
         elif status == 'finished':
+            title = (d.get('info_dict') or {}).get('title', '')
+            update_progress_state('processing', title=title, downloaded=0, total=0,
+                                  speed=0, eta=None, percent=None)
+            if verbosity == VERBOSITY_QUIET:
+                return
             # Clear the progress line; cleanup_hook will print the final message
             print(f"\r  {' ' * 70}\r", end='', flush=True)
         elif status == 'error':
@@ -1723,9 +1865,9 @@ def download_youtube(url, media_type, options=None):
         # For playlists and channels, continue with remaining entries.
         'ignoreerrors': media_type in [MEDIA_TYPE_PLAYLIST_VIDEO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_VIDEO, MEDIA_TYPE_CHANNEL_AUDIO, "3", "4", "5", "6"],
         'writethumbnail': True,
-        'overwrites': False,
+        'overwrites': force_redownload,
         # We still use the internal archive for speed, but our JSON will store the readable details
-        'download_archive': get_download_archive_path(media_kind),
+        'download_archive': None if force_redownload else get_download_archive_path(media_kind),
         'ignoreconfig': True,
         'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'referer': 'https://www.google.com/',
@@ -1734,10 +1876,10 @@ def download_youtube(url, media_type, options=None):
         'progress_hooks': [progress_hook],
         'nocheckcertificate': True,
         # For audio downloads, fetch YT subtitles (official/auto) as fallback for .lrc lyrics
-        'writesubtitles': media_kind == 'audio',
-        'writeautomaticsub': media_kind == 'audio',
+        'writesubtitles': media_kind == 'video',
+        'writeautomaticsub': media_kind == 'video',
         'subtitleslangs': ['en'],
-        'subtitlesformat': 'vtt/srt',
+        'subtitlesformat': 'srt/vtt/best',
         'postprocessors': [
             {'key': 'FFmpegMetadata', 'add_metadata': True},
             {'key': 'EmbedThumbnail', 'already_have_thumbnail': False},
@@ -1760,12 +1902,15 @@ def download_youtube(url, media_type, options=None):
         # Video download
         quality = normalize_quality_choice((options or {}).get('quality')) or '1080p'
         fmt = build_video_format_selector(quality)
+        video_template = os.path.join(
+            path_video,
+            '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s' if media_type == MEDIA_TYPE_PLAYLIST_VIDEO else '%(title)s.%(ext)s'
+        )
+        subtitle_template = '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(language)s.%(ext)s' if media_type == MEDIA_TYPE_PLAYLIST_VIDEO else '%(title)s.%(language)s.%(ext)s'
         ydl_opts.update({
             'format': fmt,
-            'outtmpl': os.path.join(
-                path_video,
-                '%(playlist_title)s/%(playlist_index)03d - %(title)s.%(ext)s' if media_type == MEDIA_TYPE_PLAYLIST_VIDEO else '%(title)s.%(ext)s'
-            ),
+            'outtmpl': {'default': video_template, 'subtitle': subtitle_template},
+            'paths': {'subtitle': os.path.join(path_video, 'Subtitles')},
             'merge_output_format': 'mp4',
             'noplaylist': media_type == MEDIA_TYPE_VIDEO,
         })
@@ -1775,7 +1920,11 @@ def download_youtube(url, media_type, options=None):
         fmt = build_video_format_selector(quality)
         ydl_opts.update({
             'format': fmt,
-            'outtmpl': os.path.join(path_video, '%(channel)s/%(title)s.%(ext)s'),
+            'outtmpl': {
+                'default': os.path.join(path_video, '%(channel)s/%(title)s.%(ext)s'),
+                'subtitle': '%(channel)s/%(title)s.%(language)s.%(ext)s',
+            },
+            'paths': {'subtitle': os.path.join(path_video, 'Subtitles')},
             'merge_output_format': 'mp4',
             'noplaylist': False,
         })
@@ -1860,8 +2009,55 @@ def download_youtube(url, media_type, options=None):
 GLOBAL_DOWNLOAD_STATE = {
     'status': 'idle',
     'message': 'Ready',
+    'operation': None,
+    'title': None,
+    'percent': None,
+    'downloaded_bytes': 0,
+    'total_bytes': 0,
+    'speed': None,
+    'eta': None,
 }
 GLOBAL_DOWNLOAD_LOCK = threading.Lock()
+
+def update_progress_state(status=None, title=None, downloaded=None, total=None,
+                          speed=None, eta=None, percent=None, message=None):
+    if GLOBAL_DOWNLOAD_STATE.get('status') != 'downloading':
+        return
+    if status:
+        GLOBAL_DOWNLOAD_STATE['phase'] = status
+    if title is not None:
+        GLOBAL_DOWNLOAD_STATE['title'] = title
+    if downloaded is not None:
+        GLOBAL_DOWNLOAD_STATE['downloaded_bytes'] = downloaded
+    if total is not None:
+        GLOBAL_DOWNLOAD_STATE['total_bytes'] = total
+    if speed is not None:
+        GLOBAL_DOWNLOAD_STATE['speed'] = speed
+    if eta is not None or status == 'processing':
+        GLOBAL_DOWNLOAD_STATE['eta'] = eta
+    if percent is not None or status == 'processing':
+        GLOBAL_DOWNLOAD_STATE['percent'] = round(percent, 1) if percent is not None else None
+    if status == 'processing':
+        GLOBAL_DOWNLOAD_STATE['speed'] = None
+    if message:
+        GLOBAL_DOWNLOAD_STATE['message'] = message
+
+def finish_web_operation(status, message):
+    GLOBAL_DOWNLOAD_STATE.update({
+        'status': status, 'message': message, 'phase': status,
+        'percent': None, 'speed': None, 'eta': None,
+    })
+
+def cli_progress(label, completed, total, final=False):
+    total = max(1, total)
+    percent = min(100, completed * 100 / total)
+    width = 24
+    filled = round(width * percent / 100)
+    line = f"{label}: [{'█' * filled}{'░' * (width - filled)}] {percent:5.1f}% ({completed}/{total})"
+    if sys.stdout.isatty():
+        print('\r' + line + ('\n' if final else ''), end='', flush=True)
+    else:
+        print(line)
 
 def begin_web_download(message):
     with GLOBAL_DOWNLOAD_LOCK:
@@ -1869,6 +2065,11 @@ def begin_web_download(message):
             return False
         GLOBAL_DOWNLOAD_STATE['status'] = 'downloading'
         GLOBAL_DOWNLOAD_STATE['message'] = message
+        GLOBAL_DOWNLOAD_STATE.update({
+            'operation': message.split(' ', 1)[0].rstrip('…'),
+            'phase': 'starting', 'title': None, 'percent': None,
+            'downloaded_bytes': 0, 'total_bytes': 0, 'speed': None, 'eta': None,
+        })
         return True
 
 INDEX_HTML = """<!DOCTYPE html>
@@ -1911,6 +2112,9 @@ button.btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .status-box.downloading { background: #075985; color: #e0f2fe; }
 .status-box.completed { background: #065f46; color: #d1fae5; }
 .status-box.error { background: #7f1d1d; color: #fee2e2; }
+.operation-progress { width: 100%; height: 8px; margin-top: 10px; accent-color: #38bdf8; }
+.history-view-btn { width: auto; padding: 7px 12px; margin: 0 8px 12px 0; }
+.history-view-btn.active { background: #0284c7; border-color: #0284c7; }
 .preview-card { display: flex; gap: 16px; background: #0a0f1d; padding: 16px; border-radius: 8px; border: 1px solid var(--card-border); margin-top: 16px; }
 .preview-thumb { width: 140px; height: 80px; object-fit: cover; border-radius: 6px; background: #1e293b; }
 .preview-info h3 { font-size: 1rem; margin-bottom: 6px; }
@@ -2001,6 +2205,7 @@ th { color: var(--muted); font-weight: 600; }
     </div>
 
     <button class="btn" id="dl-btn" onclick="startDownload()">Start Download</button>
+    <p class="hint">Video subtitles (English when available) are saved under the video folder’s <code>Subtitles</code> directory as VLC-compatible SRT/VTT sidecars.</p>
     <div id="dl-status" class="status-box"></div>
   </div>
 
@@ -2019,9 +2224,12 @@ th { color: var(--muted); font-weight: 600; }
   </div>
 
   <div id="tab-history" class="card" style="display:none">
+    <button class="btn active history-view-btn" id="active-history-btn" onclick="showHistoryView('active')">Active history</button>
+    <button class="btn history-view-btn" id="deleted-history-btn" onclick="showHistoryView('deleted')">Deleted</button>
     <div class="row">
       <div><label for="hist-codec">Redownload codec:</label><select id="hist-codec"><option value="opus">Opus</option><option value="mp3">MP3</option><option value="m4a">M4A</option></select></div>
       <div><label for="hist-quality">Redownload bitrate:</label><select id="hist-quality"><option>128k</option><option>192k</option><option>256k</option><option>320k</option></select></div>
+      <div><label for="hist-video-quality">Video quality:</label><select id="hist-video-quality"><option>1080p</option><option>720p</option><option>best</option></select></div>
     </div>
     <label class="check-label" style="margin-bottom:14px"><input id="hist-compact" type="checkbox" checked> Compact audio and cover art</label>
     <input type="text" id="hist-search" oninput="filterHistory()" placeholder="Search history by title or ID...">
@@ -2056,9 +2264,9 @@ th { color: var(--muted); font-weight: 600; }
     <div class="command-list">
       <div class="command-item"><code>pyytdl -a &lt;url&gt; [--codec opus|mp3|m4a] [-q 128k|192k|256k|320k]</code><span>Download audio. Opus compact mode is the default.</span></div>
       <div class="command-item"><code>pyytdl -a --no-compact &lt;url&gt; [--codec mp3|m4a]</code><span>Disable compact cover scaling and choose a larger audio format.</span></div>
-      <div class="command-item"><code>pyytdl -v [-q 720p|1080p|best] &lt;url&gt;</code><span>Download a video at the selected resolution.</span></div>
+      <div class="command-item"><code>pyytdl -v [-q 720p|1080p|best] &lt;url&gt;</code><span>Download a video and English subtitles when available; subtitles go under the Subtitles folder.</span></div>
       <div class="command-item"><code>pyytdl -a &lt;url&gt; [--po-token &lt;client.context+token&gt; | --auto-po-token] [--no-musicbrainz] [--no-alerts]</code><span>Use YouTube PO tokens, skip online tag lookup, or suppress alerts.</span></div>
-      <div class="command-item"><code>pyytdl --redownload [--path &lt;file&gt; | --id &lt;id&gt;] [--codec opus|mp3|m4a] [-q &lt;bitrate&gt;] [--no-compact]</code><span>Retry a tracked download using a different format or bitrate.</span></div>
+      <div class="command-item"><code>pyytdl --redownload [--path &lt;file&gt; | --id &lt;id&gt;] [--codec opus|mp3|m4a] [-q &lt;bitrate|720p|1080p|best&gt;] [--no-compact]</code><span>Retry a tracked audio or video file. Existing files are backed up before overwrite.</span></div>
       <div class="command-item"><code>pyytdl --list-history [--filter audio|video|present|missing] [--search-history &lt;text&gt;] [--json]</code><span>Inspect active tracked files and find missing or problematic entries.</span></div>
       <div class="command-item"><code>pyytdl --list-deleted</code><span>Review deletion audit records retained separately from active history.</span></div>
       <div class="command-item"><code>pyytdl --redownload-cover [--timestamp 01:23] --path &lt;file&gt;</code><span>Replace cover art from the YouTube thumbnail or a video frame.</span></div>
@@ -2169,17 +2377,14 @@ function pollStatus(statusId, buttonId) {
       const res = await fetch('/api/status');
       const data = await res.json();
       if (data.status === 'downloading') {
-        status.className = 'status-box show downloading';
-        status.textContent = data.message;
+        renderOperationStatus(status, data);
       } else if (data.status === 'completed') {
-        status.className = 'status-box show completed';
-        status.textContent = '✓ ' + data.message;
+        renderOperationStatus(status, {...data, message: '✓ ' + data.message});
         if (btn) btn.disabled = false;
         clearInterval(interval);
         if (statusId === 'hist-status') loadHistory();
       } else if (data.status === 'error') {
-        status.className = 'status-box show error';
-        status.textContent = '✗ ' + data.message;
+        renderOperationStatus(status, {...data, message: '✗ ' + data.message});
         if (btn) btn.disabled = false;
         clearInterval(interval);
       }
@@ -2221,15 +2426,40 @@ async function inspectUrl() {
 }
 
 let historyCache = [];
+let historyView = 'active';
 async function loadHistory() {
   const tbody = document.getElementById('hist-tbody');
   try {
-    const res = await fetch('/api/history');
+    const res = await fetch(historyView === 'deleted' ? '/api/deleted' : '/api/history');
     historyCache = await res.json();
-    renderHistory(historyCache);
+    if (historyView === 'deleted') renderDeletedHistory(historyCache);
+    else renderHistory(historyCache);
   } catch (err) {
     tbody.innerHTML = '<tr><td colspan="6" style="color:var(--danger)">Failed to load history</td></tr>';
   }
+}
+
+function showHistoryView(view) {
+  historyView = view;
+  document.getElementById('active-history-btn').classList.toggle('active', view === 'active');
+  document.getElementById('deleted-history-btn').classList.toggle('active', view === 'deleted');
+  document.getElementById('hist-search').placeholder = view === 'deleted' ? 'Search deleted entries by title or ID...' : 'Search history by title or ID...';
+  loadHistory();
+}
+
+function renderDeletedHistory(items) {
+  const tbody = document.getElementById('hist-tbody');
+  if (!items.length) {
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted)">No deleted entries</td></tr>';
+    return;
+  }
+  tbody.replaceChildren(...items.map(i => {
+    const row = document.createElement('tr');
+    const values = [i.video_id, i.media_kind || 'unknown', i.reason || 'deleted', i.title || '(untitled)', (i.deleted_at || '').slice(0, 10)];
+    for (const value of values) { const cell = document.createElement('td'); cell.textContent = value || ''; row.append(cell); }
+    const actionCell = document.createElement('td'); actionCell.textContent = 'Kept in deleted history'; row.append(actionCell);
+    return row;
+  }));
 }
 
 function renderHistory(items) {
@@ -2246,9 +2476,9 @@ function renderHistory(items) {
     const title = document.createElement('span'); title.textContent = i.title || '(untitled)';
     const date = document.createElement('span'); date.textContent = (i.downloaded_at || '').substring(0, 10);
     const action = document.createElement('button'); action.className = 'btn'; action.style.cssText = 'width:auto;padding:6px 10px;font-size:.8rem';
-    action.textContent = 'Redownload'; action.disabled = i.media_kind !== 'audio';
-    if (action.disabled) action.title = 'History redownload is available for audio entries';
-    action.addEventListener('click', () => redownloadHistory(i.video_id));
+    action.textContent = 'Redownload'; action.disabled = false;
+    action.title = `Redownload ${i.media_kind || 'unknown'} entry`;
+    action.addEventListener('click', () => redownloadHistory(i.video_id, i.media_kind));
     const remove = document.createElement('button'); remove.className = 'btn danger-btn'; remove.style.cssText = 'width:auto;padding:6px 10px;font-size:.8rem';
     remove.textContent = 'Delete'; remove.title = 'Delete media and remove it from active history';
     remove.addEventListener('click', () => deleteHistory(i.video_id, i.title));
@@ -2258,12 +2488,13 @@ function renderHistory(items) {
   }));
 }
 
-async function redownloadHistory(videoId) {
-  if (!confirm('Redownload this tracked audio file?')) return;
+async function redownloadHistory(videoId, mediaKind) {
+  if (!confirm(`Redownload this tracked ${mediaKind || 'media'} file?`)) return;
   const status = document.getElementById('hist-status');
   status.className = 'status-box show downloading'; status.textContent = 'Starting redownload...';
   try {
-    const res = await fetch('/api/redownload', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({video_id: videoId, codec: document.getElementById('hist-codec').value, quality: document.getElementById('hist-quality').value, compact: document.getElementById('hist-compact').checked}) });
+    const isVideo = mediaKind === 'video';
+    const res = await fetch('/api/redownload', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({video_id: videoId, codec: document.getElementById('hist-codec').value, quality: isVideo ? document.getElementById('hist-video-quality').value : document.getElementById('hist-quality').value, compact: document.getElementById('hist-compact').checked}) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Could not start redownload');
     status.className = 'status-box show downloading'; status.textContent = data.message || 'Redownload started';
@@ -2291,7 +2522,32 @@ async function deleteHistory(videoId, title) {
 function filterHistory() {
   const q = document.getElementById('hist-search').value.toLowerCase();
   const filtered = historyCache.filter(i => (i.title || '').toLowerCase().includes(q) || (i.video_id || '').toLowerCase().includes(q));
-  renderHistory(filtered);
+  if (historyView === 'deleted') renderDeletedHistory(filtered);
+  else renderHistory(filtered);
+}
+
+function renderOperationStatus(status, data) {
+  status.className = `status-box show ${data.status === 'error' ? 'error' : data.status === 'completed' ? 'completed' : 'downloading'}`;
+  const message = document.createElement('div');
+  const details = [];
+  if (data.phase && !['downloading', 'processing', 'completed', 'error'].includes(data.phase)) details.push(data.phase);
+  if (data.percent !== null && data.percent !== undefined) details.push(`${Number(data.percent).toFixed(1)}%`);
+  if (data.downloaded_bytes) {
+    const downloaded = (data.downloaded_bytes / 1024 / 1024).toFixed(1);
+    const total = data.total_bytes ? ` / ${(data.total_bytes / 1024 / 1024).toFixed(1)} MB` : ' MB';
+    details.push(`${downloaded}${total}`);
+  }
+  if (data.title) details.push(data.title);
+  if (data.speed) details.push(`${(data.speed / 1024 / 1024).toFixed(1)} MB/s`);
+  if (data.eta) details.push(`ETA ${data.eta}s`);
+  message.textContent = [data.message || 'Working...', ...details].join(' · ');
+  status.replaceChildren(message);
+  if (data.status === 'downloading') {
+    const progress = document.createElement('progress');
+    progress.className = 'operation-progress'; progress.max = 100;
+    if (data.percent !== null && data.percent !== undefined) progress.value = data.percent;
+    status.append(progress);
+  }
 }
 
 async function loadDoctor() {
@@ -2356,6 +2612,22 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
                     'primary_file': primary_file,
                     'downloaded_at': entry.get('downloaded_at'),
                     'webpage_url': entry.get('webpage_url'),
+                })
+            self.send_json(items)
+            return
+
+        if parsed.path == '/api/deleted':
+            deleted = load_deleted_history().get('entries', [])
+            items = []
+            for record in reversed(deleted):
+                entry = record.get('entry') or {}
+                items.append({
+                    'video_id': record.get('video_id'),
+                    'title': entry.get('title') or '(untitled)',
+                    'media_kind': entry.get('media_kind') or infer_entry_media_kind(entry) or 'unknown',
+                    'deleted_at': record.get('deleted_at'),
+                    'reason': record.get('reason') or 'deleted',
+                    'primary_file': entry.get('primary_file'),
                 })
             self.send_json(items)
             return
@@ -2481,14 +2753,11 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
                         else:
                             os.environ['YTDL_NO_ALERTS'] = old_no_alerts
                     if success is not False:
-                        GLOBAL_DOWNLOAD_STATE['status'] = 'completed'
-                        GLOBAL_DOWNLOAD_STATE['message'] = 'Download finished successfully!'
+                        finish_web_operation('completed', 'Download finished successfully!')
                     else:
-                        GLOBAL_DOWNLOAD_STATE['status'] = 'error'
-                        GLOBAL_DOWNLOAD_STATE['message'] = 'Download failed.'
+                        finish_web_operation('error', 'Download failed.')
                 except Exception as e:
-                    GLOBAL_DOWNLOAD_STATE['status'] = 'error'
-                    GLOBAL_DOWNLOAD_STATE['message'] = f'Error: {e}'
+                    finish_web_operation('error', f'Error: {e}')
 
             t = threading.Thread(target=worker, daemon=True)
             t.start()
@@ -2504,18 +2773,21 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             if not entry:
                 self.send_json({'error': 'History entry not found'}, status=404)
                 return
-            if (entry.get('media_kind') or 'audio') != 'audio':
-                self.send_json({'error': 'History redownload currently supports audio entries only'}, status=400)
+            media_kind = entry.get('media_kind') or infer_entry_media_kind(entry) or 'audio'
+            if media_kind == 'video':
+                quality = normalize_quality_choice(payload.get('quality') or '1080p')
+                codec = 'opus'
+                compact = False
+            else:
+                codec = payload.get('codec', 'opus')
+                if codec not in AUDIO_CODECS:
+                    self.send_json({'error': 'Unsupported audio codec'}, status=400)
+                    return
+                quality = normalize_audio_quality_choice(payload.get('quality') or '128k')
+                compact = bool(payload.get('compact', True))
+            if quality not in ('720p', '1080p', 'best', '128', '192', '256', '320'):
+                self.send_json({'error': 'Unsupported quality'}, status=400)
                 return
-            codec = payload.get('codec', 'opus')
-            if codec not in AUDIO_CODECS:
-                self.send_json({'error': 'Unsupported audio codec'}, status=400)
-                return
-            quality = normalize_audio_quality_choice(payload.get('quality') or '128k')
-            if quality not in ('128', '192', '256', '320', 'best'):
-                self.send_json({'error': 'Unsupported audio bitrate'}, status=400)
-                return
-            compact = bool(payload.get('compact', True))
             if not begin_web_download(f'Redownloading {video_id}...'):
                 self.send_json({'error': 'Another download is already in progress'}, status=409)
                 return
@@ -2523,11 +2795,9 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             def worker():
                 try:
                     success = redownload_tracked(video_id=video_id, options={'quality': quality, 'codec': codec, 'compact': compact, 'verbosity': VERBOSITY_NORMAL})
-                    GLOBAL_DOWNLOAD_STATE['status'] = 'completed' if success else 'error'
-                    GLOBAL_DOWNLOAD_STATE['message'] = 'Redownload finished successfully!' if success else 'Redownload failed.'
+                    finish_web_operation('completed' if success else 'error', 'Redownload finished successfully!' if success else 'Redownload failed.')
                 except Exception as e:
-                    GLOBAL_DOWNLOAD_STATE['status'] = 'error'
-                    GLOBAL_DOWNLOAD_STATE['message'] = f'Error: {e}'
+                    finish_web_operation('error', f'Error: {e}')
 
             threading.Thread(target=worker, daemon=True).start()
             self.send_json({'message': 'Redownload started', 'video_id': video_id})
@@ -2552,11 +2822,9 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
                         'dry_run': False,
                     })()
                     success = delete_entry(args)
-                    GLOBAL_DOWNLOAD_STATE['status'] = 'completed' if success else 'error'
-                    GLOBAL_DOWNLOAD_STATE['message'] = 'Deletion completed.' if success else 'Deletion failed.'
+                    finish_web_operation('completed' if success else 'error', 'Deletion completed.' if success else 'Deletion failed.')
                 except Exception as exc:
-                    GLOBAL_DOWNLOAD_STATE['status'] = 'error'
-                    GLOBAL_DOWNLOAD_STATE['message'] = f'Error: {exc}'
+                    finish_web_operation('error', f'Error: {exc}')
 
             threading.Thread(target=worker, daemon=True).start()
             self.send_json({'message': 'Deletion started', 'video_id': video_id})
@@ -2597,7 +2865,7 @@ def parse_args(args=None):
             "Examples & shortcuts:\n"
             "  pyytdl -a <url>                                  Download 128k Opus + 600x600 art (default)\n"
             "  pyytdl -a --no-compact <url>                     Download 320k MP3 + full-res square art\n"
-            "  pyytdl --redownload [--path <file> | --id <id>]  Redownload a tracked file via history\n"
+            "  pyytdl --redownload [--path <file> | --id <id>]  Redownload tracked audio or video (with backup)\n"
             "  pyytdl --list-deleted                           List removed entries kept in deleted_history.json\n"
             "  pyytdl --redownload-cover [--timestamp 01:23]    Replace cover art (thumbnail or video frame)\n"
             "  pyytdl --edit-metadata                           Pick track in yazi and edit tags in nvim\n"
@@ -2609,7 +2877,7 @@ def parse_args(args=None):
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument('-a', '--audio', action='store_true', help='Download single track audio (MP3 with embedded cover art)')
-    group.add_argument('-v', '--video', action='store_true', help='Download single video (MP4 with embedded cover art metadata)')
+    group.add_argument('-v', '--video', action='store_true', help='Download single video (MP4 with English subtitles when available)')
     parser.add_argument('-p', '--playlist', action='store_true', help='Treat URL as a playlist (downloads all tracks/videos into a playlist folder)')
     parser.add_argument('-c', '--channel', action='store_true', help='Treat URL as a channel or user page (downloads all videos/audio into a channel-named folder)')
     parser.add_argument('-b', '--batch-file', help='Path to a text file containing YouTube URLs (one per line) for batch download')
@@ -2654,7 +2922,7 @@ def parse_args(args=None):
     maintenance_group.add_argument('--review-metadata', '--fix-metadata', dest='review_metadata', action='store_true', help='Retry MusicBrainz lookups on unresolved tracks and manually fix remaining tags')
     maintenance_group.add_argument('--edit-metadata', dest='edit_metadata', action='store_true', help='Pick a file with yazi, edit metadata in nvim with original reference, and apply via ffmpeg')
     maintenance_group.add_argument('--backfill-tags', dest='backfill_tags', action='store_true', help='Backfill missing genre and comment tags for existing Yt-Music files')
-    maintenance_group.add_argument('--redownload', dest='redownload', action='store_true', help='Redownload a tracked file via download_history.json (supports --no-compact / --codec / -q)')
+    maintenance_group.add_argument('--redownload', dest='redownload', action='store_true', help='Redownload tracked audio or video via history (supports audio codec/bitrate or video resolution)')
     maintenance_group.add_argument('--redownload-cover', dest='redownload_cover', action='store_true', help='Redownload cover art for a tracked file (thumbnail default, or frame at --timestamp)')
     maintenance_group.add_argument('--optimize-library', dest='optimize_library', action='store_true', help='Shrink existing MP3s to 128k Opus + 600x600 cover art (supports --dry-run)')
     maintenance_group.add_argument('--repair-history', dest='repair_history', action='store_true', help='Repair stale MP3/M4A history paths when the matching Opus file exists (supports --dry-run)')
@@ -2735,6 +3003,22 @@ def _pick_audio_file():
     return target
 
 
+def infer_entry_media_kind(entry):
+    if not isinstance(entry, dict):
+        return None
+    kind = entry.get('media_kind')
+    if kind in ('audio', 'video'):
+        return kind
+    paths = [entry.get('primary_file')] + list(entry.get('files') or [])
+    for path in paths:
+        if isinstance(path, str):
+            ext = os.path.splitext(path)[1].lower()
+            if ext in VIDEO_EXTENSIONS:
+                return 'video'
+            if ext in MEDIA_EXTENSIONS:
+                return 'audio'
+    return None
+
 def redownload_tracked(target=None, video_id=None, options=None):
     ensure_history_paths_repaired()
     history = load_archive(ARCHIVE_JSON)
@@ -2752,10 +3036,47 @@ def redownload_tracked(target=None, video_id=None, options=None):
     if not vid or not entry:
         print('Track not found in download_history.json; only files downloaded by pyytdl are supported.', file=sys.stderr)
         return False
-    media_kind = entry.get('media_kind') or 'audio'
+    media_kind = infer_entry_media_kind(entry) or 'audio'
     media_type = MEDIA_TYPE_VIDEO if media_kind == 'video' else MEDIA_TYPE_AUDIO
-    source_url = entry.get('url') or f'https://www.youtube.com/watch?v={vid}'
-    return bool(download_youtube(source_url, media_type, options))
+    source_url = entry.get('webpage_url') or entry.get('url') or f'https://www.youtube.com/watch?v={vid}'
+    redownload_options = dict(options or {})
+    redownload_options['force_redownload'] = True
+    primary_file = entry.get('primary_file')
+    if not redownload_options.get('output_dir') and isinstance(primary_file, str):
+        redownload_options['output_dir'] = os.path.dirname(os.path.expanduser(primary_file))
+    backups = []
+    update_progress_state(status='backup', message='Backing up existing media before redownload')
+    print('Backing up existing media before redownload...')
+    paths = [primary_file] + list(entry.get('files') or [])
+    media_backups = {os.path.expanduser(path) for path in paths if isinstance(path, str)}
+    sidecar_backups = {
+        path for path in collect_delete_targets(paths)
+        if os.path.splitext(path)[1].lower() in SIDECAR_EXTENSIONS
+    }
+    try:
+        for path in sorted(media_backups | sidecar_backups):
+            backup = create_timestamped_backup(path)
+            if backup:
+                backups.append((os.path.expanduser(path), backup))
+    except OSError as exc:
+        print(f'Could not back up existing media before redownload: {exc}', file=sys.stderr)
+        return False
+    if backups:
+        print('Redownload backups retained: ' + ', '.join(backup for _, backup in backups))
+    try:
+        success = bool(download_youtube(source_url, media_type, redownload_options))
+    except Exception:
+        success = False
+        raise
+    finally:
+        if 'success' in locals() and not success:
+            for original, backup in backups:
+                try:
+                    shutil.copy2(backup, original)
+                    print(f'Restored original media after failed redownload: {original}', file=sys.stderr)
+                except OSError as exc:
+                    print(f'Could not restore {original} from backup {backup}: {exc}', file=sys.stderr)
+    return success
 
 
 def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=input):
@@ -2926,24 +3247,35 @@ def delete_entry(args):
     backups = {}
     staging = []
     try:
+        update_progress_state(status='backup', message='Backing up history and indexes')
         for path in metadata_paths:
             backup = create_timestamped_backup(path)
             if backup:
                 backups[path] = backup
 
         # Stage media in same-directory temp folders so a failed metadata update can roll it back.
-        for target in files_to_stage:
+        update_progress_state(status='staging', message='Staging files for deletion')
+        total_steps = max(1, len(files_to_stage) + 3)
+        cli_progress('Delete', 0, total_steps)
+        for index, target in enumerate(files_to_stage, 1):
             parent = os.path.dirname(target) or '.'
             stage_dir = tempfile.mkdtemp(prefix='.pyytdl-delete-', dir=parent)
             staged_path = os.path.join(stage_dir, os.path.basename(target))
             staging.append((target, staged_path, stage_dir))
             os.replace(target, staged_path)
+            cli_progress('Delete', index, total_steps)
+            update_progress_state(status='staging', percent=index * 100 / total_steps,
+                                  message=f'Staged {index} of {len(files_to_stage)} files')
 
+        update_progress_state(status='history', percent=(len(files_to_stage) + 1) * 100 / total_steps,
+                              message='Updating active and deleted history')
         save_deleted_history(deleted_history)
         del entries[video_id]
         save_archive(ARCHIVE_JSON, history)
         remove_video_ids_from_archive_files({video_id}, media_kind=None, raise_errors=True)
         update_mpd_playlists_for_deleted_files(file_paths)
+        cli_progress('Delete', total_steps, total_steps, final=True)
+        update_progress_state(status='complete', percent=100, message='Deletion metadata updated')
     except Exception as exc:
         for path, backup in backups.items():
             try:
@@ -3046,6 +3378,8 @@ def main(argv=None):
         if getattr(args, 'dry_run', False):
             cmd.append('--dry-run')
         res = subprocess.run(cmd)
+        if res.returncode == 0 and not getattr(args, 'dry_run', False):
+            ensure_history_paths_repaired()
         return res.returncode
     if getattr(args, 'repair_history', False):
         script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'optimize_library.py')
@@ -3053,6 +3387,8 @@ def main(argv=None):
         if getattr(args, 'dry_run', False):
             cmd.append('--dry-run')
         res = subprocess.run(cmd)
+        if res.returncode == 0 and not getattr(args, 'dry_run', False):
+            ensure_history_paths_repaired()
         return res.returncode
     if getattr(args, 'sync_lyrics', False):
         script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sync_lyrics.py')

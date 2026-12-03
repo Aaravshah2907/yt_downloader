@@ -198,7 +198,8 @@ class DownloaderTests(unittest.TestCase):
             self.assertEqual(opts["retries"], 10)
             self.assertEqual(opts["fragment_retries"], 10)
             self.assertTrue(opts["writethumbnail"])
-            self.assertFalse(opts["writesubtitles"])
+            self.assertTrue(opts["writesubtitles"])
+            self.assertTrue(opts["writeautomaticsub"])
 
     def test_download_youtube_without_po_token_uses_default_clients(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -451,7 +452,8 @@ class DownloaderTests(unittest.TestCase):
             opts = captured["opts"]
             self.assertTrue(opts["ignoreerrors"])
             self.assertFalse(opts["noplaylist"])
-            self.assertIn("%(playlist_index)03d - %(title)s.%(ext)s", opts["outtmpl"])
+            self.assertIn("%(playlist_index)03d - %(title)s.%(ext)s", opts["outtmpl"]["default"])
+            self.assertTrue(opts['writesubtitles'])
             self.assertIn({'key': 'EmbedThumbnail', 'already_have_thumbnail': False}, opts["postprocessors"])
 
     def test_download_youtube_channel(self):
@@ -494,7 +496,8 @@ class DownloaderTests(unittest.TestCase):
             opts = captured["opts"]
             self.assertTrue(opts["ignoreerrors"])
             self.assertFalse(opts["noplaylist"])
-            self.assertIn("%(channel)s/%(title)s.%(ext)s", opts["outtmpl"])
+            self.assertIn("%(channel)s/%(title)s.%(ext)s", opts["outtmpl"]["default"])
+            self.assertTrue(opts['writesubtitles'])
 
     def test_prune_history_removes_stale_entries_and_updates_archive_txt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -651,13 +654,15 @@ class DownloaderTests(unittest.TestCase):
             archive_json = os.path.join(tmp, "download_history.json")
             deleted_json = os.path.join(tmp, "deleted_history.json")
             archive_txt = os.path.join(tmp, "archive_audio.txt")
-            media_file = os.path.join(tmp, "track.mp3")
+            media_file = os.path.join(tmp, "track.mp4")
             sidecar = os.path.join(tmp, "track.jpg")
-            for path in (media_file, sidecar):
+            subtitle = os.path.join(tmp, 'Subtitles', 'track.en.srt')
+            os.makedirs(os.path.dirname(subtitle))
+            for path in (media_file, sidecar, subtitle):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write("data")
             SCRIPT.save_archive(archive_json, {"schema_version": SCRIPT.HISTORY_SCHEMA_VERSION, "entries": {
-                "vid1": {"video_id": "vid1", "title": "Song", "media_kind": "audio",
+                "vid1": {"video_id": "vid1", "title": "Song", "media_kind": "video",
                          "primary_file": media_file, "files": [media_file]}
             }})
             with open(archive_txt, "w", encoding="utf-8") as f:
@@ -668,11 +673,13 @@ class DownloaderTests(unittest.TestCase):
                  patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", archive_txt), \
                  patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", os.path.join(tmp, "archive_video.txt")), \
                  patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", os.path.join(tmp, "archive.txt")), \
+                 patch.object(SCRIPT, "VIDEO_DIR", tmp), \
                  patch.object(SCRIPT, "MPD_PLAYLIST_DIR", os.path.join(tmp, "playlists")), \
                  patch.object(SCRIPT, "_refresh_mpd_database"):
                 self.assertTrue(SCRIPT.delete_entry(args))
             self.assertFalse(os.path.exists(media_file))
             self.assertFalse(os.path.exists(sidecar))
+            self.assertFalse(os.path.exists(subtitle))
             self.assertNotIn("vid1", SCRIPT.load_archive(archive_json)["entries"])
             deleted = SCRIPT.load_deleted_history(deleted_json)
             self.assertEqual(deleted["entries"][0]["video_id"], "vid1")
@@ -944,7 +951,7 @@ class DownloaderTests(unittest.TestCase):
                 self.assertEqual(response["data"]["video_id"], "audio1")
                 delete.assert_called_once()
 
-    def test_web_redownload_rejects_video_entries_and_invalid_codecs(self):
+    def test_web_redownload_accepts_videos_and_rejects_invalid_audio_codecs(self):
         import io
         with tempfile.TemporaryDirectory() as tmp:
             archive = os.path.join(tmp, "download_history.json")
@@ -964,12 +971,89 @@ class DownloaderTests(unittest.TestCase):
                 handler.do_POST()
                 return response
 
-            with patch.object(SCRIPT, "ARCHIVE_JSON", archive):
+            class ThreadStub:
+                def __init__(self, target, daemon): self.target = target
+                def start(self): self.target()
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive), \
+                 patch.object(SCRIPT, "begin_web_download", return_value=True), \
+                 patch.object(SCRIPT.threading, "Thread", ThreadStub), \
+                 patch.object(SCRIPT, "redownload_tracked", return_value=True) as redownload:
                 video_response = post({"video_id": "video1"})
                 codec_response = post({"video_id": "audio1", "codec": "wav"})
-            self.assertEqual(video_response["status"], 400)
+            self.assertEqual(video_response["status"], 200)
+            self.assertEqual(redownload.call_args.kwargs['options']['quality'], '1080p')
             self.assertEqual(codec_response["status"], 400)
             self.assertNotEqual(SCRIPT.GLOBAL_DOWNLOAD_STATE["status"], "downloading")
+
+    def test_unknown_history_reconciliation_classifies_present_and_audits_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_root = os.path.join(tmp, 'audio')
+            video_root = os.path.join(tmp, 'video')
+            os.makedirs(audio_root); os.makedirs(video_root)
+            present = os.path.join(video_root, 'Known Video.mp4')
+            with open(present, 'wb') as f: f.write(b'video')
+            archive = os.path.join(audio_root, 'download_history.json')
+            deleted = os.path.join(audio_root, 'deleted_history.json')
+            SCRIPT.save_archive(archive, {'entries': {
+                'present': {'title': 'Known Video', 'media_kind': None, 'primary_file': present, 'files': [present]},
+                'missing': {'title': 'Missing Video', 'media_kind': None, 'primary_file': os.path.join(video_root, 'gone.mp4'), 'files': [os.path.join(video_root, 'gone.mp4')]},
+            }})
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'DELETED_HISTORY_JSON', deleted), \
+                 patch.object(SCRIPT, 'VIDEO_DIR', video_root), \
+                 patch.object(SCRIPT, 'AUDIO_DIR', audio_root), \
+                 patch.object(SCRIPT, 'ARCHIVE_TXT_AUDIO', os.path.join(audio_root, 'archive_audio.txt')), \
+                 patch.object(SCRIPT, 'ARCHIVE_TXT_VIDEO', os.path.join(video_root, 'archive_video.txt')), \
+                 patch.object(SCRIPT, 'LEGACY_ARCHIVE_TXT', os.path.join(audio_root, 'archive.txt')):
+                result = SCRIPT.reconcile_unknown_history_entries()
+            current = SCRIPT.load_archive(archive)['entries']
+            self.assertEqual(current['present']['media_kind'], 'video')
+            self.assertNotIn('missing', current)
+            self.assertEqual(result, {'classified': 1, 'moved': 1})
+            tombstones = SCRIPT.load_deleted_history(deleted)['entries']
+            self.assertEqual(tombstones[0]['video_id'], 'missing')
+
+    def test_video_download_enables_subtitles_in_dedicated_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            captured = {}
+            class FakeYDL:
+                def __init__(self, options): captured['options'] = options
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def download(self, urls): captured['urls'] = urls
+            archive = os.path.join(tmp, 'download_history.json')
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'VIDEO_DIR', os.path.join(tmp, 'videos')), \
+                 patch.object(SCRIPT, 'AUDIO_DIR', os.path.join(tmp, 'audio')), \
+                 patch.object(SCRIPT, 'check_ffmpeg_available', return_value=True), \
+                 patch.object(SCRIPT.yt_dlp, 'YoutubeDL', FakeYDL), \
+                 patch.object(SCRIPT, 'send_alert_notification', return_value=True):
+                self.assertTrue(SCRIPT.download_youtube('https://youtu.be/vid123', SCRIPT.MEDIA_TYPE_VIDEO, {'verbosity': SCRIPT.VERBOSITY_QUIET, 'force_redownload': True}))
+            options = captured['options']
+            self.assertTrue(options['writesubtitles'])
+            self.assertTrue(options['writeautomaticsub'])
+            self.assertEqual(options['paths']['subtitle'], os.path.join(tmp, 'videos', 'Subtitles'))
+            self.assertIn('subtitle', options['outtmpl'])
+            self.assertTrue(options['overwrites'])
+            self.assertIsNone(options['download_archive'])
+
+    def test_gui_deleted_view_returns_tombstone_summaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            deleted = os.path.join(tmp, 'deleted_history.json')
+            SCRIPT.save_deleted_history({'schema_version': 1, 'entries': [{
+                'video_id': 'old1', 'deleted_at': '2026-12-03T10:00:00Z',
+                'reason': 'missing_media_during_history_reconciliation',
+                'entry': {'title': 'Old video', 'media_kind': None, 'primary_file': '/missing/old.mp4'},
+            }]}, deleted)
+            response = {}
+            handler = object.__new__(SCRIPT.WebUIHandler)
+            handler.path = '/api/deleted'
+            handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+            with patch.object(SCRIPT, 'DELETED_HISTORY_JSON', deleted):
+                handler.do_GET()
+            self.assertEqual(response['data'][0]['video_id'], 'old1')
+            self.assertEqual(response['data'][0]['media_kind'], 'video')
+            self.assertIn('Deleted', SCRIPT.INDEX_HTML)
 
     def test_web_download_forwards_audio_flags_and_restores_alert_environment(self):
         import io
@@ -1701,9 +1785,48 @@ class DownloaderTests(unittest.TestCase):
                 self.assertFalse(SCRIPT.redownload_tracked(target=os.path.join(tmp, "missing.opus")))
                 self.assertTrue(SCRIPT.redownload_tracked(target=opus_path, options={"compact": False}))
                 mock_rm.assert_not_called()
-                mock_dl.assert_called_once_with("https://www.youtube.com/watch?v=vid999", SCRIPT.MEDIA_TYPE_AUDIO, {"compact": False})
+                called_options = mock_dl.call_args.args[2]
+                self.assertFalse(called_options['compact'])
+                self.assertEqual(called_options['output_dir'], tmp)
+                self.assertTrue(called_options['force_redownload'])
+                self.assertTrue(any(name.startswith('track.opus.bak.') for name in os.listdir(tmp)))
             self.assertTrue(SCRIPT.parse_args(["--redownload", "--no-compact", opus_path]).redownload)
 
+    def test_redownload_tracked_selects_video_workflow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {
+                'vidvideo': {'media_kind': 'video', 'title': 'Movie',
+                             'webpage_url': 'https://www.youtube.com/watch?v=vidvideo',
+                             'primary_file': os.path.join(tmp, 'Movie.mp4')}
+            }})
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'ensure_history_paths_repaired'), \
+                 patch.object(SCRIPT, 'download_youtube', return_value=True) as download:
+                self.assertTrue(SCRIPT.redownload_tracked(video_id='vidvideo', options={'quality': '720p'}))
+            options = download.call_args.args[2]
+            self.assertEqual(options['quality'], '720p')
+            self.assertTrue(options['force_redownload'])
+            self.assertEqual(options['output_dir'], tmp)
+
+    def test_failed_redownload_restores_backed_up_media(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, 'download_history.json')
+            media = os.path.join(tmp, 'saved.mp4')
+            with open(media, 'wb') as f: f.write(b'original video')
+            SCRIPT.save_archive(archive, {'entries': {'vidfail': {
+                'media_kind': 'video', 'primary_file': media, 'files': [media],
+                'webpage_url': 'https://www.youtube.com/watch?v=vidfail',
+            }}})
+            def fail_after_overwrite(*_args):
+                with open(media, 'wb') as f: f.write(b'partial download')
+                return False
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'ensure_history_paths_repaired'), \
+                 patch.object(SCRIPT, 'download_youtube', side_effect=fail_after_overwrite):
+                self.assertFalse(SCRIPT.redownload_tracked(video_id='vidfail'))
+            with open(media, 'rb') as f:
+                self.assertEqual(f.read(), b'original video')
 
 if __name__ == "__main__":
     unittest.main()
