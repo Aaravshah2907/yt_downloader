@@ -2153,7 +2153,7 @@ def parse_args(args=None):
             "  pyytdl --redownload-cover [--timestamp 01:23]    Replace cover art (thumbnail or video frame)\n"
             "  pyytdl --edit-metadata                           Pick track in yazi and edit tags in nvim\n"
             "  pyytdl --review-metadata                         Retry MusicBrainz / fix unresolved tags\n"
-            "  pyytdl-opt-dry / pyytdl-opt                      Preview or shrink existing MP3s to 128k Opus"
+            "  pyytdl --optimize-library [--dry-run]            Shrink existing MP3s to 128k Opus"
         ),
     )
     group = parser.add_mutually_exclusive_group()
@@ -2202,6 +2202,7 @@ def parse_args(args=None):
     maintenance_group.add_argument('--edit-metadata', dest='edit_metadata', action='store_true', help='Pick a file with yazi, edit metadata in nvim with original reference, and apply via ffmpeg')
     maintenance_group.add_argument('--backfill-tags', dest='backfill_tags', action='store_true', help='Backfill missing genre and comment tags for existing Yt-Music files')
     maintenance_group.add_argument('--redownload-cover', dest='redownload_cover', action='store_true', help='Redownload cover art for a tracked file (thumbnail default, or frame at --timestamp)')
+    maintenance_group.add_argument('--optimize-library', dest='optimize_library', action='store_true', help='Shrink existing MP3s to 128k Opus + 600x600 cover art (supports --dry-run)')
     maintenance_group.add_argument('--doctor', '--check', dest='doctor', action='store_true', help='Run a system reliability check on dependencies, permissions, and archive integrity')
     parser.add_argument('--timestamp', help='Video timestamp (e.g. 01:23 or 83) to capture frame as cover art with --redownload-cover')
     parser.add_argument('--id', dest='del_id', help='Video ID to delete with --delete')
@@ -2462,6 +2463,13 @@ def main(argv=None):
         target = getattr(args, 'del_path', None) or getattr(args, 'url', None)
         ok = redownload_cover_art(target=target, timestamp=getattr(args, 'timestamp', None))
         return 0 if ok else 1
+    if getattr(args, 'optimize_library', False):
+        script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'optimize_library.py')
+        cmd = [sys.executable, script_file, '--to-opus']
+        if getattr(args, 'dry_run', False):
+            cmd.append('--dry-run')
+        res = subprocess.run(cmd)
+        return res.returncode
     if getattr(args, 'doctor', False):
         ok = run_doctor()
         return 0 if ok else 1

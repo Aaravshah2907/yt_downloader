@@ -1347,6 +1347,17 @@ class DownloaderTests(unittest.TestCase):
             self.assertEqual(parsed.timestamp, "01:23")
             self.assertEqual(parsed.url, opus_path)
 
+            opt_args = SCRIPT.parse_args(["--optimize-library", "--dry-run"])
+            self.assertTrue(opt_args.optimize_library)
+            self.assertTrue(opt_args.dry_run)
+            with patch.object(SCRIPT.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)) as mock_sub:
+                rc = SCRIPT.main(["--optimize-library", "--dry-run"])
+                self.assertEqual(rc, 0)
+                called_cmd = mock_sub.call_args[0][0]
+                self.assertTrue(called_cmd[1].endswith("optimize_library.py"))
+                self.assertIn("--to-opus", called_cmd)
+                self.assertIn("--dry-run", called_cmd)
+
 
 if __name__ == "__main__":
     unittest.main()
