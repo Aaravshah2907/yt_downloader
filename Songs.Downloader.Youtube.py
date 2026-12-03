@@ -1582,13 +1582,13 @@ def download_youtube(url, media_type, options=None):
             'noplaylist': False,
         })
     elif media_type in [MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_AUDIO]:
-        compact_mode = bool((options or {}).get('compact', False))
+        compact_mode = bool((options or {}).get('compact', True))
         audio_quality = normalize_audio_quality_choice((options or {}).get('quality'))
         audio_codec = (options or {}).get('codec') or ('opus' if compact_mode else 'mp3')
         if compact_mode and not (options or {}).get('quality'):
             audio_quality = '128'
         if audio_codec not in AUDIO_CODECS:
-            audio_codec = 'mp3'
+            audio_codec = 'opus' if compact_mode else 'mp3'
         cover_filter = "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'" if compact_mode else "crop='min(iw,ih)':'min(iw,ih)'"
         if media_type == MEDIA_TYPE_CHANNEL_AUDIO:
             outtmpl = os.path.join(path_audio, '%(channel)s/%(title)s.%(ext)s')
@@ -2161,13 +2161,21 @@ def parse_args(args=None):
     parser.add_argument(
         '--codec',
         choices=list(AUDIO_CODECS),
-        default='mp3',
-        help='Preferred audio codec for audio downloads (default: mp3)'
+        default='opus',
+        help='Preferred audio codec for audio downloads (default: opus)'
     )
     parser.add_argument(
         '--compact',
+        dest='compact',
         action='store_true',
-        help='Optimize file size without audible loss (128k Opus + 600x600 square cover art)'
+        default=True,
+        help='Optimize file size without audible loss (128k Opus + 600x600 square cover art, default)'
+    )
+    parser.add_argument(
+        '--no-compact',
+        dest='compact',
+        action='store_false',
+        help='Disable compact mode (use 320k MP3 and unscaled square cover art unless --codec/-q given)'
     )
     parser.add_argument('--po-token', help='PO token as CLIENT.CONTEXT+TOKEN (e.g. web.gvs+... or android.gvs+...)')
     parser.add_argument('--auto-po-token', action='store_true', help='Automatically fetch an Android PO token using yt-dlp to bypass bot detection')
@@ -2183,7 +2191,9 @@ def parse_args(args=None):
     maintenance_group.add_argument('--review-metadata', '--fix-metadata', dest='review_metadata', action='store_true', help='Retry MusicBrainz lookups on unresolved tracks and manually fix remaining tags')
     maintenance_group.add_argument('--edit-metadata', dest='edit_metadata', action='store_true', help='Pick a file with yazi, edit metadata in nvim with original reference, and apply via ffmpeg')
     maintenance_group.add_argument('--backfill-tags', dest='backfill_tags', action='store_true', help='Backfill missing genre and comment tags for existing Yt-Music files')
+    maintenance_group.add_argument('--redownload-cover', dest='redownload_cover', action='store_true', help='Redownload cover art for a tracked file (thumbnail default, or frame at --timestamp)')
     maintenance_group.add_argument('--doctor', '--check', dest='doctor', action='store_true', help='Run a system reliability check on dependencies, permissions, and archive integrity')
+    parser.add_argument('--timestamp', help='Video timestamp (e.g. 01:23 or 83) to capture frame as cover art with --redownload-cover')
     parser.add_argument('--id', dest='del_id', help='Video ID to delete with --delete')
     parser.add_argument('--url', dest='del_url', help='Video URL to delete with --delete')
     parser.add_argument('--path', dest='del_path', help='Exact file path to delete with --delete')
@@ -2197,6 +2207,130 @@ def parse_args(args=None):
     parser.add_argument('--no-browser', action='store_true', help='Do not automatically open the browser when launching the web interface')
     parser.add_argument('url', nargs='?', help='YouTube video or playlist URL to download')
     return parser.parse_args(args)
+
+def _find_history_entry_for_file(file_path, history=None):
+    history = history if history is not None else load_archive(ARCHIVE_JSON)
+    entries = history.get('entries', {})
+    target = os.path.normpath(expand_path(file_path))
+    target_stem = (os.path.dirname(target), os.path.splitext(os.path.basename(target))[0])
+    stem_match = None
+    for vid, entry in entries.items():
+        candidates = [entry.get('primary_file')] + list(entry.get('files', []))
+        for cand in candidates:
+            if not isinstance(cand, str) or not cand:
+                continue
+            norm = os.path.normpath(expand_path(cand))
+            if norm == target:
+                return vid, entry
+            if stem_match is None and (os.path.dirname(norm), os.path.splitext(os.path.basename(norm))[0]) == target_stem:
+                stem_match = (vid, entry)
+    return stem_match or (None, None)
+
+
+def _embed_cover_art(file_path, cover_jpg):
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext in ('.opus', '.ogg', '.flac'):
+        from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
+        pp = EmbedThumbnailPP(yt_dlp.YoutubeDL({'quiet': True}))
+        pp.run({'filepath': file_path, 'ext': ext.lstrip('.'), 'thumbnails': [{'filepath': cover_jpg}]})
+        return True
+    tmp_out = f"{file_path}.covertmp{ext}"
+    cmd = [
+        'ffmpeg', '-y', '-i', file_path, '-i', cover_jpg,
+        '-map', '0:a', '-map', '1:v', '-c:a', 'copy', '-c:v', 'mjpeg',
+        '-disposition:v:0', 'attached_pic', '-map_metadata', '0', tmp_out,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0 or not os.path.exists(tmp_out):
+        if os.path.exists(tmp_out):
+            os.remove(tmp_out)
+        return False
+    os.replace(tmp_out, file_path)
+    return True
+
+
+def redownload_cover_art(target=None, timestamp=None):
+    if not check_ffmpeg_available():
+        return False
+    if not target:
+        if shutil.which('yazi'):
+            with tempfile.NamedTemporaryFile(prefix='yt_cover_pick_', suffix='.txt', delete=False) as tf:
+                chooser = tf.name
+            try:
+                subprocess.run(['yazi', f'--chooser-file={chooser}', AUDIO_DIR], check=False)
+                with open(chooser, 'r', encoding='utf-8') as f:
+                    target = f.read().strip().splitlines()[0] if os.path.exists(chooser) else ''
+            finally:
+                if os.path.exists(chooser):
+                    os.remove(chooser)
+        if not target:
+            target = input('Enter audio file path:\n>> ').strip()
+    if not target:
+        print('No file selected.', file=sys.stderr)
+        return False
+
+    file_path = expand_path(target)
+    if not os.path.exists(file_path):
+        print(f'File not found: {file_path}', file=sys.stderr)
+        return False
+
+    vid, entry = _find_history_entry_for_file(file_path)
+    if not vid or not entry:
+        print('Track not found in download_history.json; only files downloaded by pyytdl are supported.', file=sys.stderr)
+        return False
+
+    source_url = entry.get('url') or f'https://www.youtube.com/watch?v={vid}'
+    vf_square = "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'"
+
+    with tempfile.TemporaryDirectory(prefix='yt_cover_') as tmp:
+        cover_jpg = os.path.join(tmp, 'cover.jpg')
+        if timestamp:
+            info = yt_dlp.YoutubeDL({
+                'quiet': True,
+                'format': 'bestvideo[height<=1080]/best[height<=1080]/best',
+            }).extract_info(source_url, download=False)
+            stream_url = info.get('url') or (info.get('requested_formats') or [{}])[0].get('url')
+            if not stream_url:
+                print('Could not resolve video stream URL for frame capture.', file=sys.stderr)
+                return False
+            res = subprocess.run(
+                ['ffmpeg', '-y', '-ss', str(timestamp), '-i', stream_url, '-frames:v', '1', '-vf', vf_square, '-q:v', '2', cover_jpg],
+                capture_output=True, text=True,
+            )
+            if res.returncode != 0 or not os.path.exists(cover_jpg):
+                print('Failed to capture frame at given timestamp.', file=sys.stderr)
+                return False
+        else:
+            yt_dlp.YoutubeDL({
+                'quiet': True,
+                'skip_download': True,
+                'writethumbnail': True,
+                'outtmpl': os.path.join(tmp, 'thumb.%(ext)s'),
+            }).download([source_url])
+            thumbs = [
+                os.path.join(tmp, fn) for fn in sorted(os.listdir(tmp))
+                if fn.startswith('thumb.') and not fn.endswith('.part')
+            ]
+            if not thumbs:
+                print('Failed to download video thumbnail.', file=sys.stderr)
+                return False
+            res = subprocess.run(
+                ['ffmpeg', '-y', '-i', thumbs[0], '-vf', vf_square, '-q:v', '2', cover_jpg],
+                capture_output=True, text=True,
+            )
+            if res.returncode != 0 or not os.path.exists(cover_jpg):
+                print('Failed to process thumbnail image.', file=sys.stderr)
+                return False
+
+        if not _embed_cover_art(file_path, cover_jpg):
+            print('Failed to embed cover art.', file=sys.stderr)
+            return False
+
+    _refresh_mpd_database()
+    mode = f'frame@{timestamp}' if timestamp else 'thumbnail'
+    print(f'[✓] Updated cover art ({mode}): {file_path}')
+    return True
+
 
 def delete_entry(args):
     # Resolve identifier to video ID and file path
@@ -2301,6 +2435,10 @@ def main(argv=None):
         script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backfill_tags.py')
         res = subprocess.run([sys.executable, script_file])
         return res.returncode
+    if getattr(args, 'redownload_cover', False):
+        target = getattr(args, 'del_path', None) or getattr(args, 'url', None)
+        ok = redownload_cover_art(target=target, timestamp=getattr(args, 'timestamp', None))
+        return 0 if ok else 1
     if getattr(args, 'doctor', False):
         ok = run_doctor()
         return 0 if ok else 1
@@ -2346,10 +2484,10 @@ def main(argv=None):
         options["output_dir"] = args.output_dir
     if getattr(args, 'quality', None):
         options["quality"] = normalize_quality_choice(args.quality)
-    if getattr(args, 'codec', None) and args.codec != 'mp3':
+    if getattr(args, 'codec', None) and args.codec != 'opus':
         options["codec"] = args.codec
-    if getattr(args, 'compact', False):
-        options["compact"] = True
+    if not getattr(args, 'compact', True):
+        options["compact"] = False
     if getattr(args, 'no_musicbrainz', False):
         options["no_musicbrainz"] = True
     if po_token:

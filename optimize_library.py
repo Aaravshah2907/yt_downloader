@@ -3,8 +3,10 @@
 import argparse
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 MUSIC_DIR = os.path.expanduser("~/Documents/Personal/Yt-Music")
 
@@ -90,8 +92,18 @@ def main():
                     os.remove(tmp)
                 total_after += size_before
 
-    saved_mb = (total_before - total_after) / (1024 * 1024)
-    print(f"Done. optimized={changed}, saved={saved_mb:.1f} MB")
+    before_mb = total_before / (1024 * 1024)
+    after_mb = total_after / (1024 * 1024)
+    saved_mb = before_mb - after_mb
+    pct = (saved_mb / before_mb * 100) if before_mb > 0 else 0.0
+    label = "projected_saved" if args.dry_run else "saved"
+    print(f"Done. optimized={changed}, before={before_mb:.1f} MB, after={after_mb:.1f} MB, {label}={saved_mb:.1f} MB ({pct:.1f}%)")
+
+    if not args.dry_run and changed > 0 and args.to_opus:
+        subprocess.run(["rmpc", "update"], check=False)
+        gen = Path(__file__).with_name("generate_playlists.py")
+        if gen.exists():
+            subprocess.run([sys.executable, str(gen)], check=False)
 
 
 if __name__ == "__main__":

@@ -295,7 +295,7 @@ class DownloaderTests(unittest.TestCase):
                     None,
                 )
                 ffmpeg_pp = next(pp for pp in captured["opts"]["postprocessors"] if pp.get("key") == "FFmpegExtractAudio")
-                self.assertEqual(ffmpeg_pp["preferredquality"], "320")
+                self.assertEqual(ffmpeg_pp["preferredquality"], "128")
 
     def test_progress_hook_renders_bar_and_clears_on_finish(self):
         """Progress hook must write a bar on 'downloading' and clear the line on 'finished'."""
@@ -1169,6 +1169,154 @@ class DownloaderTests(unittest.TestCase):
             remaining = SCRIPT._load_metadata_review(review_file)
             self.assertEqual(len(remaining), 1)
             self.assertEqual(remaining[0]["file"], os.path.normpath(f3))
+
+    def test_download_youtube_defaults_to_compact_opus_and_supports_no_compact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video_dir = os.path.join(tmp, "videos")
+            audio_dir = os.path.join(tmp, "audio")
+            os.makedirs(video_dir, exist_ok=True)
+            os.makedirs(audio_dir, exist_ok=True)
+            captured = {}
+
+            class DummyYDL:
+                def __init__(self, opts):
+                    captured["opts"] = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def download(self, _urls):
+                    return 0
+
+            with patch.object(SCRIPT, "VIDEO_DIR", video_dir), \
+                 patch.object(SCRIPT, "AUDIO_DIR", audio_dir), \
+                 patch.object(SCRIPT, "ARCHIVE_JSON", os.path.join(audio_dir, "download_history.json")), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", os.path.join(audio_dir, "archive_audio.txt")), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", os.path.join(video_dir, "archive_video.txt")), \
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", os.path.join(audio_dir, "archive.txt")), \
+                 patch.object(SCRIPT, "_refresh_mpd_database"), \
+                 patch.object(SCRIPT.yt_dlp, "YoutubeDL", DummyYDL):
+                SCRIPT.download_youtube("https://example.com/watch?v=123", "2", {})
+                d_opts = captured["opts"]
+                d_pp = next(pp for pp in d_opts["postprocessors"] if pp.get("key") == "FFmpegExtractAudio")
+                self.assertEqual(d_pp["preferredcodec"], "opus")
+                self.assertEqual(d_pp["preferredquality"], "128")
+                self.assertIn("scale='min(600,iw)'", d_opts["postprocessor_args"]["EmbedThumbnail+ffmpeg_o"][1])
+
+                SCRIPT.download_youtube("https://example.com/watch?v=123", "2", {"compact": False})
+                n_opts = captured["opts"]
+                n_pp = next(pp for pp in n_opts["postprocessors"] if pp.get("key") == "FFmpegExtractAudio")
+                self.assertEqual(n_pp["preferredcodec"], "mp3")
+                self.assertEqual(n_pp["preferredquality"], "320")
+                self.assertNotIn("scale='min(600,iw)'", n_opts["postprocessor_args"]["EmbedThumbnail+ffmpeg_o"][1])
+
+    def test_optimize_library_dry_run_and_to_opus_savings(self):
+        import io
+        import sys
+        import types
+        from contextlib import redirect_stdout
+        import optimize_library
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mp3_path = os.path.join(tmp, "track.mp3")
+            with open(mp3_path, "wb") as f:
+                f.write(b"x" * 10000)
+
+            with patch.object(optimize_library, "MUSIC_DIR", tmp), \
+                 patch.object(sys, "argv", ["optimize_library.py", "--to-opus", "--dry-run"]):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    optimize_library.main()
+            out = buf.getvalue()
+            self.assertIn("optimized=1", out)
+            self.assertIn("projected_saved=", out)
+            self.assertTrue(os.path.exists(mp3_path))
+
+            calls = []
+            def fake_run(cmd, **_kwargs):
+                calls.append(cmd)
+                if cmd and cmd[0] == "ffmpeg":
+                    with open(cmd[-1], "wb") as f:
+                        f.write(b"y" * 4000)
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.object(optimize_library, "MUSIC_DIR", tmp), \
+                 patch.object(optimize_library.shutil, "which", return_value=None), \
+                 patch.object(optimize_library.subprocess, "run", fake_run), \
+                 patch.object(sys, "argv", ["optimize_library.py", "--to-opus"]):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    optimize_library.main()
+            out = buf.getvalue()
+            self.assertIn("optimized=1", out)
+            self.assertIn("saved=", out)
+            self.assertFalse(os.path.exists(mp3_path))
+            self.assertTrue(os.path.exists(os.path.join(tmp, "track.opus")))
+            self.assertIn(["rmpc", "update"], calls)
+
+    def test_redownload_cover_art_thumbnail_and_timestamp(self):
+        import types
+        with tempfile.TemporaryDirectory() as tmp:
+            opus_path = os.path.join(tmp, "track.opus")
+            mp3_hist_path = os.path.join(tmp, "track.mp3")
+            untracked_path = os.path.join(tmp, "other.opus")
+            open(opus_path, "wb").close()
+            open(untracked_path, "wb").close()
+            archive_json = os.path.join(tmp, "download_history.json")
+            SCRIPT.save_archive(archive_json, {
+                "entries": {
+                    "vid123": {
+                        "url": "https://www.youtube.com/watch?v=vid123",
+                        "primary_file": mp3_hist_path,
+                        "files": [mp3_hist_path],
+                    }
+                }
+            })
+
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "check_ffmpeg_available", return_value=True):
+                self.assertFalse(SCRIPT.redownload_cover_art(target=untracked_path))
+
+            ffmpeg_cmds = []
+            def fake_ffmpeg(cmd, **_kwargs):
+                ffmpeg_cmds.append(cmd)
+                open(cmd[-1], "wb").close()
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            class ThumbYDL:
+                def __init__(self, opts):
+                    self.opts = opts
+                def download(self, _urls):
+                    thumb_path = self.opts["outtmpl"].replace("%(ext)s", "webp")
+                    open(thumb_path, "wb").close()
+                def extract_info(self, _url, download=False):
+                    return {"url": "https://cdn.example/video.mp4"}
+
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "check_ffmpeg_available", return_value=True), \
+                 patch.object(SCRIPT.yt_dlp, "YoutubeDL", ThumbYDL), \
+                 patch.object(SCRIPT.subprocess, "run", fake_ffmpeg), \
+                 patch.object(SCRIPT, "_embed_cover_art", return_value=True) as mock_embed, \
+                 patch.object(SCRIPT, "_refresh_mpd_database") as mock_refresh:
+                self.assertTrue(SCRIPT.redownload_cover_art(target=opus_path))
+                mock_embed.assert_called_once()
+                mock_refresh.assert_called_once()
+
+                ffmpeg_cmds.clear()
+                mock_embed.reset_mock()
+                mock_refresh.reset_mock()
+                self.assertTrue(SCRIPT.redownload_cover_art(target=opus_path, timestamp="01:23"))
+                self.assertTrue(any("-ss" in c and "01:23" in c and "https://cdn.example/video.mp4" in c for c in ffmpeg_cmds))
+                mock_embed.assert_called_once()
+                mock_refresh.assert_called_once()
+
+            parsed = SCRIPT.parse_args(["--redownload-cover", "--timestamp", "01:23", opus_path])
+            self.assertTrue(parsed.redownload_cover)
+            self.assertEqual(parsed.timestamp, "01:23")
+            self.assertEqual(parsed.url, opus_path)
 
 
 if __name__ == "__main__":
