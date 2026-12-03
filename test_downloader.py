@@ -604,8 +604,64 @@ class DownloaderTests(unittest.TestCase):
             after = SCRIPT.load_archive(archive_json)
             self.assertNotIn("tinyid", after["entries"])
             self.assertFalse(os.path.exists(tiny_mp4))
+            backup_files = [name for name in os.listdir(tmp) if '.bak.' in name]
+            self.assertTrue(any(name.startswith('download_history.json.bak.') for name in backup_files))
+            media_backup = next(name for name in backup_files if name.startswith('tiny.mp4.bak.'))
+            with open(os.path.join(tmp, media_backup), 'rb') as f:
+                self.assertEqual(f.read(), b'tiny')
             with open(archive_txt_video, "r", encoding="utf-8") as f:
                 self.assertNotIn("tinyid", f.read())
+
+    def test_prune_history_keeps_entry_and_reports_failure_when_tiny_file_cannot_be_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            media = os.path.join(tmp, 'tiny.opus')
+            with open(media, 'wb') as f: f.write(b'x')
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {'tiny': {
+                'video_id': 'tiny', 'title': 'Tiny', 'media_kind': 'audio',
+                'primary_file': media, 'files': [media],
+            }}})
+            real_remove = os.remove
+            def fail_media_delete(path):
+                if path == media:
+                    raise PermissionError('simulated locked file')
+                return real_remove(path)
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'ARCHIVE_TXT_AUDIO', os.path.join(tmp, 'archive_audio.txt')), \
+                 patch.object(SCRIPT, 'ARCHIVE_TXT_VIDEO', os.path.join(tmp, 'archive_video.txt')), \
+                 patch.object(SCRIPT, 'LEGACY_ARCHIVE_TXT', os.path.join(tmp, 'archive.txt')), \
+                 patch.object(SCRIPT, 'MIN_VALID_MEDIA_BYTES', 16), \
+                 patch.object(SCRIPT.os, 'remove', side_effect=fail_media_delete):
+                result = SCRIPT.prune_history(type('Args', (), {'dry_run': False})())
+            self.assertFalse(result)
+            self.assertTrue(os.path.exists(media))
+            self.assertIn('tiny', SCRIPT.load_archive(archive)['entries'])
+
+    def test_prune_history_restores_backups_when_index_update_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            media = os.path.join(tmp, 'tiny.opus')
+            with open(media, 'wb') as f: f.write(b'x')
+            archive = os.path.join(tmp, 'download_history.json')
+            audio_index = os.path.join(tmp, 'archive_audio.txt')
+            video_index = os.path.join(tmp, 'archive_video.txt')
+            legacy_index = os.path.join(tmp, 'archive.txt')
+            SCRIPT.save_archive(archive, {'entries': {'tiny': {
+                'title': 'Tiny', 'media_kind': 'audio', 'primary_file': media, 'files': [media],
+            }}})
+            with open(audio_index, 'w', encoding='utf-8') as f: f.write('youtube tiny\n')
+            with open(archive, 'rb') as f: original_history = f.read()
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'ARCHIVE_TXT_AUDIO', audio_index), \
+                 patch.object(SCRIPT, 'ARCHIVE_TXT_VIDEO', video_index), \
+                 patch.object(SCRIPT, 'LEGACY_ARCHIVE_TXT', legacy_index), \
+                 patch.object(SCRIPT, 'MIN_VALID_MEDIA_BYTES', 16), \
+                 patch.object(SCRIPT, 'remove_video_ids_from_archive_files', side_effect=RuntimeError('index locked')):
+                result = SCRIPT.prune_history(type('Args', (), {'dry_run': False})())
+            self.assertFalse(result)
+            self.assertTrue(os.path.exists(media))
+            self.assertIn('tiny', SCRIPT.load_archive(archive)['entries'])
+            with open(archive, 'rb') as f: self.assertEqual(f.read(), original_history)
+            with open(audio_index, encoding='utf-8') as f: self.assertEqual(f.read(), 'youtube tiny\n')
 
     def test_delete_dry_run_does_not_modify_files_or_history(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -845,9 +901,15 @@ class DownloaderTests(unittest.TestCase):
     def test_run_doctor(self):
         import io
         from contextlib import redirect_stdout
-        f = io.StringIO()
-        with redirect_stdout(f):
-            ok = SCRIPT.run_doctor()
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_dir = os.path.join(tmp, 'audio')
+            video_dir = os.path.join(tmp, 'video')
+            f = io.StringIO()
+            with patch.object(SCRIPT, 'AUDIO_DIR', audio_dir), \
+                 patch.object(SCRIPT, 'VIDEO_DIR', video_dir), \
+                 patch.object(SCRIPT, 'ARCHIVE_JSON', os.path.join(audio_dir, 'download_history.json')), \
+                 redirect_stdout(f):
+                ok = SCRIPT.run_doctor()
         self.assertTrue(ok)
         out = f.getvalue()
         self.assertIn("Running System Reliability Check", out)
@@ -857,44 +919,51 @@ class DownloaderTests(unittest.TestCase):
 
     def test_web_ui_endpoints(self):
         import urllib.request
-        server = SCRIPT.http.server.ThreadingHTTPServer(('127.0.0.1', 0), SCRIPT.WebUIHandler)
-        port = server.server_address[1]
-        t = SCRIPT.threading.Thread(target=server.serve_forever, daemon=True)
-        t.start()
-        try:
-            # 1. GET /
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
-                self.assertEqual(resp.status, 200)
-                html = resp.read().decode('utf-8')
-                self.assertIn("YouTube Downloader", html)
-                self.assertIn("updateQualityOptions", html)
-                self.assertIn("AUDIO_QUALITIES", html)
-                self.assertIn("320 kbps", html)
-                self.assertIn("tab-commands", html)
-                self.assertIn("dl-auto-token", html)
-                self.assertNotIn("pyytdl --review-metadata |", html)
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_dir = os.path.join(tmp, 'audio')
+            video_dir = os.path.join(tmp, 'video')
+            os.makedirs(audio_dir); os.makedirs(video_dir)
+            archive = os.path.join(audio_dir, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {}})
+            with patch.object(SCRIPT, 'AUDIO_DIR', audio_dir), \
+                 patch.object(SCRIPT, 'VIDEO_DIR', video_dir), \
+                 patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'DELETED_HISTORY_JSON', os.path.join(audio_dir, 'deleted_history.json')):
+                try:
+                    server = SCRIPT.http.server.ThreadingHTTPServer(('127.0.0.1', 0), SCRIPT.WebUIHandler)
+                except PermissionError as exc:
+                    self.skipTest(f'Local socket binding unavailable in this environment: {exc}')
+                port = server.server_address[1]
+                t = SCRIPT.threading.Thread(target=server.serve_forever, daemon=True)
+                t.start()
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+                        self.assertEqual(resp.status, 200)
+                        html = resp.read().decode('utf-8')
+                        self.assertIn("YouTube Downloader", html)
+                        self.assertIn("updateQualityOptions", html)
+                        self.assertIn("AUDIO_QUALITIES", html)
+                        self.assertIn("320 kbps", html)
+                        self.assertIn("tab-commands", html)
+                        self.assertIn("tab-maintenance", html)
+                        self.assertIn("maint-output", html)
+                        self.assertIn("dl-auto-token", html)
+                        self.assertNotIn("pyytdl --review-metadata |", html)
 
-            # 2. GET /api/history
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/history") as resp:
-                self.assertEqual(resp.status, 200)
-                data = json.loads(resp.read().decode('utf-8'))
-                self.assertIsInstance(data, list)
-
-            # 3. GET /api/doctor
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/doctor") as resp:
-                self.assertEqual(resp.status, 200)
-                doc = json.loads(resp.read().decode('utf-8'))
-                self.assertIn("python", doc)
-                self.assertIn("ytdlp", doc)
-
-            # 4. GET /api/status
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status") as resp:
-                self.assertEqual(resp.status, 200)
-                st = json.loads(resp.read().decode('utf-8'))
-                self.assertIn("status", st)
-        finally:
-            server.shutdown()
-            server.server_close()
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/history") as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIsInstance(json.loads(resp.read().decode('utf-8')), list)
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/doctor") as resp:
+                        self.assertEqual(resp.status, 200)
+                        doc = json.loads(resp.read().decode('utf-8'))
+                        self.assertIn("python", doc)
+                        self.assertIn("ytdlp", doc)
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status") as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("status", json.loads(resp.read().decode('utf-8')))
+                finally:
+                    server.shutdown()
+                    server.server_close()
 
     def test_web_download_rejects_invalid_media_type_without_starting_job(self):
         import io
@@ -916,7 +985,336 @@ class DownloaderTests(unittest.TestCase):
         self.assertIn("tab-commands", html)
         self.assertIn("pyytdl --review-metadata</code>", html)
         self.assertIn("pyytdl --edit-metadata</code>", html)
+        self.assertIn("tab-maintenance", html)
+        self.assertIn("maint-dry-run", html)
+        self.assertIn("maint-output", html)
+        for op in ("batch", "prune", "repair", "optimize", "lyrics", "review", "edit", "backfill"):
+            self.assertIn(f"runMaintenance('{op}')", html)
         self.assertNotIn("pyytdl --review-metadata |", html)
+
+    def test_gui_maintenance_batch_and_tag_edit_dry_runs_do_not_mutate(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = os.path.join(tmp, 'track.opus')
+            with open(audio, 'wb') as f:
+                f.write(b'audio')
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {'audio1': {
+                'title': 'Track', 'media_kind': 'audio', 'primary_file': audio, 'files': [audio],
+            }}})
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'download_youtube') as download, \
+                 patch.object(SCRIPT, 'create_timestamped_backup') as backup, \
+                 patch.object(SCRIPT, '_write_audio_tags') as write_tags:
+                batch_ok, batch_output = SCRIPT.run_gui_maintenance('batch', {
+                    'dry_run': True, 'urls': ['https://youtu.be/example'], 'media_type': SCRIPT.MEDIA_TYPE_AUDIO,
+                })
+                edit_ok, edit_output = SCRIPT.run_gui_maintenance('edit', {
+                    'dry_run': True, 'video_id': 'audio1', 'tags': {'title': 'New title', 'artist': ''},
+                })
+            self.assertTrue(batch_ok)
+            self.assertIn('[dry-run] Would download 1 audio item(s)', batch_output)
+            download.assert_not_called()
+            self.assertTrue(edit_ok)
+            self.assertIn('title=New title', edit_output)
+            backup.assert_not_called()
+            write_tags.assert_not_called()
+
+    def test_gui_maintenance_tag_edit_keeps_backup_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = os.path.join(tmp, 'track.opus')
+            with open(audio, 'wb') as f:
+                f.write(b'audio')
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {'audio1': {
+                'title': 'Track', 'media_kind': 'audio', 'primary_file': audio,
+            }}})
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'create_timestamped_backup', return_value=audio + '.bak.1') as backup, \
+                 patch.object(SCRIPT, '_write_audio_tags', return_value=True) as write_tags, \
+                 patch.object(SCRIPT, '_refresh_mpd_database'):
+                ok, output = SCRIPT.run_gui_maintenance('edit', {
+                    'dry_run': False, 'video_id': 'audio1', 'tags': {'title': 'New title'},
+                })
+            self.assertTrue(ok)
+            backup.assert_called_once_with(audio)
+            write_tags.assert_called_once_with(audio, {'title': 'New title'})
+            self.assertIn('Backup retained:', output)
+
+    def test_metadata_review_dry_run_never_writes_tags_or_review_queue(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            media = os.path.join(tmp, 'track.opus')
+            with open(media, 'wb') as f: f.write(b'audio')
+            review = os.path.join(tmp, 'metadata_review.json')
+            with open(review, 'w', encoding='utf-8') as f:
+                json.dump([{'file': media, 'title': 'Track', 'artist': 'Artist'}], f)
+            with patch.object(SCRIPT, 'lookup_musicbrainz_metadata', return_value={
+                'title': 'Matched', 'artist': 'Artist', 'album': 'Album',
+            }), patch.object(SCRIPT, '_write_audio_tags') as write_tags, \
+                 patch.object(SCRIPT, '_save_metadata_review') as save_queue, \
+                 patch('sys.stdout', new_callable=io.StringIO) as output:
+                self.assertTrue(SCRIPT.review_metadata(review_path=review, dry_run=True))
+            write_tags.assert_not_called()
+            save_queue.assert_not_called()
+            self.assertIn('[dry-run] Would update', output.getvalue())
+
+    def test_backfill_tags_dry_run_and_apply_backup(self):
+        import backfill_tags
+        import io
+        import types
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = os.path.join(tmp, 'track.opus')
+            with open(audio, 'wb') as f: f.write(b'audio')
+            probe = json.dumps({'format': {'tags': {'title': 'Track'}}})
+            fake_run = lambda *_a, **_k: types.SimpleNamespace(returncode=0, stdout=probe, stderr='')
+            with patch.object(backfill_tags, 'load_ytdl', return_value=SCRIPT), \
+                 patch.object(SCRIPT, 'AUDIO_DIR', tmp), \
+                 patch.object(SCRIPT, 'ARCHIVE_JSON', os.path.join(tmp, 'missing-history.json')), \
+                 patch.object(backfill_tags.subprocess, 'run', side_effect=fake_run), \
+                 patch.object(SCRIPT, 'create_timestamped_backup') as backup, \
+                 patch.object(SCRIPT, '_write_audio_tags') as write_tags, \
+                 patch('sys.stdout', new_callable=io.StringIO) as output:
+                backfill_tags.main(['--dry-run'])
+            self.assertIn('[dry-run]', output.getvalue())
+            backup.assert_not_called()
+            write_tags.assert_not_called()
+
+            with patch.object(backfill_tags, 'load_ytdl', return_value=SCRIPT), \
+                 patch.object(SCRIPT, 'AUDIO_DIR', tmp), \
+                 patch.object(SCRIPT, 'ARCHIVE_JSON', os.path.join(tmp, 'missing-history.json')), \
+                 patch.object(backfill_tags.subprocess, 'run', side_effect=fake_run), \
+                 patch.object(SCRIPT, 'create_timestamped_backup', return_value=audio + '.bak.1') as backup, \
+                 patch.object(SCRIPT, '_write_audio_tags', return_value=True) as write_tags, \
+                 patch.object(SCRIPT, '_refresh_mpd_database'), \
+                 patch.object(SCRIPT, 'send_alert_notification'):
+                backfill_tags.main([])
+            backup.assert_called_once_with(audio)
+            write_tags.assert_called_once()
+
+    def test_gui_maintenance_prune_dry_run_leaves_archive_and_files_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            media = os.path.join(tmp, 'tiny.opus')
+            with open(media, 'wb') as f:
+                f.write(b'x')
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {'tiny': {
+                'title': 'Tiny', 'media_kind': 'audio', 'primary_file': media, 'files': [media],
+            }}})
+            with open(archive, 'rb') as f:
+                original = f.read()
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'MIN_VALID_MEDIA_BYTES', 16), \
+                 patch.object(SCRIPT, 'create_timestamped_backup') as backup:
+                ok, output = SCRIPT.run_gui_maintenance('prune', {'dry_run': True})
+            self.assertTrue(ok)
+            self.assertIn('[dry-run] Would delete tiny invalid file:', output)
+            self.assertTrue(os.path.exists(media))
+            with open(archive, 'rb') as f:
+                self.assertEqual(f.read(), original)
+            backup.assert_not_called()
+
+    def test_web_maintenance_endpoint_returns_viewer_output(self):
+        import io
+        old_state = dict(SCRIPT.GLOBAL_DOWNLOAD_STATE)
+        body = json.dumps({'operation': 'repair', 'dry_run': True}).encode()
+        response = {}
+        handler = object.__new__(SCRIPT.WebUIHandler)
+        handler.path = '/api/maintenance'
+        handler.headers = {'Content-Length': str(len(body))}
+        handler.rfile = io.BytesIO(body)
+        handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+        class ThreadStub:
+            def __init__(self, target, daemon): self.target = target
+            def start(self): self.target()
+        try:
+            with patch.object(SCRIPT, 'begin_web_download', return_value=True), \
+                 patch.object(SCRIPT, 'run_gui_maintenance', return_value=(True, 'dry-run result')), \
+                 patch.object(SCRIPT.threading, 'Thread', ThreadStub):
+                handler.do_POST()
+            self.assertEqual(response['status'], 200)
+            self.assertEqual(SCRIPT.GLOBAL_DOWNLOAD_STATE['status'], 'completed')
+            self.assertEqual(SCRIPT.GLOBAL_DOWNLOAD_STATE['output'], 'dry-run result')
+        finally:
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.clear()
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.update(old_state)
+
+    def test_web_maintenance_rejects_non_string_operation(self):
+        import io
+        body = json.dumps({'operation': [], 'dry_run': True}).encode()
+        response = {}
+        handler = object.__new__(SCRIPT.WebUIHandler)
+        handler.path = '/api/maintenance'
+        handler.headers = {'Content-Length': str(len(body))}
+        handler.rfile = io.BytesIO(body)
+        handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+        handler.do_POST()
+        self.assertEqual(response['status'], 400)
+        self.assertIn('string', response['data']['error'])
+
+    def test_download_subtitles_for_tracked_audio_and_back_up_existing_sidecar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = os.path.join(tmp, 'track.opus')
+            with open(audio, 'wb') as f:
+                f.write(b'audio')
+            sub_dir = os.path.join(tmp, 'Subtitles')
+            os.makedirs(sub_dir)
+            sidecar = os.path.join(sub_dir, 'track.en.srt')
+            with open(sidecar, 'w', encoding='utf-8') as f:
+                f.write('old caption')
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {'audio1': {
+                'title': 'Track', 'media_kind': 'audio', 'webpage_url': 'https://youtu.be/audio1',
+                'primary_file': audio, 'files': [audio],
+            }}})
+            captured = {}
+            class FakeYDL:
+                def __init__(self, options): captured['options'] = options
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def download(self, urls):
+                    captured['urls'] = urls
+                    target = captured['options']['outtmpl']['subtitle'].replace('%(language)s', 'en').replace('%(ext)s', 'srt')
+                    with open(target, 'w', encoding='utf-8') as f: f.write('new caption')
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'ensure_history_paths_repaired'), \
+                 patch.object(SCRIPT.yt_dlp, 'YoutubeDL', FakeYDL):
+                self.assertTrue(SCRIPT.download_subtitles_tracked(video_id='audio1', language='all'))
+            self.assertEqual(captured['urls'], ['https://youtu.be/audio1'])
+            self.assertTrue(captured['options']['skip_download'])
+            self.assertTrue(captured['options']['writesubtitles'])
+            self.assertTrue(captured['options']['writeautomaticsub'])
+            self.assertEqual(captured['options']['subtitleslangs'], ['all'])
+            with open(sidecar, encoding='utf-8') as f: self.assertEqual(f.read(), 'new caption')
+            backup = sidecar + '.bak.'
+            self.assertTrue(any(name.startswith(os.path.basename(backup)) for name in os.listdir(sub_dir)))
+            old_backup = next(os.path.join(sub_dir, name) for name in os.listdir(sub_dir) if name.startswith(os.path.basename(backup)))
+            with open(old_backup, encoding='utf-8') as f: self.assertEqual(f.read(), 'old caption')
+
+    def test_download_subtitles_does_not_report_old_sidecars_as_new_downloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = os.path.join(tmp, 'track.opus')
+            with open(audio, 'wb') as f: f.write(b'audio')
+            sub_dir = os.path.join(tmp, 'Subtitles')
+            os.makedirs(sub_dir)
+            sidecar = os.path.join(sub_dir, 'track.en.srt')
+            with open(sidecar, 'w', encoding='utf-8') as f: f.write('existing caption')
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {'audio1': {
+                'media_kind': 'audio', 'primary_file': audio,
+            }}})
+            class NoCaptionsYDL:
+                def __init__(self, _options): pass
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def download(self, _urls): pass
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'ensure_history_paths_repaired'), \
+                 patch.object(SCRIPT.yt_dlp, 'YoutubeDL', NoCaptionsYDL):
+                self.assertFalse(SCRIPT.download_subtitles_tracked(video_id='audio1'))
+            with open(sidecar, encoding='utf-8') as f:
+                self.assertEqual(f.read(), 'existing caption')
+
+    def test_video_cover_refresh_writes_backed_up_poster_sidecar(self):
+        import types
+        with tempfile.TemporaryDirectory() as tmp:
+            video = os.path.join(tmp, 'movie.mp4')
+            with open(video, 'wb') as f: f.write(b'video')
+            poster = os.path.join(tmp, 'movie.jpg')
+            with open(poster, 'wb') as f: f.write(b'old poster')
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {'video1': {
+                'media_kind': 'video', 'url': 'https://youtu.be/video1', 'primary_file': video, 'files': [video],
+            }}})
+            class FakeYDL:
+                def __init__(self, options): self.options = options
+                def download(self, _urls):
+                    with open(self.options['outtmpl'].replace('%(ext)s', 'webp'), 'wb') as f: f.write(b'thumb')
+            def fake_ffmpeg(cmd, **_kwargs):
+                with open(cmd[-1], 'wb') as f: f.write(b'new poster')
+                return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'check_ffmpeg_available', return_value=True), \
+                 patch.object(SCRIPT.yt_dlp, 'YoutubeDL', FakeYDL), \
+                 patch.object(SCRIPT.subprocess, 'run', side_effect=fake_ffmpeg), \
+                 patch.object(SCRIPT, '_embed_cover_art') as embed, \
+                 patch.object(SCRIPT, '_refresh_mpd_database'):
+                self.assertTrue(SCRIPT.redownload_cover_art(target=video))
+            embed.assert_not_called()
+            with open(poster, 'rb') as f: self.assertEqual(f.read(), b'new poster')
+            backups = [name for name in os.listdir(tmp) if name.startswith('movie.jpg.bak.')]
+            self.assertEqual(len(backups), 1)
+            with open(os.path.join(tmp, backups[0]), 'rb') as f: self.assertEqual(f.read(), b'old poster')
+
+    def test_audio_subtitle_sidecars_are_included_in_delete_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = os.path.join(tmp, 'track.opus')
+            with open(audio, 'wb') as f: f.write(b'audio')
+            sub_dir = os.path.join(tmp, 'Subtitles')
+            os.makedirs(sub_dir)
+            srt = os.path.join(sub_dir, 'track.en.srt')
+            ass = os.path.join(sub_dir, 'track.fr.ass')
+            for path in (srt, ass):
+                with open(path, 'w', encoding='utf-8') as f: f.write('caption')
+            targets = SCRIPT.collect_delete_targets([audio])
+            self.assertIn(srt, targets)
+            self.assertIn(ass, targets)
+
+    def test_audio_delete_target_does_not_match_unrelated_legacy_subtitle_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            album = os.path.join(tmp, 'Album')
+            os.makedirs(os.path.join(album, 'Subtitles'))
+            audio = os.path.join(album, 'track.opus')
+            with open(audio, 'wb') as f: f.write(b'audio')
+            local = os.path.join(album, 'Subtitles', 'track.en.srt')
+            legacy = os.path.join(tmp, 'Subtitles', 'Album', 'track.fr.srt')
+            os.makedirs(os.path.dirname(legacy))
+            for path in (local, legacy):
+                with open(path, 'w', encoding='utf-8') as f: f.write('caption')
+            targets = SCRIPT.collect_delete_targets([audio])
+            self.assertIn(local, targets)
+            self.assertNotIn(legacy, targets)
+
+    def test_web_metadata_endpoint_loads_only_tracked_audio_tags(self):
+        import io
+        import types
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = os.path.join(tmp, 'track.opus')
+            with open(audio, 'wb') as f: f.write(b'audio')
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {'audio1': {
+                'media_kind': 'audio', 'primary_file': audio, 'title': 'Track',
+            }}})
+            body = json.dumps({'video_id': 'audio1'}).encode()
+            response = {}
+            handler = object.__new__(SCRIPT.WebUIHandler)
+            handler.path = '/api/metadata'
+            handler.headers = {'Content-Length': str(len(body))}
+            handler.rfile = io.BytesIO(body)
+            handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+            probe_data = json.dumps({'format': {'tags': {'TITLE': 'Track', 'ARTIST': 'Artist'}}})
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT.subprocess, 'run', return_value=types.SimpleNamespace(returncode=0, stdout=probe_data)):
+                handler.do_POST()
+            self.assertEqual(response['status'], 200)
+            self.assertEqual(response['data']['tags']['title'], 'Track')
+            self.assertEqual(response['data']['tags']['artist'], 'Artist')
+
+    def test_web_metadata_endpoint_rejects_video_or_untracked_id(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {'video1': {'media_kind': 'video', 'primary_file': '/no/video.mp4'}}})
+            body = json.dumps({'video_id': 'video1'}).encode()
+            response = {}
+            handler = object.__new__(SCRIPT.WebUIHandler)
+            handler.path = '/api/metadata'
+            handler.headers = {'Content-Length': str(len(body))}
+            handler.rfile = io.BytesIO(body)
+            handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive):
+                handler.do_POST()
+            self.assertEqual(response['status'], 404)
 
     def test_web_redownload_rejects_unknown_history_id(self):
         import io
@@ -1147,6 +1545,58 @@ class DownloaderTests(unittest.TestCase):
             mock_run.assert_called_once()
             self.assertTrue(mock_run.call_args[0][0][0].endswith("edit_metadata.sh"))
             self.assertEqual(mock_run.call_args[0][0][1], "/tmp/sample.mp3")
+
+    def test_main_routes_edit_metadata_dry_run_flag(self):
+        with patch.object(SCRIPT.subprocess, "run", return_value=type("R", (), {"returncode": 0})()) as mock_run:
+            self.assertEqual(SCRIPT.main(["--edit-metadata", "/tmp/sample.mp3", "--dry-run"]), 0)
+            self.assertEqual(mock_run.call_args[0][0][-1], "--dry-run")
+
+    def test_main_backfill_tags_forwards_dry_run(self):
+        with patch.object(SCRIPT.subprocess, "run", return_value=type("R", (), {"returncode": 0})()) as mock_run:
+            self.assertEqual(SCRIPT.main(["--backfill-tags", "--dry-run"]), 0)
+            self.assertIn("--dry-run", mock_run.call_args[0][0])
+
+    def test_cli_batch_and_single_download_dry_runs_do_not_download(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            batch = os.path.join(tmp, 'urls.txt')
+            with open(batch, 'w', encoding='utf-8') as f:
+                f.write('https://youtu.be/one\nhttps://youtu.be/two\n')
+            with patch.object(SCRIPT, 'download_youtube') as download, \
+                 patch('sys.stdout', new_callable=io.StringIO) as output:
+                rc_batch = SCRIPT.main(['-a', '--batch-file', batch, '--dry-run'])
+                rc_single = SCRIPT.main(['-v', '--dry-run', 'https://youtu.be/example'])
+            self.assertEqual(rc_batch, 0)
+            self.assertEqual(rc_single, 0)
+            self.assertIn('Would download 2 audio item(s)', output.getvalue())
+            self.assertIn('Would download video: https://youtu.be/example', output.getvalue())
+            download.assert_not_called()
+
+    def test_cli_history_media_dry_runs_never_download_or_change_art(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            media = os.path.join(tmp, 'track.opus')
+            with open(media, 'wb') as f: f.write(b'audio')
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {'audio1': {
+                'title': 'Track', 'media_kind': 'audio', 'primary_file': media, 'files': [media],
+            }}})
+            with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                 patch.object(SCRIPT, 'ensure_history_paths_repaired'), \
+                 patch.object(SCRIPT, 'redownload_tracked') as redownload, \
+                 patch.object(SCRIPT, 'redownload_cover_art') as artwork, \
+                 patch.object(SCRIPT, 'download_subtitles_tracked') as subtitles, \
+                 patch('sys.stdout', new_callable=io.StringIO) as output:
+                self.assertEqual(SCRIPT.main(['--redownload', '--id', 'audio1', '--dry-run']), 0)
+                self.assertEqual(SCRIPT.main(['--redownload-cover', '--id', 'audio1', '--dry-run']), 0)
+                self.assertEqual(SCRIPT.main(['--download-subs', '--id', 'audio1', '--dry-run']), 0)
+            redownload.assert_not_called()
+            artwork.assert_not_called()
+            subtitles.assert_not_called()
+            rendered = output.getvalue()
+            self.assertIn('Would redownload audio', rendered)
+            self.assertIn('Would refresh embedded audio cover', rendered)
+            self.assertIn('Would fetch en subtitles', rendered)
 
     def test_parse_args_help(self):
         with patch("sys.argv", ["script_name", "--help"]):

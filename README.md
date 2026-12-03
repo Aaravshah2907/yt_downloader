@@ -136,7 +136,7 @@ pyytdl --web
 pyytdl --web --port 8080 --no-browser
 ```
 
-The GUI includes download controls for codec, bitrate, compact mode, PO tokens, MusicBrainz lookups, and alerts. Its History tab can re-download or delete an entry. Delete removes the entry from active history and indexes, cleans up unshared media and related files, and appends an audit record to `deleted_history.json`. The Commands tab lists terminal examples for the current CLI options, including `--list-deleted`.
+The GUI includes download controls for codec, bitrate, compact mode, PO tokens, MusicBrainz lookups, and alerts. In Active History, each entry can be re-downloaded, deleted, given a subtitle download, or have its artwork refreshed. Subtitle language supports English or all available languages. Audio artwork is embedded in the audio file; video artwork is saved as a sibling `.jpg` poster. These background tasks use the same progress display as downloads and deletion. Delete removes the entry from active history and indexes, cleans up unshared media and related files, and appends an audit record to `deleted_history.json`. The Commands tab lists terminal examples.
 
 Video subtitles are downloaded in English when available and saved as SRT/VTT
 sidecars in a `Subtitles` subfolder beside each video (including playlist and
@@ -145,6 +145,39 @@ channel folders). VLC’s default subtitle autodetection paths include
 separate files and can also be opened through VLC’s Subtitle menu. The GUI shows
 live progress for downloads, redownloads, and deletions, and its History tab has
 an Active and Deleted view.
+
+Subtitles can also be fetched later for any tracked audio or video file without
+downloading the media again. The files are placed in a `Subtitles` directory
+beside that media file; existing matching subtitle files are backed up before
+replacement.
+
+## Command and GUI feature matrix
+
+| Subcommand / action | What it does | Applies to | CLI command | GUI availability |
+| --- | --- | --- | --- | --- |
+| Download | Download one item | Audio or video | `pyytdl -a <url>` / `pyytdl -v <url>` | Download tab |
+| Playlist / channel | Download a collection | Audio or video | `pyytdl -a -p <url>` / `pyytdl -v -c <url>` | Download tab format selector |
+| Batch download | Download URLs from a file | Audio or video | `pyytdl -a --batch-file <file> [--dry-run]` | Maintenance tab; dry-run previews URLs |
+| Inspect | Preview metadata without saving media | Audio or video source | `pyytdl --info <url>` | Inspect tab |
+| Redownload | Replace tracked media with a backup retained | Audio or video | `pyytdl --redownload --id <id> [--codec opus|mp3|m4a] [-q <bitrate|resolution>] [--dry-run]` | Active History: Redownload |
+| Download subtitles | Fetch manual/automatic captions without downloading media; saves beside media in `Subtitles/` | Audio or video | `pyytdl --download-subs --id <id> [--subtitle-lang en|all] [--dry-run]` (or `--path <file>`) | Active History: Subtitles + language selector |
+| Refresh artwork | Embed updated thumbnail/frame cover for audio; save thumbnail/frame as a poster `.jpg` for video | Audio or video | `pyytdl --redownload-cover --id <id> [--timestamp 01:23] [--dry-run]` (or `--path <file>`) | Active History: Cover / Poster |
+| Delete | Remove tracked media and related unshared files, update indexes, append deleted audit record | Audio or video | `pyytdl --delete --id <id> [--dry-run]` | Active History: Delete; Deleted view |
+| List / search history | Show active entries and their disk status | Audio or video | `pyytdl --list-history [--filter audio|video|present|missing] [--search-history <text>] [--json]` | Active History + search |
+| List deleted | Review deleted audit records | Audio or video | `pyytdl --list-deleted` | Deleted History view |
+| Prune history | Remove stale/invalid entries from active tracking | Audio or video | `pyytdl --prune-history [--dry-run]` | Maintenance tab; dry-run included |
+| Repair history | Reconcile stale paths/media kinds and retain backups | Audio or video | `pyytdl --repair-history [--dry-run]` | Maintenance tab; dry-run included |
+| Optimize library | Convert MP3/M4A to Opus and update library metadata | Audio | `pyytdl --optimize-library [--dry-run]` | Maintenance tab; dry-run included; backup retained |
+| Sync lyrics | Backfill synced `.lrc` files | Audio | `pyytdl --sync-lyrics [--dry-run]` | Maintenance tab; dry-run included |
+| Review metadata | Retry MusicBrainz matching and keep unresolved items queued | Audio | `pyytdl --review-metadata [--dry-run]` | Maintenance tab; preview and apply modes |
+| Edit metadata | Edit selected tracked audio tags | Audio | `pyytdl --edit-metadata [<path>] [--dry-run]` | Maintenance tab; preview and apply modes |
+| Backfill tags | Fill missing genre/comment tags | Audio | `pyytdl --backfill-tags [--dry-run]` | Maintenance tab; dry-run included |
+| Doctor | Check dependencies, folders, and archive health | Both | `pyytdl --doctor` | Doctor tab |
+| Launch GUI | Open the local browser interface | Both | `pyytdl --web [--port 8080] [--no-browser]` | N/A |
+
+The GUI Maintenance tab now provides controls for batch downloads, history pruning/repair, library optimization, lyric sync, metadata review/editing, and tag backfill. Its shared dry-run checkbox previews operations before applying them, and the output viewer shows the task results. Editing tools make backups before changing existing audio tags; optimization retains its library backup.
+
+Common modifiers: `-o <directory>` selects an output directory; `--codec opus|mp3|m4a` and `-q <bitrate>` select audio format; `-q 720p|1080p|best` selects video quality; `--compact` (default) or `--no-compact` controls audio size/art scaling; `--po-token <value>` / `--auto-po-token`, `--no-musicbrainz`, `--no-alerts`, `--quiet`, and `--verbose` adjust download behavior.
 
 ## Code map
 

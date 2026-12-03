@@ -56,7 +56,7 @@ LEGACY_ARCHIVE_TXT = os.path.join(AUDIO_DIR, 'archive.txt')
 HISTORY_SCHEMA_VERSION = 2
 MEDIA_EXTENSIONS = ('.mp3', '.mp4', '.m4a', '.webm', '.mkv', '.opus', '.wav', '.mov', '.avi', '.m4v')
 VIDEO_EXTENSIONS = ('.mp4', '.webm', '.mkv', '.mov', '.avi', '.m4v')
-SIDECAR_EXTENSIONS = ('.info.json', '.jpg', '.webp', '.png', '.jpeg', '.description', '.srt', '.vtt')
+SIDECAR_EXTENSIONS = ('.info.json', '.jpg', '.webp', '.png', '.jpeg', '.description', '.srt', '.vtt', '.ass', '.lrc')
 MIN_VALID_MEDIA_BYTES = 64 * 1024
 
 VERBOSITY_QUIET = 0
@@ -109,6 +109,10 @@ def validate_args(args):
     if getattr(args, 'delete', False):
         if not any([getattr(args, 'del_id', None), getattr(args, 'del_url', None), getattr(args, 'del_path', None)]):
             return False, "Provide one of --id, --url, or --path with --delete."
+    if getattr(args, 'download_subs', False) and not any([getattr(args, 'del_id', None), getattr(args, 'del_path', None), getattr(args, 'url', None)]):
+        return False, "Provide --id or --path with --download-subs."
+    if getattr(args, 'redownload_cover', False) and not any([getattr(args, 'del_id', None), getattr(args, 'del_path', None), getattr(args, 'url', None)]):
+        return False, "Provide --id or --path with --redownload-cover."
     if getattr(args, 'prune_min_kb', None) is not None and not getattr(args, 'prune_history', False):
         return False, "--prune-min-kb requires --prune-history."
     if getattr(args, 'batch_file', None):
@@ -197,8 +201,8 @@ def collect_delete_targets(paths):
         base, _ = os.path.splitext(expanded)
         for ext in MEDIA_EXTENSIONS:
             targets.add(base + ext)
-        if os.path.splitext(expanded)[1].lower() in VIDEO_EXTENSIONS:
-            targets.update(find_video_subtitle_sidecars(expanded))
+        if os.path.splitext(expanded)[1].lower() in MEDIA_EXTENSIONS:
+            targets.update(find_media_subtitle_sidecars(expanded, include_legacy_video_layout=os.path.splitext(expanded)[1].lower() in VIDEO_EXTENSIONS))
 
     for media in list(targets):
         media_base, _ = os.path.splitext(media)
@@ -206,30 +210,31 @@ def collect_delete_targets(paths):
             targets.add(media_base + ext)
     return {p for p in targets if os.path.exists(p)}
 
-def find_video_subtitle_sidecars(media_path):
-    """Find SRT/VTT files beside one video, including the previous folder layout."""
+def find_media_subtitle_sidecars(media_path, include_legacy_video_layout=False):
+    """Find subtitle sidecars beside media, including the previous video layout."""
     media_path = os.path.abspath(os.path.expanduser(media_path))
     stem = os.path.splitext(os.path.basename(media_path))[0]
     media_dir = os.path.dirname(media_path)
     subtitle_dirs = [os.path.join(media_dir, 'Subtitles')]
 
     # Older builds put every subtitle under <output>/Subtitles/<playlist-or-channel>/.
-    video_root = os.path.abspath(os.path.expanduser(VIDEO_DIR))
-    try:
-        if os.path.commonpath((media_path, video_root)) == video_root:
-            relative_dir = os.path.relpath(media_dir, video_root)
-            subtitle_dirs.append(os.path.join(video_root, 'Subtitles', relative_dir))
-        else:
-            parent = media_dir
-            for _ in range(8):
-                relative_dir = os.path.relpath(media_dir, parent)
-                subtitle_dirs.append(os.path.join(parent, 'Subtitles', relative_dir))
-                next_parent = os.path.dirname(parent)
-                if next_parent == parent:
-                    break
-                parent = next_parent
-    except ValueError:
-        pass
+    if include_legacy_video_layout:
+        video_root = os.path.abspath(os.path.expanduser(VIDEO_DIR))
+        try:
+            if os.path.commonpath((media_path, video_root)) == video_root:
+                relative_dir = os.path.relpath(media_dir, video_root)
+                subtitle_dirs.append(os.path.join(video_root, 'Subtitles', relative_dir))
+            else:
+                parent = media_dir
+                for _ in range(8):
+                    relative_dir = os.path.relpath(media_dir, parent)
+                    subtitle_dirs.append(os.path.join(parent, 'Subtitles', relative_dir))
+                    next_parent = os.path.dirname(parent)
+                    if next_parent == parent:
+                        break
+                    parent = next_parent
+        except ValueError:
+            pass
 
     matches = set()
     for subtitle_dir in dict.fromkeys(subtitle_dirs):
@@ -237,7 +242,7 @@ def find_video_subtitle_sidecars(media_path):
             continue
         matches.update(
             os.path.join(subtitle_dir, name) for name in os.listdir(subtitle_dir)
-            if name.startswith(stem + '.') and os.path.splitext(name)[1].lower() in ('.srt', '.vtt')
+            if name.startswith(stem + '.') and os.path.splitext(name)[1].lower() in ('.srt', '.vtt', '.ass', '.lrc')
         )
     return matches
 
@@ -902,11 +907,43 @@ def reconcile_unknown_history_entries():
     return {'classified': classified, 'moved': len(moved)}
 
 def prune_history(args):
+    if not getattr(args, 'dry_run', False) and not getattr(args, '_backups_ready', False):
+        preview = io.StringIO()
+        preview_args = type('PruneArgs', (), {
+            'prune_min_kb': getattr(args, 'prune_min_kb', None), 'dry_run': True,
+        })()
+        with contextlib.redirect_stdout(preview):
+            prune_history(preview_args)
+        preview_text = preview.getvalue()
+        backups = {}
+        try:
+            for path in dict.fromkeys([ARCHIVE_JSON, *get_archive_cleanup_paths(None)]):
+                backup = create_timestamped_backup(path)
+                if backup:
+                    backups[path] = backup
+            for line in preview_text.splitlines():
+                prefix = '[dry-run] Would delete tiny invalid file: '
+                if line.startswith(prefix):
+                    backup = create_timestamped_backup(line[len(prefix):])
+                    if backup:
+                        backups[line[len(prefix):]] = backup
+        except OSError as exc:
+            print(f'Could not back up prune targets; no changes were applied: {exc}', file=sys.stderr)
+            return False
+        if preview_text:
+            print(preview_text, end='')
+        print('Retained prune backups: ' + (', '.join(backups.values()) if backups else '(no existing targets)'))
+        actual_args = type('PruneArgs', (), {
+            'prune_min_kb': getattr(args, 'prune_min_kb', None), 'dry_run': False,
+            '_backups_ready': True, '_backup_map': backups,
+        })()
+        return prune_history(actual_args)
+
     history = load_archive(ARCHIVE_JSON)
     entries = history['entries']
     if not entries:
         print('History is empty. Nothing to prune.')
-        return
+        return True
     min_valid_media_bytes = MIN_VALID_MEDIA_BYTES
     user_min_kb = getattr(args, 'prune_min_kb', None)
     if user_min_kb is not None:
@@ -915,7 +952,9 @@ def prune_history(args):
     removed_by_media = {'audio': set(), 'video': set(), 'unknown': set()}
     normalized_updates = 0
     deleted_files = 0
+    cleanup_errors = 0
     for video_id in list(entries.keys()):
+        original_entry = entries[video_id]
         normalized = _normalize_entry(video_id, entries[video_id])
         original_paths = sorted(set(([normalized.get('primary_file')] if normalized.get('primary_file') else []) + normalized.get('files', [])))
         existing_files = []
@@ -946,6 +985,7 @@ def prune_history(args):
             existing_files.append(primary_file)
         existing_files = sorted(set(existing_files))
         tiny_files = sorted(set(tiny_files))
+        cleanup_failed = False
 
         if tiny_files:
             targets = collect_delete_targets(tiny_files)
@@ -960,10 +1000,16 @@ def prune_history(args):
                         deleted_files += 1
                     except Exception as e:
                         print(f'Error deleting tiny invalid file {target}: {e}')
+                        cleanup_failed = True
+
+        if cleanup_failed:
+            cleanup_errors += 1
+            print(f'Retaining history entry {video_id} because file cleanup failed.')
+            entries[video_id] = original_entry
+            continue
 
         if not existing_files and not primary_file:
             media_kind = normalized.get('media_kind') if normalized.get('media_kind') in ('audio', 'video') else 'unknown'
-            removed_by_media[media_kind].add(video_id)
             if not args.dry_run:
                 for target in sorted(collect_delete_targets(original_paths)):
                     try:
@@ -971,6 +1017,13 @@ def prune_history(args):
                         deleted_files += 1
                     except Exception as e:
                         print(f'Error deleting orphaned file {target}: {e}')
+                        cleanup_failed = True
+            if cleanup_failed:
+                cleanup_errors += 1
+                print(f'Retaining history entry {video_id} because orphan cleanup failed.')
+                entries[video_id] = original_entry
+                continue
+            removed_by_media[media_kind].add(video_id)
             del entries[video_id]
             continue
 
@@ -983,20 +1036,30 @@ def prune_history(args):
     removed_count = sum(len(v) for v in removed_by_media.values())
     if args.dry_run:
         print(f'[dry-run] Prune would remove {removed_count} stale entries, normalize {normalized_updates} entries, and delete {deleted_files} files (min-size={min_valid_media_bytes} bytes).')
-        return
+        return True
 
-    if removed_count or normalized_updates:
-        save_archive(ARCHIVE_JSON, history)
-    if removed_by_media['audio']:
-        remove_video_ids_from_archive_files(removed_by_media['audio'], media_kind='audio')
-    if removed_by_media['video']:
-        remove_video_ids_from_archive_files(removed_by_media['video'], media_kind='video')
-    if removed_by_media['unknown']:
-        remove_video_ids_from_archive_files(removed_by_media['unknown'], media_kind=None)
+    try:
+        if removed_count or normalized_updates:
+            save_archive(ARCHIVE_JSON, history)
+        if removed_by_media['audio']:
+            remove_video_ids_from_archive_files(removed_by_media['audio'], media_kind='audio', raise_errors=True)
+        if removed_by_media['video']:
+            remove_video_ids_from_archive_files(removed_by_media['video'], media_kind='video', raise_errors=True)
+        if removed_by_media['unknown']:
+            remove_video_ids_from_archive_files(removed_by_media['unknown'], media_kind=None, raise_errors=True)
+    except Exception as exc:
+        for path, backup in getattr(args, '_backup_map', {}).items():
+            try:
+                shutil.copy2(backup, path)
+            except OSError as restore_exc:
+                print(f'Failed to restore prune target {path} from {backup}: {restore_exc}', file=sys.stderr)
+        print(f'Prune rolled back after history/index update failure: {exc}', file=sys.stderr)
+        return False
 
     print(f'Pruned history: removed={removed_count}, normalized={normalized_updates}, deleted_files={deleted_files}, remaining={len(entries)}, min_size={min_valid_media_bytes} bytes')
     if removed_count or deleted_files:
         send_alert_notification(f'pyytdl Pruned: removed={removed_count}, deleted={deleted_files}, remaining={len(entries)}')
+    return cleanup_errors == 0
 
 def convert_remaining_files(directory, target_ext):
     if not os.path.exists(directory): return
@@ -1602,7 +1665,7 @@ def _apply_standard_audio_tags(filepath, info, use_musicbrainz=True, review_path
     return (meta, source) if ok else None
 
 
-def review_metadata(review_path=None, input_fn=input):
+def review_metadata(review_path=None, input_fn=input, dry_run=False):
     """Re-run MusicBrainz lookups on pending metadata_review.json entries and prompt for remaining failures."""
     items = _load_metadata_review(review_path)
     if not items:
@@ -1620,11 +1683,24 @@ def review_metadata(review_path=None, input_fn=input):
             continue
         mb = lookup_musicbrainz_metadata(item.get('title'), artist=item.get('artist'))
         if mb:
+            if dry_run:
+                print(f"[dry-run] Would update {os.path.basename(fpath)}: {mb['artist']} - {mb['title']} [{mb['album']}]")
+                still_failed.append(item)
+                continue
+            backup = create_timestamped_backup(fpath)
             if _write_audio_tags(fpath, mb):
                 print(f"  [✓] Resolved: {os.path.basename(fpath)} -> {mb['artist']} - {mb['title']} [{mb['album']}]")
                 updated_any = True
                 continue
+            if backup:
+                shutil.copy2(backup, fpath)
         still_failed.append(item)
+
+    if dry_run:
+        for item in still_failed:
+            print(f"[dry-run] Unresolved and would remain in review queue: {os.path.basename(item.get('file') or '')}")
+        print(f"[dry-run] Review preview complete. Would keep {len(still_failed)} unresolved item(s).")
+        return True
 
     for idx, item in enumerate(still_failed):
         fpath = item.get('file', '')
@@ -1662,6 +1738,9 @@ def review_metadata(review_path=None, input_fn=input):
             print("  [!] Failed to write tags; keeping in list.")
         remaining.append(item)
 
+    review_file = review_path or METADATA_REVIEW_JSON
+    if remaining != items and os.path.isfile(review_file):
+        create_timestamped_backup(review_file)
     _save_metadata_review(remaining, review_path)
     if updated_any:
         _refresh_mpd_database()
@@ -2021,6 +2100,7 @@ GLOBAL_DOWNLOAD_STATE = {
     'total_bytes': 0,
     'speed': None,
     'eta': None,
+    'output': '',
 }
 GLOBAL_DOWNLOAD_LOCK = threading.Lock()
 
@@ -2047,11 +2127,13 @@ def update_progress_state(status=None, title=None, downloaded=None, total=None,
     if message:
         GLOBAL_DOWNLOAD_STATE['message'] = message
 
-def finish_web_operation(status, message):
+def finish_web_operation(status, message, output=None):
     GLOBAL_DOWNLOAD_STATE.update({
         'status': status, 'message': message, 'phase': status,
         'percent': None, 'speed': None, 'eta': None,
     })
+    if output is not None:
+        GLOBAL_DOWNLOAD_STATE['output'] = output
 
 def cli_progress(label, completed, total, final=False):
     total = max(1, total)
@@ -2074,6 +2156,7 @@ def begin_web_download(message):
             'operation': message.split(' ', 1)[0].rstrip('…'),
             'phase': 'starting', 'title': None, 'percent': None,
             'downloaded_bytes': 0, 'total_bytes': 0, 'speed': None, 'eta': None,
+            'output': '',
         })
         return True
 
@@ -2160,6 +2243,7 @@ th { color: var(--muted); font-weight: 600; }
     <button class="tab-btn" onclick="showTab('inspect', this)">🔍 Inspect</button>
     <button class="tab-btn" onclick="showTab('history', this)">📜 History</button>
     <button class="tab-btn" onclick="showTab('doctor', this)">🩺 Doctor</button>
+    <button class="tab-btn" onclick="showTab('maintenance', this)">🛠 Maintenance</button>
     <button class="tab-btn" onclick="showTab('commands', this)">⌘ Commands</button>
   </div>
 
@@ -2237,6 +2321,7 @@ th { color: var(--muted); font-weight: 600; }
       <div><label for="hist-video-quality">Video quality:</label><select id="hist-video-quality"><option>1080p</option><option>720p</option><option>best</option></select></div>
     </div>
     <label class="check-label" style="margin-bottom:14px"><input id="hist-compact" type="checkbox" checked> Compact audio and cover art</label>
+    <div class="row"><div><label for="hist-subtitle-lang">Subtitle language:</label><select id="hist-subtitle-lang"><option value="en">English</option><option value="all">All available</option></select></div></div>
     <input type="text" id="hist-search" oninput="filterHistory()" placeholder="Search history by title or ID...">
     <div class="table-wrap">
       <table>
@@ -2263,6 +2348,41 @@ th { color: var(--muted); font-weight: 600; }
     <div id="doc-content" style="font-size:0.9rem; line-height:1.8">Loading...</div>
   </div>
 
+  <div id="tab-maintenance" class="card" style="display:none">
+    <h3>Library maintenance</h3>
+    <p class="hint">Preview first with dry-run checked. Results and progress appear below. Apply actions keep backups where they change existing files.</p>
+    <label class="check-label"><input id="maint-dry-run" type="checkbox" checked> Dry-run / preview only</label>
+    <h4>Batch download</h4>
+    <label for="maint-urls">One URL per line</label>
+    <textarea id="maint-urls" rows="4" placeholder="https://www.youtube.com/watch?v=..." style="width:100%;padding:10px 14px;background:#0a0f1d;border:1px solid var(--card-border);border-radius:8px;color:var(--text);margin-bottom:12px"></textarea>
+    <div class="row">
+      <div><label for="maint-media-type">Media type</label><select id="maint-media-type"><option value="2">Audio</option><option value="1">Video</option></select></div>
+      <div><label for="maint-codec">Audio codec</label><select id="maint-codec"><option>opus</option><option>mp3</option><option>m4a</option></select></div>
+    </div>
+    <button class="btn" onclick="runMaintenance('batch')">Run batch download</button>
+    <h4 style="margin-top:20px">Library tasks</h4>
+    <div class="flag-grid">
+      <button class="btn" onclick="runMaintenance('prune')">Prune history</button>
+      <button class="btn" onclick="runMaintenance('repair')">Repair history</button>
+      <button class="btn" onclick="runMaintenance('optimize')">Optimize audio library</button>
+      <button class="btn" onclick="runMaintenance('lyrics')">Sync lyrics</button>
+      <button class="btn" onclick="runMaintenance('review')">Review metadata matches</button>
+      <button class="btn" onclick="runMaintenance('backfill')">Backfill missing tags</button>
+    </div>
+    <h4 style="margin-top:20px">Edit audio tags</h4>
+    <label for="maint-track">Tracked audio file</label><select id="maint-track"><option value="">Loading audio history...</option></select>
+    <button class="btn" style="margin-bottom:12px" onclick="loadSelectedTags()">Load current tags</button>
+    <div class="row">
+      <div><label for="maint-title">Title</label><input id="maint-title"></div><div><label for="maint-artist">Artist</label><input id="maint-artist"></div>
+      <div><label for="maint-album">Album</label><input id="maint-album"></div><div><label for="maint-album-artist">Album artist</label><input id="maint-album-artist"></div>
+      <div><label for="maint-genre">Genre</label><input id="maint-genre"></div><div><label for="maint-composer">Composer</label><input id="maint-composer"></div>
+      <div><label for="maint-comment">Comment</label><input id="maint-comment"></div>
+    </div>
+    <button class="btn" onclick="runMaintenance('edit')">Preview / apply tag edits</button>
+    <div id="maint-status" class="status-box"></div>
+    <pre id="maint-output" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;background:#0a0f1d;border:1px solid var(--card-border);border-radius:8px;padding:14px;margin-top:14px;color:#cbd5e1">Task output will appear here.</pre>
+  </div>
+
   <div id="tab-commands" class="card" style="display:none">
     <h3 style="margin-bottom:8px">CLI flags and commands</h3>
     <p class="hint">Run these in Terminal. Replace values in angle brackets with your own paths, URLs, IDs, or search text.</p>
@@ -2274,7 +2394,8 @@ th { color: var(--muted); font-weight: 600; }
       <div class="command-item"><code>pyytdl --redownload [--path &lt;file&gt; | --id &lt;id&gt;] [--codec opus|mp3|m4a] [-q &lt;bitrate|720p|1080p|best&gt;] [--no-compact]</code><span>Retry a tracked audio or video file. Existing files are backed up before overwrite.</span></div>
       <div class="command-item"><code>pyytdl --list-history [--filter audio|video|present|missing] [--search-history &lt;text&gt;] [--json]</code><span>Inspect active tracked files and find missing or problematic entries.</span></div>
       <div class="command-item"><code>pyytdl --list-deleted</code><span>Review deletion audit records retained separately from active history.</span></div>
-      <div class="command-item"><code>pyytdl --redownload-cover [--timestamp 01:23] --path &lt;file&gt;</code><span>Replace cover art from the YouTube thumbnail or a video frame.</span></div>
+      <div class="command-item"><code>pyytdl --redownload-cover [--timestamp 01:23] --id &lt;id&gt;</code><span>Refresh embedded audio cover art or save a video poster image.</span></div>
+      <div class="command-item"><code>pyytdl --download-subs --id &lt;id&gt; [--subtitle-lang en|all]</code><span>Fetch subtitles for tracked audio or video into its Subtitles folder.</span></div>
       <div class="command-item"><code>pyytdl --optimize-library [--dry-run]</code><span>Convert MP3/M4A library files to Opus after a confirmation and backup.</span></div>
       <div class="command-item"><code>pyytdl --repair-history [--dry-run]</code><span>Fix stale MP3/M4A paths only when matching Opus files are present; keeps a backup.</span></div>
       <div class="command-item"><code>pyytdl --sync-lyrics [--dry-run]</code><span>Backfill missing synced lyrics.</span></div>
@@ -2329,12 +2450,13 @@ updateQualityOptions();
 
 function showTab(tab, btn) {
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-  ['download', 'inspect', 'history', 'doctor', 'commands'].forEach(t => {
+  ['download', 'inspect', 'history', 'doctor', 'maintenance', 'commands'].forEach(t => {
     document.getElementById('tab-' + t).style.display = (t === tab) ? 'block' : 'none';
   });
   if (btn) btn.classList.add('active');
   if (tab === 'history') loadHistory();
   if (tab === 'doctor') loadDoctor();
+  if (tab === 'maintenance') loadMaintenanceAudio();
 }
 
 async function startDownload() {
@@ -2388,13 +2510,60 @@ function pollStatus(statusId, buttonId) {
         if (btn) btn.disabled = false;
         clearInterval(interval);
         if (statusId === 'hist-status') loadHistory();
+        if (statusId === 'maint-status') document.getElementById('maint-output').textContent = data.output || data.message;
       } else if (data.status === 'error') {
         renderOperationStatus(status, {...data, message: '✗ ' + data.message});
         if (btn) btn.disabled = false;
         clearInterval(interval);
+        if (statusId === 'maint-status') document.getElementById('maint-output').textContent = data.output || data.message;
       }
     } catch (_) {}
   }, 1000);
+}
+
+async function loadMaintenanceAudio() {
+  const select = document.getElementById('maint-track');
+  try {
+    const res = await fetch('/api/audio'); const items = await res.json();
+    select.replaceChildren(new Option('Choose a tracked audio file', ''));
+    items.forEach(i => select.add(new Option(`${i.title} — ${i.primary_file}`, i.video_id)));
+  } catch (_) { select.replaceChildren(new Option('Could not load audio history', '')); }
+}
+
+async function loadSelectedTags() {
+  const videoId = document.getElementById('maint-track').value;
+  if (!videoId) return;
+  const res = await fetch('/api/metadata', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({video_id:videoId})});
+  const data = await res.json();
+  if (!res.ok) { document.getElementById('maint-output').textContent = data.error || 'Could not load tags'; return; }
+  for (const key of ['title','artist','album','album_artist','composer','genre','comment']) {
+    document.getElementById('maint-' + key.replace('_','-')).value = data.tags[key] || '';
+  }
+  document.getElementById('maint-output').textContent = `Loaded current tags for ${data.path}`;
+}
+
+async function runMaintenance(operation) {
+  const status = document.getElementById('maint-status');
+  const output = document.getElementById('maint-output');
+  const dryRun = document.getElementById('maint-dry-run').checked;
+  if (!dryRun && !confirm(`Apply ${operation.replace(/-/g, ' ')} now? The task may change files or download media.`)) return;
+  const payload = {operation, dry_run:dryRun};
+  if (operation === 'batch') {
+    payload.urls = document.getElementById('maint-urls').value.split(/\\r?\\n/).map(x => x.trim()).filter(Boolean);
+    payload.media_type = document.getElementById('maint-media-type').value;
+    payload.codec = document.getElementById('maint-codec').value;
+  }
+  if (operation === 'edit') {
+    payload.video_id = document.getElementById('maint-track').value;
+    payload.tags = Object.fromEntries(['title','artist','album','album_artist','genre','composer','comment'].map(k => [k, document.getElementById('maint-' + k.replace('_','-')).value]));
+  }
+  status.className = 'status-box show downloading'; status.textContent = dryRun ? 'Preparing dry-run preview...' : 'Starting task...';
+  output.textContent = 'Working...';
+  try {
+    const res = await fetch('/api/maintenance', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const data = await res.json(); if (!res.ok) throw new Error(data.error || 'Could not start task');
+    status.textContent = data.message || 'Task started'; pollStatus('maint-status', null);
+  } catch (err) { status.className = 'status-box show error'; status.textContent = err.message; output.textContent = err.message; }
 }
 
 async function inspectUrl() {
@@ -2487,11 +2656,34 @@ function renderHistory(items) {
     const remove = document.createElement('button'); remove.className = 'btn danger-btn'; remove.style.cssText = 'width:auto;padding:6px 10px;font-size:.8rem';
     remove.textContent = 'Delete'; remove.title = 'Delete media and remove it from active history';
     remove.addEventListener('click', () => deleteHistory(i.video_id, i.title));
-    const actions = document.createElement('div'); actions.className = 'action-group'; actions.append(action, remove);
+    const subs = document.createElement('button'); subs.className = 'btn'; subs.style.cssText = 'width:auto;padding:6px 10px;font-size:.8rem';
+    subs.textContent = 'Subtitles'; subs.title = 'Download the selected subtitle language';
+    subs.addEventListener('click', () => downloadHistorySubtitles(i.video_id, i.title));
+    const artwork = document.createElement('button'); artwork.className = 'btn'; artwork.style.cssText = 'width:auto;padding:6px 10px;font-size:.8rem';
+    artwork.textContent = i.media_kind === 'video' ? 'Poster' : 'Cover'; artwork.title = i.media_kind === 'video' ? 'Refresh video poster thumbnail' : 'Refresh embedded cover art';
+    artwork.addEventListener('click', () => refreshHistoryArtwork(i.video_id, i.title, i.media_kind));
+    const actions = document.createElement('div'); actions.className = 'action-group'; actions.append(action, subs, artwork, remove);
     for (const value of [id, kind, status, title, date, actions]) { const cell = document.createElement('td'); cell.append(value); row.append(cell); }
     return row;
   }));
 }
+
+async function historyMediaAction(endpoint, videoId, title, actionLabel, extra = {}) {
+  if (!confirm(`${actionLabel} for “${title || videoId}”?`)) return;
+  const status = document.getElementById('hist-status');
+  status.className = 'status-box show downloading'; status.textContent = `Starting ${actionLabel.toLowerCase()}...`;
+  try {
+    const res = await fetch(endpoint, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({video_id:videoId, ...extra})});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Could not ${actionLabel.toLowerCase()}`);
+    status.className = 'status-box show downloading'; status.textContent = data.message || `${actionLabel} started`;
+    pollStatus('hist-status', null);
+  } catch (err) { status.className = 'status-box show error'; status.textContent = err.message; }
+}
+function downloadHistorySubtitles(videoId, title) {
+  return historyMediaAction('/api/subtitles', videoId, title, 'Download subtitles', {language:document.getElementById('hist-subtitle-lang').value});
+}
+function refreshHistoryArtwork(videoId, title, mediaKind) { return historyMediaAction('/api/artwork', videoId, title, mediaKind === 'video' ? 'Refresh poster' : 'Refresh cover art'); }
 
 async function redownloadHistory(videoId, mediaKind) {
   if (!confirm(`Redownload this tracked ${mediaKind || 'media'} file?`)) return;
@@ -2577,6 +2769,127 @@ async function loadDoctor() {
 </html>
 """
 
+GUI_MAINTENANCE_OPS = {'batch', 'prune', 'repair', 'optimize', 'lyrics', 'review', 'edit', 'backfill'}
+
+
+def run_gui_maintenance(operation, payload):
+    """Run one allow-listed GUI task and return its captured, viewer-ready output."""
+    output = io.StringIO()
+    dry_run = bool(payload.get('dry_run'))
+    success = True
+    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        if operation == 'batch':
+            urls = payload.get('urls')
+            media_type = payload.get('media_type')
+            if not isinstance(urls, list) or not urls or len(urls) > 100:
+                raise ValueError('Enter between 1 and 100 URLs.')
+            if media_type not in (MEDIA_TYPE_AUDIO, MEDIA_TYPE_VIDEO):
+                raise ValueError('Choose audio or video downloads.')
+            clean_urls = []
+            for raw in urls:
+                if not isinstance(raw, str):
+                    raise ValueError('Every URL must be text.')
+                url = raw.strip()
+                if not url.startswith(('https://www.youtube.com/', 'https://youtube.com/', 'https://youtu.be/', 'https://m.youtube.com/')):
+                    raise ValueError(f'Unsupported URL: {url}')
+                clean_urls.append(url)
+            if dry_run:
+                print(f'[dry-run] Would download {len(clean_urls)} {"audio" if media_type == MEDIA_TYPE_AUDIO else "video"} item(s):')
+                for url in clean_urls:
+                    print(f'  {url}')
+            else:
+                codec = payload.get('codec', 'opus')
+                if codec not in AUDIO_CODECS:
+                    raise ValueError('Unsupported audio codec.')
+                quality = payload.get('quality') or ('320k' if media_type == MEDIA_TYPE_AUDIO else '1080p')
+                allowed_quality = {'128k', '192k', '256k', '320k', '128', '192', '256', '320'} if media_type == MEDIA_TYPE_AUDIO else {'720p', '1080p', 'best', '720', '1080'}
+                if quality not in allowed_quality:
+                    raise ValueError('Unsupported quality for the selected media type.')
+                options = {'codec': codec, 'quality': quality, 'verbosity': VERBOSITY_NORMAL}
+                for index, url in enumerate(clean_urls, 1):
+                    update_progress_state(status='processing', percent=(index - 1) * 100 / len(clean_urls),
+                                          message=f'Downloading {index}/{len(clean_urls)}: {url}')
+                    print(f'[{index}/{len(clean_urls)}] {url}')
+                    if download_youtube(url, media_type, options) is False:
+                        success = False
+                        print(f'[!] Failed: {url}')
+        elif operation == 'prune':
+            args = type('PruneArgs', (), {'prune_min_kb': payload.get('prune_min_kb'), 'dry_run': dry_run})()
+            success = prune_history(args) is not False
+        elif operation == 'repair':
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'optimize_library.py')
+            cmd = [sys.executable, script, '--repair-history'] + (['--dry-run'] if dry_run else [])
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            output.write(res.stdout or '')
+            output.write(res.stderr or '')
+            success = res.returncode == 0
+        elif operation == 'optimize':
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'optimize_library.py')
+            cmd = [sys.executable, script, '--to-opus']
+            if dry_run:
+                cmd.append('--dry-run')
+            else:
+                cmd.append('--yes')
+            # The optimizer's final prompt asks whether to delete its backup.
+            # Answer no so the full library backup remains available.
+            res = subprocess.run(cmd, input='' if dry_run else 'n\n', capture_output=True, text=True, timeout=7200)
+            output.write(res.stdout or '')
+            output.write(res.stderr or '')
+            success = res.returncode == 0
+        elif operation == 'lyrics':
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sync_lyrics.py')
+            cmd = [sys.executable, script] + (['--dry-run'] if dry_run else [])
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
+            output.write(res.stdout or '')
+            output.write(res.stderr or '')
+            success = res.returncode == 0
+        elif operation == 'backfill':
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backfill_tags.py')
+            cmd = [sys.executable, script] + (['--dry-run'] if dry_run else [])
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
+            output.write(res.stdout or '')
+            output.write(res.stderr or '')
+            success = res.returncode == 0
+        elif operation == 'review':
+            success = review_metadata(dry_run=dry_run, input_fn=lambda _prompt: 'k')
+        elif operation == 'edit':
+            video_id = str(payload.get('video_id') or '')
+            entry = load_archive(ARCHIVE_JSON).get('entries', {}).get(video_id)
+            if not entry or infer_entry_media_kind(entry) != 'audio':
+                raise ValueError('Choose a tracked audio file from the list.')
+            path = entry.get('primary_file')
+            if not isinstance(path, str) or not os.path.isfile(expand_path(path)):
+                raise ValueError('The selected audio file is missing.')
+            allowed = {'title', 'artist', 'album', 'album_artist', 'composer', 'genre', 'comment'}
+            raw_tags = payload.get('tags')
+            if not isinstance(raw_tags, dict):
+                raise ValueError('Tag values are missing.')
+            tags = {key: value.strip() for key, value in raw_tags.items() if key in allowed and isinstance(value, str) and value.strip()}
+            if not tags:
+                raise ValueError('Enter at least one tag value.')
+            if any(len(value) > 4096 for value in tags.values()):
+                raise ValueError('Tag values must be 4096 characters or shorter.')
+            path = expand_path(path)
+            if dry_run:
+                print(f'[dry-run] Would update {path}:')
+                for key, value in tags.items():
+                    print(f'  {key}={value}')
+            else:
+                backup = create_timestamped_backup(path)
+                if not backup:
+                    raise RuntimeError('Could not create an audio backup; no tags were changed.')
+                if not _write_audio_tags(path, tags):
+                    shutil.copy2(backup, path)
+                    success = False
+                    print(f'Failed to write tags. Restored backup: {backup}')
+                else:
+                    print(f'Updated tags for {path}')
+                    print(f'Backup retained: {backup}')
+                    _refresh_mpd_database()
+        else:
+            raise ValueError('Unknown maintenance task.')
+    return success, output.getvalue()
+
 class WebUIHandler(http.server.BaseHTTPRequestHandler):
     """Serve the local GUI and validate API requests before workers start."""
     def log_message(self, format, *args):
@@ -2635,6 +2948,19 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
                     'primary_file': entry.get('primary_file'),
                 })
             self.send_json(items)
+            return
+
+        if parsed.path == '/api/audio':
+            ensure_history_paths_repaired()
+            entries = load_archive(ARCHIVE_JSON).get('entries', {})
+            items = []
+            for video_id, entry in entries.items():
+                if (entry.get('media_kind') or infer_entry_media_kind(entry)) != 'audio':
+                    continue
+                path = entry.get('primary_file')
+                if isinstance(path, str) and os.path.isfile(expand_path(path)):
+                    items.append({'video_id': video_id, 'title': str(entry.get('title') or os.path.basename(path)), 'primary_file': path})
+            self.send_json(sorted(items, key=lambda item: item['title'].casefold()))
             return
 
         if parsed.path == '/api/doctor':
@@ -2808,6 +3134,40 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({'message': 'Redownload started', 'video_id': video_id})
             return
 
+        if parsed.path in ('/api/subtitles', '/api/artwork'):
+            video_id = str(payload.get('video_id') or '').strip()
+            if not video_id:
+                self.send_json({'error': 'Missing video_id'}, status=400)
+                return
+            if parsed.path == '/api/artwork':
+                ensure_history_paths_repaired()
+            entry = load_archive(ARCHIVE_JSON).get('entries', {}).get(video_id)
+            if not entry:
+                self.send_json({'error': 'History entry not found'}, status=404)
+                return
+            language = payload.get('language', 'en')
+            if parsed.path == '/api/subtitles' and (not isinstance(language, str) or (language.lower() != 'all' and not re.fullmatch(r'[A-Za-z0-9_-]+', language))):
+                self.send_json({'error': 'Invalid subtitle language'}, status=400)
+                return
+            operation = 'Downloading subtitles' if parsed.path == '/api/subtitles' else 'Refreshing artwork'
+            if not begin_web_download(f'{operation} for {video_id}...'):
+                self.send_json({'error': 'Another task is already in progress'}, status=409)
+                return
+            def worker():
+                try:
+                    if parsed.path == '/api/subtitles':
+                        success = download_subtitles_tracked(video_id=video_id, language=language)
+                        label = 'Subtitle download'
+                    else:
+                        success = redownload_cover_art(video_id=video_id)
+                        label = 'Artwork refresh'
+                    finish_web_operation('completed' if success else 'error', f'{label} completed.' if success else f'{label} failed.')
+                except Exception as exc:
+                    finish_web_operation('error', f'Error: {exc}')
+            threading.Thread(target=worker, daemon=True).start()
+            self.send_json({'message': f'{operation} started', 'video_id': video_id})
+            return
+
         if parsed.path == '/api/delete':
             video_id = str(payload.get('video_id') or '').strip()
             if not video_id:
@@ -2833,6 +3193,60 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
 
             threading.Thread(target=worker, daemon=True).start()
             self.send_json({'message': 'Deletion started', 'video_id': video_id})
+            return
+
+        if parsed.path == '/api/metadata':
+            video_id = str(payload.get('video_id') or '').strip()
+            entry = load_archive(ARCHIVE_JSON).get('entries', {}).get(video_id)
+            if not entry or (entry.get('media_kind') or infer_entry_media_kind(entry)) != 'audio':
+                self.send_json({'error': 'Tracked audio entry not found'}, status=404)
+                return
+            stored_path = entry.get('primary_file')
+            if not isinstance(stored_path, str) or not stored_path:
+                self.send_json({'error': 'Audio file path is missing'}, status=404)
+                return
+            path = expand_path(stored_path)
+            if not os.path.isfile(path):
+                self.send_json({'error': 'Audio file is missing'}, status=404)
+                return
+            probe = subprocess.run(['ffprobe', '-v', 'quiet', '-print_format', 'json', '-show_format', path], capture_output=True, text=True)
+            try:
+                raw_tags = json.loads(probe.stdout).get('format', {}).get('tags', {}) if probe.returncode == 0 else {}
+                tags = {str(key).lower(): str(value) for key, value in raw_tags.items()}
+            except (ValueError, AttributeError):
+                tags = {}
+            self.send_json({'path': path, 'tags': tags})
+            return
+
+        if parsed.path == '/api/maintenance':
+            operation = payload.get('operation')
+            dry_run = payload.get('dry_run', True)
+            if not isinstance(operation, str):
+                self.send_json({'error': 'Maintenance task must be a string'}, status=400)
+                return
+            if operation not in GUI_MAINTENANCE_OPS:
+                self.send_json({'error': 'Unsupported maintenance task'}, status=400)
+                return
+            if not isinstance(dry_run, bool):
+                self.send_json({'error': 'dry_run must be a boolean'}, status=400)
+                return
+            if not begin_web_download(f'Running {operation}...'):
+                self.send_json({'error': 'Another task is already in progress'}, status=409)
+                return
+
+            def worker():
+                captured = ''
+                try:
+                    success, captured = run_gui_maintenance(operation, payload)
+                    finish_web_operation('completed' if success else 'error',
+                                         f'{operation.title()} finished.' if success else f'{operation.title()} failed.',
+                                         output=captured)
+                except Exception as exc:
+                    captured = (captured + '\n' if captured else '') + str(exc)
+                    finish_web_operation('error', f'{operation.title()} failed: {exc}', output=captured)
+
+            threading.Thread(target=worker, daemon=True).start()
+            self.send_json({'message': f'{operation.title()} started', 'operation': operation})
             return
 
         self.send_response(404)
@@ -2872,7 +3286,8 @@ def parse_args(args=None):
             "  pyytdl -a --no-compact <url>                     Download 320k MP3 + full-res square art\n"
             "  pyytdl --redownload [--path <file> | --id <id>]  Redownload tracked audio or video (with backup)\n"
             "  pyytdl --list-deleted                           List removed entries kept in deleted_history.json\n"
-            "  pyytdl --redownload-cover [--timestamp 01:23]    Replace cover art (thumbnail or video frame)\n"
+            "  pyytdl --download-subs --id <id> [--subtitle-lang en|all] Fetch captions for tracked audio/video\n"
+            "  pyytdl --redownload-cover --id <id> [--timestamp 01:23] Refresh audio cover or video poster\n"
             "  pyytdl --edit-metadata                           Pick track in yazi and edit tags in nvim\n"
             "  pyytdl --review-metadata                         Retry MusicBrainz / fix unresolved tags\n"
             "  pyytdl --optimize-library [--dry-run]            Shrink existing MP3s to 128k Opus\n"
@@ -2915,7 +3330,7 @@ def parse_args(args=None):
     parser.add_argument('--auto-po-token', action='store_true', help='Automatically fetch an Android PO token using yt-dlp to bypass bot detection')
     parser.add_argument('--no-musicbrainz', action='store_true', help='Skip online MusicBrainz lookup and use local regex metadata rules only')
     parser.add_argument('--no-alerts', dest='no_alerts', action='store_true', help='Suppress alert notifications on completion/failure (also suppressed by --quiet)')
-    parser.add_argument('--dry-run', action='store_true', help='Preview delete or prune history changes without deleting files or modifying history')
+    parser.add_argument('--dry-run', action='store_true', help='Preview supported downloads, maintenance, metadata, conversion, and deletion operations without applying changes')
     verbosity_group = parser.add_mutually_exclusive_group()
     verbosity_group.add_argument('--quiet', action='store_true', help='Reduce console output to errors only')
     verbosity_group.add_argument('--verbose', action='store_true', help='Enable detailed verbose yt-dlp logging output')
@@ -2929,14 +3344,16 @@ def parse_args(args=None):
     maintenance_group.add_argument('--backfill-tags', dest='backfill_tags', action='store_true', help='Backfill missing genre and comment tags for existing Yt-Music files')
     maintenance_group.add_argument('--redownload', dest='redownload', action='store_true', help='Redownload tracked audio or video via history (supports audio codec/bitrate or video resolution)')
     maintenance_group.add_argument('--redownload-cover', dest='redownload_cover', action='store_true', help='Redownload cover art for a tracked file (thumbnail default, or frame at --timestamp)')
+    maintenance_group.add_argument('--download-subs', dest='download_subs', action='store_true', help='Download subtitles for a tracked audio or video file into a Subtitles folder')
     maintenance_group.add_argument('--optimize-library', dest='optimize_library', action='store_true', help='Shrink existing MP3s to 128k Opus + 600x600 cover art (supports --dry-run)')
     maintenance_group.add_argument('--repair-history', dest='repair_history', action='store_true', help='Repair stale MP3/M4A history paths when the matching Opus file exists (supports --dry-run)')
     maintenance_group.add_argument('--sync-lyrics', dest='sync_lyrics', action='store_true', help='Backfill missing .lrc lyrics for existing Yt-Music tracks (supports --dry-run)')
     maintenance_group.add_argument('--doctor', '--check', dest='doctor', action='store_true', help='Run a system reliability check on dependencies, permissions, and archive integrity')
     parser.add_argument('--timestamp', help='Video timestamp (e.g. 01:23 or 83) to capture frame as cover art with --redownload-cover')
-    parser.add_argument('--id', dest='del_id', help='Video ID to delete with --delete')
+    parser.add_argument('--subtitle-lang', default='en', help='Subtitle language code for --download-subs (default: en; use all for all available languages)')
+    parser.add_argument('--id', dest='del_id', help='Tracked video ID for --delete, --redownload, --download-subs, or --redownload-cover')
     parser.add_argument('--url', dest='del_url', help='Video URL to delete with --delete')
-    parser.add_argument('--path', dest='del_path', help='Exact file path to delete with --delete')
+    parser.add_argument('--path', dest='del_path', help='Exact tracked media path for --delete, --redownload, --download-subs, or --redownload-cover')
     parser.add_argument('--prune-min-kb', type=int, help='For --prune-history, minimum file size in KB (smaller files are treated as invalid)')
     parser.add_argument('--json', dest='as_json', action='store_true', help='Output history in machine-readable JSON format')
     parser.add_argument('--search-history', dest='search_history', help='Search history entries by title or video ID (case-insensitive)')
@@ -2987,6 +3404,95 @@ def _embed_cover_art(file_path, cover_jpg):
         return False
     os.replace(tmp_out, file_path)
     return True
+
+
+def download_subtitles_tracked(target=None, video_id=None, language='en'):
+    """Download subtitles without redownloading media; retain prior sidecars on failure."""
+    try:
+        ensure_history_paths_repaired()
+    except Exception as exc:
+        print(f'Could not reconcile history before subtitle download: {exc}', file=sys.stderr)
+        return False
+    history = load_archive(ARCHIVE_JSON)
+    entry = None
+    vid = str(video_id) if video_id else None
+    if vid:
+        entry = history.get('entries', {}).get(vid)
+    elif target:
+        vid, entry = _find_history_entry_for_file(expand_path(target), history=history)
+    if not vid or not entry:
+        print('Tracked media not found in download_history.json.', file=sys.stderr)
+        return False
+    media_path = entry.get('primary_file')
+    if not isinstance(media_path, str) or not os.path.isfile(expand_path(media_path)):
+        print('The tracked media file is missing; restore or redownload it before fetching subtitles.', file=sys.stderr)
+        return False
+    media_path = expand_path(media_path)
+    source_url = entry.get('webpage_url') or entry.get('url') or f'https://www.youtube.com/watch?v={vid}'
+    language = str(language or 'en').strip()
+    langs = ['all'] if language.lower() == 'all' else [language]
+    if any(not re.fullmatch(r'[A-Za-z0-9_-]+', item) for item in langs):
+        print('Invalid subtitle language. Use a language code such as en or all.', file=sys.stderr)
+        return False
+    subtitle_dir = os.path.join(os.path.dirname(media_path), 'Subtitles')
+    try:
+        os.makedirs(subtitle_dir, exist_ok=True)
+    except OSError as exc:
+        print(f'Could not create subtitle folder {subtitle_dir}: {exc}', file=sys.stderr)
+        return False
+    stem = os.path.splitext(os.path.basename(media_path))[0]
+    pattern = os.path.join(subtitle_dir, stem + '.%(language)s.%(ext)s')
+    backups = []
+    try:
+        before = {}
+        for name in os.listdir(subtitle_dir):
+            if name.startswith(stem + '.') and name.lower().endswith(('.srt', '.vtt', '.ass', '.lrc')):
+                existing = os.path.join(subtitle_dir, name)
+                stat = os.stat(existing)
+                before[name] = (stat.st_mtime_ns, stat.st_size)
+                backup = create_timestamped_backup(existing)
+                if backup:
+                    backups.append((existing, backup))
+        update_progress_state(status='subtitles', message=f'Fetching subtitles ({language}) for {os.path.basename(media_path)}')
+        def subtitle_progress(data):
+            status = data.get('status')
+            if status == 'downloading':
+                total = data.get('total_bytes') or data.get('total_bytes_estimate')
+                done = data.get('downloaded_bytes')
+                pct = done * 100 / total if done is not None and total else None
+                if done is not None and total:
+                    cli_progress('Subtitles', done, total)
+                update_progress_state(status='downloading', title=data.get('info_dict', {}).get('title'),
+                                      downloaded=done, total=total, speed=data.get('speed'),
+                                      eta=data.get('eta'), percent=pct, message='Downloading subtitle file')
+        options = {
+            'quiet': True, 'no_warnings': True, 'ignoreconfig': True,
+            'skip_download': True, 'writesubtitles': True, 'writeautomaticsub': True,
+            'subtitleslangs': langs, 'subtitlesformat': 'srt/vtt/best',
+            'outtmpl': {'subtitle': pattern}, 'paths': {'subtitle': subtitle_dir},
+            'overwrites': True, 'progress_hooks': [subtitle_progress],
+        }
+        with yt_dlp.YoutubeDL(options) as ydl:
+            ydl.download([source_url])
+        candidates = [name for name in os.listdir(subtitle_dir) if name.startswith(stem + '.') and name.lower().endswith(('.srt', '.vtt', '.ass', '.lrc'))]
+        created = []
+        for name in candidates:
+            stat = os.stat(os.path.join(subtitle_dir, name))
+            if name not in before or before[name] != (stat.st_mtime_ns, stat.st_size):
+                created.append(name)
+        if not created:
+            print('No new or changed subtitles were available for this media.', file=sys.stderr)
+            return False
+        print(f'Downloaded subtitles: {os.path.join(subtitle_dir, created[0])}')
+        return True
+    except Exception as exc:
+        for original, backup in backups:
+            try:
+                shutil.copy2(backup, original)
+            except OSError as restore_exc:
+                print(f'Could not restore subtitle backup {backup}: {restore_exc}', file=sys.stderr)
+        print(f'Could not download subtitles: {exc}', file=sys.stderr)
+        return False
 
 
 def _pick_audio_file():
@@ -3084,9 +3590,15 @@ def redownload_tracked(target=None, video_id=None, options=None):
     return success
 
 
-def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=input):
+def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=input, video_id=None):
     if not check_ffmpeg_available():
         return False
+    if video_id:
+        tracked = load_archive(ARCHIVE_JSON).get('entries', {}).get(str(video_id)) or {}
+        target = tracked.get('primary_file')
+        if not target:
+            print(f'No active history entry found for {video_id}.', file=sys.stderr)
+            return False
     if not target:
         target = _pick_audio_file()
     if not target:
@@ -3103,8 +3615,11 @@ def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=inp
         print('Track not found in download_history.json; only files downloaded by pyytdl are supported.', file=sys.stderr)
         return False
 
-    source_url = entry.get('url') or f'https://www.youtube.com/watch?v={vid}'
-    vf_square = "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'"
+    source_url = entry.get('webpage_url') or entry.get('url') or f'https://www.youtube.com/watch?v={vid}'
+    is_video = infer_entry_media_kind(entry) == 'video'
+    update_progress_state(status='processing', title=entry.get('title'), percent=None,
+                          message='Refreshing video poster' if is_video else 'Refreshing embedded audio cover')
+    image_filter = 'scale=min(1280\\,iw):-2' if is_video else "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'"
 
     with tempfile.TemporaryDirectory(prefix='yt_cover_') as tmp:
         cover_jpg = os.path.join(tmp, 'cover.jpg')
@@ -3118,7 +3633,7 @@ def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=inp
                 print('Could not resolve video stream URL for frame capture.', file=sys.stderr)
                 return False
             res = subprocess.run(
-                ['ffmpeg', '-y', '-ss', str(timestamp), '-i', stream_url, '-frames:v', '1', '-vf', vf_square, '-q:v', '2', cover_jpg],
+                ['ffmpeg', '-y', '-ss', str(timestamp), '-i', stream_url, '-frames:v', '1', '-vf', image_filter, '-q:v', '2', cover_jpg],
                 capture_output=True, text=True,
             )
             if res.returncode != 0 or not os.path.exists(cover_jpg):
@@ -3139,7 +3654,7 @@ def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=inp
                 print('Failed to download video thumbnail.', file=sys.stderr)
                 return False
             res = subprocess.run(
-                ['ffmpeg', '-y', '-i', thumbs[0], '-vf', vf_square, '-q:v', '2', cover_jpg],
+                ['ffmpeg', '-y', '-i', thumbs[0], '-vf', image_filter, '-q:v', '2', cover_jpg],
                 capture_output=True, text=True,
             )
             if res.returncode != 0 or not os.path.exists(cover_jpg):
@@ -3159,14 +3674,35 @@ def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=inp
                 print('Cancelled; original cover art kept.')
                 return False
 
-        if not _embed_cover_art(file_path, cover_jpg):
-            print('Failed to embed cover art.', file=sys.stderr)
-            return False
+        if is_video:
+            poster_path = os.path.splitext(file_path)[0] + '.jpg'
+            backup = create_timestamped_backup(poster_path) if os.path.exists(poster_path) else None
+            try:
+                shutil.copy2(cover_jpg, poster_path)
+            except OSError as exc:
+                if backup:
+                    shutil.copy2(backup, poster_path)
+                print(f'Failed to save video poster: {exc}', file=sys.stderr)
+                return False
+            result_path = poster_path
+        else:
+            try:
+                backup = create_timestamped_backup(file_path)
+            except OSError as exc:
+                print(f'Could not back up audio before changing cover art: {exc}', file=sys.stderr)
+                return False
+            if not _embed_cover_art(file_path, cover_jpg):
+                if backup:
+                    shutil.copy2(backup, file_path)
+                print('Failed to embed cover art.', file=sys.stderr)
+                return False
+            result_path = file_path
 
     _refresh_mpd_database()
     mode = f'frame@{timestamp}' if timestamp else 'thumbnail'
-    print(f'[✓] Updated cover art ({mode}): {file_path}')
-    send_alert_notification(f'pyytdl Cover Updated ({mode}): {os.path.basename(file_path)}')
+    action = 'poster' if is_video else 'cover art'
+    print(f'[✓] Updated {action} ({mode}): {result_path}')
+    send_alert_notification(f'pyytdl {action.title()} Updated ({mode}): {os.path.basename(file_path)}')
     return True
 
 
@@ -3342,20 +3878,25 @@ def main(argv=None):
     if getattr(args, 'list_deleted', False):
         return 0 if list_deleted_history() else 1
     if getattr(args, 'prune_history', False):
-        prune_history(args)
-        return 0
+        ok = prune_history(args)
+        return 1 if ok is False else 0
     if getattr(args, 'review_metadata', False):
-        ok = review_metadata()
+        ok = review_metadata(dry_run=getattr(args, 'dry_run', False))
         return 0 if ok else 1
     if getattr(args, 'edit_metadata', False):
         script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'edit_metadata.sh')
         target = getattr(args, 'url', None)
         cmd = [script_file] + ([target] if target else [])
+        if getattr(args, 'dry_run', False):
+            cmd.append('--dry-run')
         res = subprocess.run(cmd)
         return res.returncode
     if getattr(args, 'backfill_tags', False):
         script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backfill_tags.py')
-        res = subprocess.run([sys.executable, script_file])
+        cmd = [sys.executable, script_file]
+        if getattr(args, 'dry_run', False):
+            cmd.append('--dry-run')
+        res = subprocess.run(cmd)
         return res.returncode
     if getattr(args, 'redownload', False):
         opts = {}
@@ -3371,11 +3912,70 @@ def main(argv=None):
             opts['no_musicbrainz'] = True
         opts['verbosity'] = resolve_verbosity(args)
         target = getattr(args, 'del_path', None) or getattr(args, 'url', None)
+        if getattr(args, 'dry_run', False):
+            ensure_history_paths_repaired()
+            history = load_archive(ARCHIVE_JSON)
+            video_id = getattr(args, 'del_id', None)
+            entry = history.get('entries', {}).get(str(video_id)) if video_id else None
+            if not entry and target:
+                video_id, entry = _find_history_entry_for_file(expand_path(target), history=history)
+            if not entry:
+                print('Tracked history entry not found; cannot preview redownload.', file=sys.stderr)
+                return 1
+            print(f"[dry-run] Would redownload {infer_entry_media_kind(entry) or 'audio'}: {entry.get('title') or video_id}")
+            print(f"[dry-run] Current file: {entry.get('primary_file') or '(not recorded)'}")
+            print(f"[dry-run] Requested options: {opts}")
+            return 0
         ok = redownload_tracked(target=target, video_id=getattr(args, 'del_id', None), options=opts)
         return 0 if ok else 1
     if getattr(args, 'redownload_cover', False):
         target = getattr(args, 'del_path', None) or getattr(args, 'url', None)
-        ok = redownload_cover_art(target=target, timestamp=getattr(args, 'timestamp', None))
+        if getattr(args, 'del_id', None):
+            ensure_history_paths_repaired()
+        if getattr(args, 'dry_run', False):
+            history = load_archive(ARCHIVE_JSON)
+            video_id = getattr(args, 'del_id', None)
+            entry = history.get('entries', {}).get(str(video_id)) if video_id else None
+            if not entry and target:
+                video_id, entry = _find_history_entry_for_file(expand_path(target), history=history)
+            if not entry:
+                print('Tracked history entry not found; cannot preview artwork refresh.', file=sys.stderr)
+                return 1
+            video = infer_entry_media_kind(entry) == 'video'
+            primary = entry.get('primary_file') or target
+            if not isinstance(primary, str):
+                print('Tracked media path is missing; cannot preview artwork destination.', file=sys.stderr)
+                return 1
+            output_path = os.path.splitext(primary)[0] + '.jpg' if video else primary
+            action = 'video poster' if video else 'embedded audio cover'
+            print(f'[dry-run] Would refresh {action} from ' + (f'frame at {args.timestamp}' if getattr(args, 'timestamp', None) else 'YouTube thumbnail'))
+            print(f'[dry-run] Output: {output_path}')
+            return 0
+        ok = redownload_cover_art(target=target, timestamp=getattr(args, 'timestamp', None),
+                                  video_id=getattr(args, 'del_id', None))
+        return 0 if ok else 1
+    if getattr(args, 'download_subs', False):
+        target = getattr(args, 'del_path', None) or getattr(args, 'url', None)
+        if getattr(args, 'dry_run', False):
+            ensure_history_paths_repaired()
+            history = load_archive(ARCHIVE_JSON)
+            video_id = getattr(args, 'del_id', None)
+            entry = history.get('entries', {}).get(str(video_id)) if video_id else None
+            if not entry and target:
+                video_id, entry = _find_history_entry_for_file(expand_path(target), history=history)
+            if not entry:
+                print('Tracked history entry not found; cannot preview subtitle download.', file=sys.stderr)
+                return 1
+            primary = entry.get('primary_file')
+            if not isinstance(primary, str):
+                print('Tracked media path is missing; cannot preview subtitle destination.', file=sys.stderr)
+                return 1
+            subtitle_dir = os.path.join(os.path.dirname(expand_path(primary)), 'Subtitles')
+            print(f"[dry-run] Would fetch {getattr(args, 'subtitle_lang', 'en')} subtitles for {entry.get('title') or video_id}")
+            print(f'[dry-run] Output folder: {subtitle_dir}')
+            return 0
+        ok = download_subtitles_tracked(target=target, video_id=getattr(args, 'del_id', None),
+                                        language=getattr(args, 'subtitle_lang', 'en'))
         return 0 if ok else 1
     if getattr(args, 'optimize_library', False):
         script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'optimize_library.py')
@@ -3462,6 +4062,13 @@ def main(argv=None):
         if not urls:
             print(f"No valid URLs found in batch file: {batch_file}", file=sys.stderr)
             return 1
+        if getattr(args, 'dry_run', False):
+            batch_kind = 'audio' if media_type in (MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_AUDIO) else 'video'
+            print(f'[dry-run] Would download {len(urls)} {batch_kind} item(s):')
+            for u in urls:
+                print(f'  {u}')
+            print(f'[dry-run] Options: {options}')
+            return 0
         if verbosity >= VERBOSITY_NORMAL:
             print(f"[*] Found {len(urls)} URLs in batch file: {batch_file}")
         failed = 0
@@ -3478,6 +4085,12 @@ def main(argv=None):
         if verbosity >= VERBOSITY_NORMAL:
             print(f"\n[*] Successfully processed all {len(urls)} batch URLs.")
         send_alert_notification(f'pyytdl Batch Complete: {len(urls)}/{len(urls)} succeeded')
+        return 0
+
+    if getattr(args, 'dry_run', False):
+        kind = 'audio' if media_type in (MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_AUDIO) else 'video'
+        print(f'[dry-run] Would download {kind}: {url}')
+        print(f'[dry-run] Options: {options}')
         return 0
 
     success = download_youtube(url, media_type, options if options else None)

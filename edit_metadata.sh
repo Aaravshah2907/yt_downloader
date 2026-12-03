@@ -3,6 +3,21 @@
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
+DRY_RUN=0
+FILTERED_ARGS=()
+for arg in "$@"; do
+  if [ "$arg" = "--dry-run" ]; then
+    DRY_RUN=1
+  else
+    FILTERED_ARGS+=("$arg")
+  fi
+done
+if [ "${#FILTERED_ARGS[@]}" -gt 0 ]; then
+  set -- "${FILTERED_ARGS[@]}"
+else
+  set --
+fi
+
 MUSIC_DIR="${YT_DOWNLOAD_DIR:-$HOME/Documents/Personal/Yt-Music}"
 MPD_MUSIC_DIR="$HOME/Documents/Personal/mpd/music"
 FILES=()
@@ -138,8 +153,31 @@ if [ "$BEFORE_HASH" = "$AFTER_HASH" ]; then
   exit 0
 fi
 
+if [ "$DRY_RUN" -eq 1 ]; then
+  python3 - "$META_TMP" "${FILES[@]}" <<'PY'
+import os, sys
+meta_tmp, files = sys.argv[1], sys.argv[2:]
+updates = {}
+with open(meta_tmp, "r", encoding="utf-8") as f:
+    for line in f:
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        k, v = k.strip().lower(), v.strip()
+        if k in ("title", "artist", "album", "album_artist", "composer", "genre", "comment", "track", "date") and v:
+            updates[k] = v
+print(f"[dry-run] Would update {len(files)} audio file(s):")
+for path in files:
+    print(f"  {path}")
+for key, value in updates.items():
+    print(f"  {key}={value}")
+PY
+  exit 0
+fi
+
 python3 - "$META_TMP" "${FILES[@]}" <<'PY'
-import os, subprocess, sys
+import os, shutil, subprocess, sys, time
 
 meta_tmp, files = sys.argv[1], sys.argv[2:]
 batch_mode = len(files) > 1
@@ -163,6 +201,12 @@ if not updates:
 
 ok = 0
 for audio_file in files:
+    backup = f"{audio_file}.bak.{time.time_ns()}"
+    try:
+        shutil.copy2(audio_file, backup)
+    except OSError as exc:
+        print(f"Could not back up {os.path.basename(audio_file)}: {exc}", file=sys.stderr)
+        continue
     ext = os.path.splitext(audio_file)[1]
     tmp_out = f"{audio_file}.tagtmp{ext}"
     cmd = ["ffmpeg", "-y", "-i", audio_file, "-c", "copy", "-map_metadata", "0"]
@@ -172,6 +216,7 @@ for audio_file in files:
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode == 0 and os.path.exists(tmp_out):
         os.replace(tmp_out, audio_file)
+        print(f"Backup retained: {backup}")
         ok += 1
     else:
         if os.path.exists(tmp_out):

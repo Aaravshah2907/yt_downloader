@@ -33,11 +33,11 @@ def infer_genre(rel_path, tags):
     return "Music"
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Backfill missing genre and comment tags in Yt-Music.")
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying files")
     parser.add_argument("--limit", type=int, default=0, help="Max files to update (0 = all)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     ytdl = load_ytdl()
     root = ytdl.AUDIO_DIR
@@ -78,8 +78,12 @@ def main():
                 print(f"[dry-run] {rel}: {updates}")
                 updated += 1
                 continue
+            backup = ytdl.create_timestamped_backup(fp)
             if ytdl._write_audio_tags(fp, updates):
                 updated += 1
+            elif backup:
+                import shutil
+                shutil.copy2(backup, fp)
         if args.limit and updated >= args.limit:
             break
 
