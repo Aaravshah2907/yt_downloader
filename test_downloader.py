@@ -1372,6 +1372,9 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(cmd[0], "zsh")
         self.assertIn("alert", cmd[2])
         self.assertEqual(cmd[-1], "Saved 10 MB")
+        with patch.dict(os.environ, {"YTDL_NO_ALERTS": "1"}, clear=False):
+            self.assertFalse(SCRIPT.send_alert_notification("Suppressed"))
+        self.assertTrue(SCRIPT.parse_args(["--no-alerts"]).no_alerts)
 
 
 if __name__ == "__main__":

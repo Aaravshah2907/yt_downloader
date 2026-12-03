@@ -444,6 +444,19 @@ def run_doctor():
     else:
         print("  [!] ffprobe:         Missing from PATH (recommended alongside ffmpeg).", file=sys.stderr)
 
+    for tool, label in [('rsgain', 'rsgain'), ('rmpc', 'rmpc')]:
+        tpath = shutil.which(tool)
+        if tpath:
+            print(f"  [✓] {label:<15} Installed ({tpath})")
+        else:
+            print(f"  [!] {label:<15} Not found in PATH (optional).", file=sys.stderr)
+
+    try:
+        import mutagen
+        print(f"  [✓] mutagen:         Installed ({getattr(mutagen, 'version_string', 'ok')})")
+    except Exception:
+        print("  [!] mutagen:         Not installed (needed for Opus cover embedding).", file=sys.stderr)
+
     for name, path in [("Audio Directory", AUDIO_DIR), ("Video Directory", VIDEO_DIR)]:
         try:
             os.makedirs(path, exist_ok=True)
@@ -2224,6 +2237,7 @@ def parse_args(args=None):
     parser.add_argument('--po-token', help='PO token as CLIENT.CONTEXT+TOKEN (e.g. web.gvs+... or android.gvs+...)')
     parser.add_argument('--auto-po-token', action='store_true', help='Automatically fetch an Android PO token using yt-dlp to bypass bot detection')
     parser.add_argument('--no-musicbrainz', action='store_true', help='Skip online MusicBrainz lookup and use local regex metadata rules only')
+    parser.add_argument('--no-alerts', dest='no_alerts', action='store_true', help='Suppress alert notifications on completion/failure (also suppressed by --quiet)')
     parser.add_argument('--dry-run', action='store_true', help='Preview delete or prune history changes without deleting files or modifying history')
     verbosity_group = parser.add_mutually_exclusive_group()
     verbosity_group.add_argument('--quiet', action='store_true', help='Reduce console output to errors only')
@@ -2471,6 +2485,9 @@ def main(argv=None):
     if not is_valid:
         print(f"Error: {err_msg}", file=sys.stderr)
         return 2
+
+    if getattr(args, 'no_alerts', False) or getattr(args, 'quiet', False):
+        os.environ['YTDL_NO_ALERTS'] = '1'
 
     if getattr(args, 'delete', False):
         success = delete_entry(args)
