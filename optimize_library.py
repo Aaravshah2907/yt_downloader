@@ -227,6 +227,8 @@ def render_progress(idx, total, name, saved_bytes, is_tty=None):
     if tty:
         sys.stdout.write("\r\033[K" + line)
         sys.stdout.flush()
+    else:
+        print(line, flush=True)
     return line
 
 

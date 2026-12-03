@@ -1003,6 +1003,8 @@ class DownloaderTests(unittest.TestCase):
         self.assertIn("/api/task-history", html)
         self.assertIn("Attention required:", html)
         self.assertIn("/api/answer", html)
+        self.assertIn("/api/cancel", html)
+        self.assertIn("Cancel task", html)
         for op in ("batch", "prune", "repair", "optimize", "lyrics", "review", "edit", "backfill"):
             self.assertIn(f"runMaintenance('{op}')", html)
         self.assertNotIn("pyytdl --review-metadata |", html)
@@ -1167,6 +1169,93 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(response['status'], 400)
         self.assertIn('string', response['data']['error'])
 
+    def test_web_cancel_endpoint_requests_cancellation_for_active_cancellable_task(self):
+        import io
+        old_state = dict(SCRIPT.GLOBAL_DOWNLOAD_STATE)
+        old_event = SCRIPT.WEB_CANCEL_EVENT.is_set()
+        response = {}
+        handler = object.__new__(SCRIPT.WebUIHandler)
+        handler.path = '/api/cancel'
+        handler.headers = {'Content-Length': '0'}
+        handler.rfile = io.BytesIO(b'')
+        handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+        try:
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.update({'status': 'downloading', 'can_cancel': True, 'prompt': None})
+            SCRIPT.WEB_CANCEL_EVENT.clear()
+            fake_process = object()
+            with patch.object(SCRIPT, 'WEB_ACTIVE_PROCESS', fake_process), \
+                 patch.object(SCRIPT, 'terminate_web_process') as terminate:
+                handler.do_POST()
+                terminate.assert_called_once_with(fake_process)
+            self.assertEqual(response['status'], 200)
+            self.assertTrue(SCRIPT.WEB_CANCEL_EVENT.is_set())
+            self.assertTrue(SCRIPT.GLOBAL_DOWNLOAD_STATE['cancel_requested'])
+            self.assertFalse(SCRIPT.GLOBAL_DOWNLOAD_STATE['can_cancel'])
+        finally:
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.clear()
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.update(old_state)
+            SCRIPT.WEB_CANCEL_EVENT.set() if old_event else SCRIPT.WEB_CANCEL_EVENT.clear()
+
+    def test_gui_subprocess_output_streams_and_updates_progress_state(self):
+        import contextlib
+        import io
+        old_state = dict(SCRIPT.GLOBAL_DOWNLOAD_STATE)
+        try:
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.update({'status': 'downloading', 'output': '', 'message': 'Starting'})
+            live = SCRIPT.WebLiveOutput()
+            with contextlib.redirect_stdout(live):
+                result = SCRIPT.run_gui_subprocess([
+                    SCRIPT.sys.executable, '-u', '-c',
+                    'print("Scanning 1/3 files"); print("Converted 33%")',
+                ], timeout=10)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn('Scanning 1/3 files', live.getvalue())
+            self.assertIn('Converted 33%', SCRIPT.GLOBAL_DOWNLOAD_STATE['output'])
+            self.assertEqual(SCRIPT.GLOBAL_DOWNLOAD_STATE['percent'], 33.0)
+        finally:
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.clear()
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.update(old_state)
+
+    def test_cancel_endpoint_stops_active_maintenance_child(self):
+        import contextlib
+        import io
+        import time
+        old_state = dict(SCRIPT.GLOBAL_DOWNLOAD_STATE)
+        old_event = SCRIPT.WEB_CANCEL_EVENT.is_set()
+        result = {}
+        try:
+            SCRIPT.WEB_CANCEL_EVENT.clear()
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.update({'status': 'downloading', 'can_cancel': True, 'cancel_requested': False})
+            live = SCRIPT.WebLiveOutput()
+            def run_child():
+                with contextlib.redirect_stdout(live):
+                    result['process'] = SCRIPT.run_gui_subprocess([
+                        SCRIPT.sys.executable, '-u', '-c',
+                        'import time; print("child ready", flush=True); time.sleep(30)',
+                    ], timeout=60)
+            worker = SCRIPT.threading.Thread(target=run_child, daemon=True)
+            worker.start()
+            deadline = time.time() + 3
+            while time.time() < deadline and 'child ready' not in live.getvalue():
+                time.sleep(0.01)
+            self.assertIsNotNone(SCRIPT.WEB_ACTIVE_PROCESS)
+            self.assertIn('child ready', live.getvalue())
+            response = {}
+            handler = object.__new__(SCRIPT.WebUIHandler)
+            handler.path = '/api/cancel'
+            handler.headers = {'Content-Length': '0'}
+            handler.rfile = io.BytesIO(b'')
+            handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+            handler.do_POST()
+            worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(response['status'], 200)
+            self.assertNotEqual(result['process'].returncode, 0)
+        finally:
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.clear()
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.update(old_state)
+            SCRIPT.WEB_CANCEL_EVENT.set() if old_event else SCRIPT.WEB_CANCEL_EVENT.clear()
+
     def test_download_subtitles_for_tracked_audio_and_back_up_existing_sidecar(self):
         with tempfile.TemporaryDirectory() as tmp:
             audio = os.path.join(tmp, 'track.opus')
@@ -1229,6 +1318,35 @@ class DownloaderTests(unittest.TestCase):
                 self.assertFalse(SCRIPT.download_subtitles_tracked(video_id='audio1'))
             with open(sidecar, encoding='utf-8') as f:
                 self.assertEqual(f.read(), 'existing caption')
+
+    def test_cancelled_subtitle_download_restores_existing_sidecar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = os.path.join(tmp, 'track.opus')
+            with open(audio, 'wb') as f: f.write(b'audio')
+            sub_dir = os.path.join(tmp, 'Subtitles')
+            os.makedirs(sub_dir)
+            sidecar = os.path.join(sub_dir, 'track.en.srt')
+            with open(sidecar, 'w', encoding='utf-8') as f: f.write('original caption')
+            archive = os.path.join(tmp, 'download_history.json')
+            SCRIPT.save_archive(archive, {'entries': {'audio1': {
+                'media_kind': 'audio', 'primary_file': audio,
+            }}})
+            class CancelledYDL:
+                def __init__(self, options): self.options = options
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def download(self, _urls): self.options['progress_hooks'][0]({'status': 'downloading'})
+            old_event = SCRIPT.WEB_CANCEL_EVENT.is_set()
+            try:
+                SCRIPT.WEB_CANCEL_EVENT.set()
+                with patch.object(SCRIPT, 'ARCHIVE_JSON', archive), \
+                     patch.object(SCRIPT, 'ensure_history_paths_repaired'), \
+                     patch.object(SCRIPT.yt_dlp, 'YoutubeDL', CancelledYDL):
+                    self.assertFalse(SCRIPT.download_subtitles_tracked(video_id='audio1'))
+                with open(sidecar, encoding='utf-8') as f:
+                    self.assertEqual(f.read(), 'original caption')
+            finally:
+                SCRIPT.WEB_CANCEL_EVENT.set() if old_event else SCRIPT.WEB_CANCEL_EVENT.clear()
 
     def test_video_cover_refresh_writes_backed_up_poster_sidecar(self):
         import types
@@ -2011,6 +2129,16 @@ class DownloaderTests(unittest.TestCase):
                 self.assertEqual(n_pp["preferredcodec"], "mp3")
                 self.assertEqual(n_pp["preferredquality"], "320")
                 self.assertNotIn("scale='min(600,iw)'", n_opts["postprocessor_args"]["EmbedThumbnail+ffmpeg_o"][1])
+
+    def test_optimizer_reports_progress_when_stdout_is_not_a_terminal(self):
+        import contextlib
+        import io
+        import optimize_library
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            line = optimize_library.render_progress(1, 2, 'track.mp3', 1024 * 1024, is_tty=False)
+        self.assertIn('1/2', line)
+        self.assertIn('track.mp3', output.getvalue())
 
     def test_optimize_library_dry_run_and_to_opus_savings(self):
         import io

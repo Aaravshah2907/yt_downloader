@@ -1669,7 +1669,7 @@ def _apply_standard_audio_tags(filepath, info, use_musicbrainz=True, review_path
     return (meta, source) if ok else None
 
 
-def review_metadata(review_path=None, input_fn=input, dry_run=False):
+def review_metadata(review_path=None, input_fn=input, dry_run=False, cancel_event=None):
     """Re-run MusicBrainz lookups on pending metadata_review.json entries and prompt for remaining failures."""
     items = _load_metadata_review(review_path)
     if not items:
@@ -1681,7 +1681,10 @@ def review_metadata(review_path=None, input_fn=input, dry_run=False):
     still_failed = []
 
     print(f"[*] Re-checking {len(items)} track(s) against MusicBrainz...")
-    for item in items:
+    for item_index, item in enumerate(items):
+        if cancel_event and cancel_event.is_set():
+            still_failed.extend(items[item_index:])
+            break
         fpath = item.get('file', '')
         if not fpath or not os.path.exists(fpath):
             continue
@@ -1707,6 +1710,9 @@ def review_metadata(review_path=None, input_fn=input, dry_run=False):
         return True
 
     for idx, item in enumerate(still_failed):
+        if cancel_event and cancel_event.is_set():
+            remaining.extend(still_failed[idx:])
+            break
         fpath = item.get('file', '')
         print(f"\n[{idx + 1}/{len(still_failed)}] Unresolved: {os.path.basename(fpath)}")
         print(f"  Title:  {item.get('title') or ''}")
@@ -1728,6 +1734,9 @@ def review_metadata(review_path=None, input_fn=input, dry_run=False):
             default_aa = item.get('album_artist') or ('Various Artists' if new_album in ('Singles', 'Cover Song') else new_artist)
             new_aa = input_fn(f"  Album Artist [{default_aa}]: ").strip() or default_aa
             new_comp = input_fn(f"  Composer [{item.get('composer', '')}]: ").strip() or item.get('composer', '')
+            if cancel_event and cancel_event.is_set():
+                remaining.extend(still_failed[idx:])
+                break
             meta = {
                 'title': new_title,
                 'artist': new_artist,
@@ -1836,6 +1845,9 @@ def download_youtube(url, media_type, options=None):
     force_redownload = bool((options or {}).get('force_redownload'))
 
     def progress_hook(d):
+        cancel_event = (options or {}).get('cancel_event')
+        if cancel_event and cancel_event.is_set():
+            raise InterruptedError('Download cancelled from the web GUI.')
         status = d.get('status')
         if status == 'downloading':
             title = (d.get('info_dict') or {}).get('title', '')
@@ -2116,8 +2128,14 @@ GLOBAL_DOWNLOAD_STATE = {
     'started_at': None,
     'items_completed': None,
     'items_total': None,
+    'can_cancel': False,
+    'cancel_requested': False,
+    'prompt': None,
 }
 GLOBAL_DOWNLOAD_LOCK = threading.Lock()
+WEB_CANCEL_EVENT = threading.Event()
+WEB_PROCESS_LOCK = threading.Lock()
+WEB_ACTIVE_PROCESS = None
 GUI_TASK_HISTORY = []
 GUI_TASK_HISTORY_LOCK = threading.Lock()
 GUI_TASK_HISTORY_LIMIT = 40
@@ -2125,8 +2143,130 @@ GUI_PROMPT_LOCK = threading.Lock()
 GUI_PENDING_PROMPTS = {}
 
 
+class WebLiveOutput:
+    """Capture task output while exposing its recent tail to the polling GUI."""
+    def __init__(self, limit=30000):
+        self.limit = limit
+        self.contents = ''
+
+    def write(self, value):
+        self.contents = (self.contents + value)[-self.limit:]
+        count = len(value)
+        current = self.contents
+        GLOBAL_DOWNLOAD_STATE['output'] = current[-30000:]
+        lines = [line.strip() for line in value.replace('\r', '\n').splitlines() if line.strip()]
+        if lines and GLOBAL_DOWNLOAD_STATE.get('status') == 'downloading':
+            line = lines[-1]
+            GLOBAL_DOWNLOAD_STATE['message'] = line[:500]
+            GLOBAL_DOWNLOAD_STATE['phase'] = 'processing'
+            item_match = re.search(r'\b(\d+)\s*/\s*(\d+)\b', line)
+            if item_match:
+                GLOBAL_DOWNLOAD_STATE['items_completed'] = int(item_match.group(1))
+                GLOBAL_DOWNLOAD_STATE['items_total'] = int(item_match.group(2))
+            percent_match = re.search(r'\b(\d{1,3}(?:\.\d+)?)\s*%', line)
+            if percent_match:
+                GLOBAL_DOWNLOAD_STATE['percent'] = min(100.0, float(percent_match.group(1)))
+        return count
+
+    def getvalue(self):
+        return self.contents
+
+    def flush(self):
+        return None
+
+    def isatty(self):
+        return False
+
+
+def run_gui_subprocess(command, timeout, input_data=None):
+    """Stream a maintenance child process into the GUI output and support cancellation."""
+    global WEB_ACTIVE_PROCESS
+    env = os.environ.copy()
+    env['PYTHONUNBUFFERED'] = '1'
+    start = time.monotonic()
+    output_queue = queue.Queue()
+    output_done = object()
+    proc = subprocess.Popen(
+        command, stdin=subprocess.PIPE if input_data is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+        env=env, start_new_session=(os.name == 'posix'),
+    )
+    with WEB_PROCESS_LOCK:
+        WEB_ACTIVE_PROCESS = proc
+    try:
+        if WEB_CANCEL_EVENT.is_set():
+            terminate_web_process(proc)
+        if input_data is not None and proc.stdin and not WEB_CANCEL_EVENT.is_set():
+            proc.stdin.write(input_data)
+            proc.stdin.close()
+        elif proc.stdin:
+            proc.stdin.close()
+        def read_output():
+            try:
+                for line in iter(proc.stdout.readline, ''):
+                    output_queue.put(line)
+            finally:
+                output_queue.put(output_done)
+        reader = threading.Thread(target=read_output, daemon=True)
+        reader.start()
+        terminated_for_timeout = False
+        terminated_for_cancel = False
+        output_finished = False
+        while not output_finished:
+            elapsed = time.monotonic() - start
+            if elapsed > timeout and not terminated_for_timeout and proc.poll() is None:
+                terminate_web_process(proc)
+                print(f'\n[!] Command timed out after {timeout} seconds.\n', end='', flush=True)
+                terminated_for_timeout = True
+            if WEB_CANCEL_EVENT.is_set() and not terminated_for_cancel and proc.poll() is None:
+                terminate_web_process(proc)
+                terminated_for_cancel = True
+            try:
+                line = output_queue.get(timeout=0.2)
+            except queue.Empty:
+                if proc.poll() is not None and not reader.is_alive():
+                    break
+                continue
+            if line is output_done:
+                output_finished = True
+            else:
+                print(line, end='', flush=True)
+        reader.join(timeout=1)
+        return type('WebProcessResult', (), {
+            'returncode': proc.wait(), 'stdout': '', 'stderr': '',
+        })()
+    finally:
+        with WEB_PROCESS_LOCK:
+            if WEB_ACTIVE_PROCESS is proc:
+                WEB_ACTIVE_PROCESS = None
+        if proc.stdout:
+            proc.stdout.close()
+
+
+def terminate_web_process(proc):
+    """Terminate a maintenance process and its descendants where supported."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == 'posix':
+            os.killpg(proc.pid, 15)
+        else:
+            proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            if os.name == 'posix':
+                os.killpg(proc.pid, 9)
+            else:
+                proc.kill()
+    except (OSError, ProcessLookupError):
+        pass
+
+
 def gui_prompt_input(prompt_text):
     """Pause a GUI worker for an answer shown in the browser, with a safe timeout."""
+    if WEB_CANCEL_EVENT.is_set():
+        return 'q' if 'Action:' in prompt_text else ''
     prompt_id = str(uuid.uuid4())
     event = threading.Event()
     choices = [{'value': key.lower(), 'label': label.strip()} for key, label in
@@ -2188,6 +2328,7 @@ def finish_web_operation(status, message, output=None):
     if output is not None:
         GLOBAL_DOWNLOAD_STATE['output'] = output
     GLOBAL_DOWNLOAD_STATE['prompt'] = None
+    GLOBAL_DOWNLOAD_STATE['can_cancel'] = False
     with GUI_TASK_HISTORY_LOCK:
         GUI_TASK_HISTORY.insert(0, {
             'id': str(uuid.uuid4()), 'operation': GLOBAL_DOWNLOAD_STATE.get('operation') or 'task',
@@ -2208,10 +2349,11 @@ def cli_progress(label, completed, total, final=False):
     else:
         print(line)
 
-def begin_web_download(message):
+def begin_web_download(message, can_cancel=True):
     with GLOBAL_DOWNLOAD_LOCK:
         if GLOBAL_DOWNLOAD_STATE['status'] == 'downloading':
             return False
+        WEB_CANCEL_EVENT.clear()
         GLOBAL_DOWNLOAD_STATE['status'] = 'downloading'
         GLOBAL_DOWNLOAD_STATE['message'] = message
         GLOBAL_DOWNLOAD_STATE.update({
@@ -2220,6 +2362,7 @@ def begin_web_download(message):
             'downloaded_bytes': 0, 'total_bytes': 0, 'speed': None, 'eta': None,
             'output': '', 'started_at': datetime.now(timezone.utc).isoformat(),
             'finished_at': None, 'items_completed': None, 'items_total': None, 'prompt': None,
+            'can_cancel': bool(can_cancel), 'cancel_requested': False,
         })
         return True
 
@@ -2585,6 +2728,7 @@ function pollStatus(statusId, buttonId) {
       const data = await res.json();
       if (data.status === 'downloading') {
         renderOperationStatus(status, data);
+        if (statusId === 'maint-status') updateMaintenanceOutput(data.output || 'Working…');
       } else if (data.status === 'completed') {
         renderOperationStatus(status, {...data, message: '✓ ' + data.message});
         if (btn) btn.disabled = false;
@@ -2592,15 +2736,34 @@ function pollStatus(statusId, buttonId) {
         loadTaskHistory();
         if (statusId === 'hist-status') loadHistory();
         if (statusId === 'maint-status') document.getElementById('maint-output').textContent = data.output || data.message;
-      } else if (data.status === 'error') {
+      } else if (data.status === 'error' || data.status === 'cancelled') {
         renderOperationStatus(status, {...data, message: '✗ ' + data.message});
         if (btn) btn.disabled = false;
         clearInterval(interval);
         loadTaskHistory();
-        if (statusId === 'maint-status') document.getElementById('maint-output').textContent = data.output || data.message;
+        if (statusId === 'maint-status') updateMaintenanceOutput(data.output || data.message);
       }
     } catch (_) {}
   }, 1000);
+}
+
+function updateMaintenanceOutput(value) {
+  const output = document.getElementById('maint-output');
+  const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 32;
+  output.textContent = value;
+  if (atBottom) output.scrollTop = output.scrollHeight;
+}
+
+async function cancelActiveTask() {
+  const button = document.getElementById('cancel-task-btn');
+  if (button) { button.disabled = true; button.textContent = 'Cancelling…'; }
+  try {
+    const res = await fetch('/api/cancel', {method:'POST'}); const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not cancel task');
+  } catch (err) {
+    if (button) { button.disabled = false; button.textContent = 'Cancel task'; }
+    alert(err.message);
+  }
 }
 
 async function loadMaintenanceAudio() {
@@ -2906,7 +3069,7 @@ function renderWebPrompt(prompt) {
 }
 
 function renderOperationStatus(status, data) {
-  status.className = `status-box show ${data.status === 'error' ? 'error' : data.status === 'completed' ? 'completed' : 'downloading'}`;
+  status.className = `status-box show ${data.status === 'error' ? 'error' : ['completed','cancelled'].includes(data.status) ? 'completed' : 'downloading'}`;
   const message = document.createElement('div');
   const details = [];
   if (data.phase && !['downloading', 'processing', 'completed', 'error'].includes(data.phase)) details.push(data.phase);
@@ -2930,6 +3093,11 @@ function renderOperationStatus(status, data) {
   }
   const promptPanel = renderWebPrompt(data.prompt);
   if (promptPanel) status.append(promptPanel);
+  if (data.status === 'downloading' && data.can_cancel) {
+    const cancel = document.createElement('button'); cancel.id = 'cancel-task-btn'; cancel.className = 'btn danger-btn';
+    cancel.style.cssText = 'width:auto;padding:7px 12px;margin-top:10px'; cancel.textContent = data.cancel_requested ? 'Cancellation requested…' : 'Cancel task';
+    cancel.disabled = Boolean(data.cancel_requested); cancel.addEventListener('click', cancelActiveTask); status.append(cancel);
+  }
 }
 
 async function loadDoctor() {
@@ -2959,7 +3127,7 @@ GUI_MAINTENANCE_OPS = {'batch', 'prune', 'repair', 'optimize', 'lyrics', 'review
 
 def run_gui_maintenance(operation, payload):
     """Run one allow-listed GUI task and return its captured, viewer-ready output."""
-    output = io.StringIO()
+    output = WebLiveOutput()
     dry_run = bool(payload.get('dry_run'))
     success = True
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
@@ -2990,8 +3158,12 @@ def run_gui_maintenance(operation, payload):
                 allowed_quality = {'128k', '192k', '256k', '320k', '128', '192', '256', '320'} if media_type == MEDIA_TYPE_AUDIO else {'720p', '1080p', 'best', '720', '1080'}
                 if quality not in allowed_quality:
                     raise ValueError('Unsupported quality for the selected media type.')
-                options = {'codec': codec, 'quality': quality, 'verbosity': VERBOSITY_NORMAL, 'web_prompt': True}
+                options = {'codec': codec, 'quality': quality, 'verbosity': VERBOSITY_NORMAL,
+                           'web_prompt': True, 'cancel_event': WEB_CANCEL_EVENT}
                 for index, url in enumerate(clean_urls, 1):
+                    if WEB_CANCEL_EVENT.is_set():
+                        print('[!] Batch cancelled before starting the next URL.')
+                        break
                     update_progress_state(status='processing', percent=(index - 1) * 100 / len(clean_urls),
                                           message=f'Downloading {index}/{len(clean_urls)}: {url}')
                     GLOBAL_DOWNLOAD_STATE['items_completed'] = index - 1
@@ -3007,9 +3179,7 @@ def run_gui_maintenance(operation, payload):
         elif operation == 'repair':
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'optimize_library.py')
             cmd = [sys.executable, script, '--repair-history'] + (['--dry-run'] if dry_run else [])
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-            output.write(res.stdout or '')
-            output.write(res.stderr or '')
+            res = run_gui_subprocess(cmd, timeout=600)
             success = res.returncode == 0
         elif operation == 'optimize':
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'optimize_library.py')
@@ -3020,26 +3190,20 @@ def run_gui_maintenance(operation, payload):
                 cmd.append('--yes')
             # The optimizer's final prompt asks whether to delete its backup.
             # Answer no so the full library backup remains available.
-            res = subprocess.run(cmd, input='' if dry_run else 'n\n', capture_output=True, text=True, timeout=7200)
-            output.write(res.stdout or '')
-            output.write(res.stderr or '')
+            res = run_gui_subprocess(cmd, input_data='' if dry_run else 'n\n', timeout=7200)
             success = res.returncode == 0
         elif operation == 'lyrics':
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sync_lyrics.py')
             cmd = [sys.executable, script] + (['--dry-run'] if dry_run else [])
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
-            output.write(res.stdout or '')
-            output.write(res.stderr or '')
+            res = run_gui_subprocess(cmd, timeout=7200)
             success = res.returncode == 0
         elif operation == 'backfill':
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'backfill_tags.py')
             cmd = [sys.executable, script] + (['--dry-run'] if dry_run else [])
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
-            output.write(res.stdout or '')
-            output.write(res.stderr or '')
+            res = run_gui_subprocess(cmd, timeout=7200)
             success = res.returncode == 0
         elif operation == 'review':
-            success = review_metadata(dry_run=dry_run, input_fn=gui_prompt_input)
+            success = review_metadata(dry_run=dry_run, input_fn=gui_prompt_input, cancel_event=WEB_CANCEL_EVENT)
         elif operation == 'edit':
             video_id = str(payload.get('video_id') or '')
             entry = load_archive(ARCHIVE_JSON).get('entries', {}).get(video_id)
@@ -3255,6 +3419,31 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({'message': 'Response received'})
             return
 
+        if parsed.path == '/api/cancel':
+            if GLOBAL_DOWNLOAD_STATE.get('status') != 'downloading':
+                self.send_json({'error': 'There is no active task to cancel'}, status=409)
+                return
+            if not GLOBAL_DOWNLOAD_STATE.get('can_cancel'):
+                self.send_json({'error': 'This task is finishing a file-safe step and cannot be interrupted safely'}, status=409)
+                return
+            WEB_CANCEL_EVENT.set()
+            GLOBAL_DOWNLOAD_STATE['cancel_requested'] = True
+            GLOBAL_DOWNLOAD_STATE['can_cancel'] = False
+            GLOBAL_DOWNLOAD_STATE['phase'] = 'cancelling'
+            GLOBAL_DOWNLOAD_STATE['message'] = 'Cancellation requested; cleaning up safely…'
+            with GUI_PROMPT_LOCK:
+                prompt = GLOBAL_DOWNLOAD_STATE.get('prompt') or {}
+                pending = GUI_PENDING_PROMPTS.get(prompt.get('id'))
+                if pending:
+                    pending['answer'] = 'q' if 'Action:' in prompt.get('text', '') else ''
+                    pending['event'].set()
+            with WEB_PROCESS_LOCK:
+                process = WEB_ACTIVE_PROCESS
+            if process is not None:
+                terminate_web_process(process)
+            self.send_json({'message': 'Cancellation requested'})
+            return
+
         if parsed.path == '/api/download':
             raw_url = payload.get('url')
             if not isinstance(raw_url, str):
@@ -3299,7 +3488,8 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
 
             def worker():
                 try:
-                    options = {'quality': quality, 'verbosity': VERBOSITY_NORMAL, 'web_prompt': True}
+                    options = {'quality': quality, 'verbosity': VERBOSITY_NORMAL,
+                               'web_prompt': True, 'cancel_event': WEB_CANCEL_EVENT}
                     for key in ('codec', 'compact', 'no_musicbrainz', 'po_token', 'auto_po_token'):
                         if key in payload:
                             options[key] = payload[key]
@@ -3320,7 +3510,9 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
                             os.environ.pop('YTDL_NO_ALERTS', None)
                         else:
                             os.environ['YTDL_NO_ALERTS'] = old_no_alerts
-                    if success is not False:
+                    if WEB_CANCEL_EVENT.is_set():
+                        finish_web_operation('cancelled', 'Download cancelled by user.')
+                    elif success is not False:
                         finish_web_operation('completed', 'Download finished successfully!')
                     else:
                         finish_web_operation('error', 'Download failed.')
@@ -3362,8 +3554,11 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
 
             def worker():
                 try:
-                    success = redownload_tracked(video_id=video_id, options={'quality': quality, 'codec': codec, 'compact': compact, 'verbosity': VERBOSITY_NORMAL, 'web_prompt': True})
-                    finish_web_operation('completed' if success else 'error', 'Redownload finished successfully!' if success else 'Redownload failed.')
+                    success = redownload_tracked(video_id=video_id, options={'quality': quality, 'codec': codec, 'compact': compact, 'verbosity': VERBOSITY_NORMAL, 'web_prompt': True, 'cancel_event': WEB_CANCEL_EVENT})
+                    if WEB_CANCEL_EVENT.is_set():
+                        finish_web_operation('cancelled', 'Redownload cancelled. Existing files were restored from backup if needed.')
+                    else:
+                        finish_web_operation('completed' if success else 'error', 'Redownload finished successfully!' if success else 'Redownload failed.')
                 except Exception as e:
                     finish_web_operation('error', f'Error: {e}')
 
@@ -3387,7 +3582,7 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json({'error': 'Invalid subtitle language'}, status=400)
                 return
             operation = 'Downloading subtitles' if parsed.path == '/api/subtitles' else 'Refreshing artwork'
-            if not begin_web_download(f'{operation} for {video_id}...'):
+            if not begin_web_download(f'{operation} for {video_id}...', can_cancel=parsed.path == '/api/subtitles'):
                 self.send_json({'error': 'Another task is already in progress'}, status=409)
                 return
             def worker():
@@ -3398,7 +3593,10 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
                     else:
                         success = redownload_cover_art(video_id=video_id)
                         label = 'Artwork refresh'
-                    finish_web_operation('completed' if success else 'error', f'{label} completed.' if success else f'{label} failed.')
+                    if WEB_CANCEL_EVENT.is_set() and parsed.path == '/api/subtitles':
+                        finish_web_operation('cancelled', f'{label} cancelled.')
+                    else:
+                        finish_web_operation('completed' if success else 'error', f'{label} completed.' if success else f'{label} failed.')
                 except Exception as exc:
                     finish_web_operation('error', f'Error: {exc}')
             threading.Thread(target=worker, daemon=True).start()
@@ -3413,7 +3611,7 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             if video_id not in load_archive(ARCHIVE_JSON).get('entries', {}):
                 self.send_json({'error': 'History entry not found'}, status=404)
                 return
-            if not begin_web_download(f'Deleting {video_id}...'):
+            if not begin_web_download(f'Deleting {video_id}...', can_cancel=False):
                 self.send_json({'error': 'Another task is already in progress'}, status=409)
                 return
 
@@ -3483,7 +3681,7 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             if not isinstance(dry_run, bool):
                 self.send_json({'error': 'dry_run must be a boolean'}, status=400)
                 return
-            if not begin_web_download(f'Running {operation}...'):
+            if not begin_web_download(f'Running {operation}...', can_cancel=operation not in ('prune', 'edit')):
                 self.send_json({'error': 'Another task is already in progress'}, status=409)
                 return
             GLOBAL_DOWNLOAD_STATE['operation'] = operation
@@ -3496,8 +3694,9 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
                 captured = ''
                 try:
                     success, captured = run_gui_maintenance(operation, payload)
-                    finish_web_operation('completed' if success else 'error',
-                                         f'{operation.title()} finished.' if success else f'{operation.title()} failed.',
+                    status = 'cancelled' if WEB_CANCEL_EVENT.is_set() else ('completed' if success else 'error')
+                    message = f'{operation.title()} cancelled.' if status == 'cancelled' else (f'{operation.title()} finished.' if success else f'{operation.title()} failed.')
+                    finish_web_operation(status, message,
                                          output=captured)
                 except Exception as exc:
                     captured = (captured + '\n' if captured else '') + str(exc)
@@ -3709,10 +3908,13 @@ def download_subtitles_tracked(target=None, video_id=None, language='en'):
                 stat = os.stat(existing)
                 before[name] = (stat.st_mtime_ns, stat.st_size)
                 backup = create_timestamped_backup(existing)
-                if backup:
-                    backups.append((existing, backup))
+                if not backup:
+                    raise RuntimeError(f'Could not back up existing subtitle before overwrite: {existing}')
+                backups.append((existing, backup))
         update_progress_state(status='subtitles', message=f'Fetching subtitles ({language}) for {os.path.basename(media_path)}')
         def subtitle_progress(data):
+            if WEB_CANCEL_EVENT.is_set():
+                raise InterruptedError('Subtitle download cancelled from the web GUI.')
             status = data.get('status')
             if status == 'downloading':
                 total = data.get('total_bytes') or data.get('total_bytes_estimate')
@@ -3749,6 +3951,13 @@ def download_subtitles_tracked(target=None, video_id=None, language='en'):
                 shutil.copy2(backup, original)
             except OSError as restore_exc:
                 print(f'Could not restore subtitle backup {backup}: {restore_exc}', file=sys.stderr)
+        if WEB_CANCEL_EVENT.is_set():
+            for name in os.listdir(subtitle_dir):
+                if name.startswith(stem + '.') and name not in before and (name.lower().endswith(('.srt', '.vtt', '.ass', '.lrc')) or name.endswith('.part')):
+                    try:
+                        os.remove(os.path.join(subtitle_dir, name))
+                    except OSError:
+                        pass
         print(f'Could not download subtitles: {exc}', file=sys.stderr)
         return False
 
