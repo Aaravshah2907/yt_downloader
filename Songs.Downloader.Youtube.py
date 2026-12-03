@@ -1218,12 +1218,22 @@ def fetch_and_save_lyrics(filepath, meta, lyrics_dir=MPD_LYRICS_DIR, audio_root=
     return out_path
 
 
+def _apply_replaygain(filepath):
+    """Apply ReplayGain 2.0 tags via rsgain if installed (non-fatal)."""
+    if filepath and os.path.exists(filepath) and shutil.which('rsgain'):
+        try:
+            subprocess.run(['rsgain', 'custom', '-s', 'i', filepath], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+
 def _apply_standard_audio_tags(filepath, info, use_musicbrainz=True, review_path=None):
-    """Normalize audio tags, fetch .lrc lyrics, and queue unresolved tracks into metadata_review.json."""
+    """Normalize audio tags, apply ReplayGain, fetch .lrc lyrics, and queue unresolved tracks."""
     if not filepath or not os.path.exists(filepath) or not check_ffmpeg_available():
         return False
     meta, source = resolve_music_metadata(info, filepath=filepath, use_musicbrainz=use_musicbrainz)
     ok = _write_audio_tags(filepath, meta)
+    _apply_replaygain(filepath)
     fetch_and_save_lyrics(filepath, meta, duration=(info or {}).get('duration'), info=info)
     if use_musicbrainz and source == 'regex':
         _record_metadata_review(filepath, info, meta, reason="musicbrainz_no_match", review_path=review_path)
