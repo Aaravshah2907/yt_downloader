@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Shrink Yt-Music file sizes: lossless 600x600 cover optimization (default) or --to-opus."""
+"""Optimize a Yt-Music library and repair paths in its download history.
+
+Conversion keeps source files until the JSON path update succeeds. The
+standalone repair mode only rewrites a missing MP3/M4A reference when its
+same-name Opus file exists, and always retains a timestamped JSON backup.
+"""
 import argparse
 import json
 import os
@@ -11,6 +16,127 @@ import tempfile
 import time
 
 MUSIC_DIR = os.path.expanduser("~/Documents/Personal/Yt-Music")
+
+
+def canonical_path(path):
+    """Normalize stored paths and on-disk paths for reliable history matching."""
+    return os.path.normcase(os.path.abspath(os.path.expanduser(path)))
+
+
+def _path_is_inside(path, root):
+    try:
+        return os.path.commonpath((canonical_path(path), canonical_path(root))) == canonical_path(root)
+    except ValueError:
+        return False
+
+
+def rewrite_history_audio_paths(entries, converted_map, music_dir):
+    """Point history at converted Opus files, including conversions from older runs."""
+    converted_by_source = {canonical_path(src): os.path.abspath(dst) for src, dst in converted_map.items()}
+    changed = 0
+
+    def replacement(stored_path):
+        source_key = canonical_path(stored_path)
+        if source_key in converted_by_source and os.path.isfile(converted_by_source[source_key]):
+            return converted_by_source[source_key]
+        expanded = os.path.expanduser(stored_path)
+        if os.path.splitext(expanded)[1].lower() not in (".mp3", ".m4a"):
+            return None
+        opus_path = os.path.splitext(expanded)[0] + ".opus"
+        if not _path_is_inside(expanded, music_dir) or os.path.exists(expanded) or not os.path.isfile(opus_path):
+            return None
+        return os.path.abspath(opus_path)
+
+    for entry in entries.values():
+        if not isinstance(entry, dict):
+            continue
+        primary = entry.get("primary_file")
+        if isinstance(primary, str):
+            new_path = replacement(primary)
+            if new_path and new_path != primary:
+                entry["primary_file"] = new_path
+                changed += 1
+        paths = entry.get("files")
+        if isinstance(paths, list):
+            new_paths = []
+            for stored_path in paths:
+                new_path = replacement(stored_path) if isinstance(stored_path, str) else None
+                new_paths.append(new_path or stored_path)
+                changed += bool(new_path and new_path != stored_path)
+            entry["files"] = new_paths
+    return changed
+
+
+def count_stale_audio_paths(entries, music_dir):
+    """Count history path references that still target a missing MP3/M4A with an Opus replacement."""
+    stale = 0
+    for entry in entries.values():
+        if not isinstance(entry, dict):
+            continue
+        paths = [entry.get("primary_file")]
+        paths.extend(entry.get("files") or [])
+        for path in paths:
+            if not isinstance(path, str) or os.path.splitext(path)[1].lower() not in (".mp3", ".m4a"):
+                continue
+            expanded = os.path.expanduser(path)
+            if _path_is_inside(expanded, music_dir) and not os.path.exists(expanded) and os.path.isfile(os.path.splitext(expanded)[0] + ".opus"):
+                stale += 1
+    return stale
+
+
+def write_json_atomically(path, data):
+    """Replace JSON atomically, syncing bytes and retaining existing permissions."""
+    directory = os.path.dirname(path)
+    fd, temp_path = tempfile.mkstemp(prefix=".history-repair-", suffix=".tmp", dir=directory)
+    try:
+        if os.path.exists(path):
+            os.fchmod(fd, os.stat(path).st_mode & 0o777)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+def repair_history_archive(history_path, music_dir, dry_run=False):
+    """Repair stale MP3/M4A references after verifying a sibling Opus file exists."""
+    if not os.path.isfile(history_path):
+        print(f"History archive not found: {history_path}", file=sys.stderr)
+        return 0, None
+    with open(history_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    entries = data.get("entries", {}) if isinstance(data, dict) else {}
+    if not isinstance(entries, dict):
+        raise ValueError("History archive has an invalid entries object")
+    stale_before = count_stale_audio_paths(entries, music_dir)
+    changes = rewrite_history_audio_paths(entries, {}, music_dir)
+    remaining = count_stale_audio_paths(entries, music_dir)
+    if dry_run:
+        print(f"[dry-run] Would repair {changes} of {stale_before} stale history path reference(s); {remaining} would remain.")
+        return changes, None
+    if not changes:
+        print("No stale history paths with matching Opus files were found.")
+        return 0, None
+
+    backup_path = f"{history_path}.bak.{time.time_ns()}"
+    shutil.copy2(history_path, backup_path)
+    try:
+        write_json_atomically(history_path, data)
+        with open(history_path, "r", encoding="utf-8") as f:
+            verified = json.load(f)
+        remaining = count_stale_audio_paths(verified.get("entries", {}), music_dir)
+        if remaining:
+            raise RuntimeError(f"Cross-check found {remaining} stale history reference(s) after repair")
+    except Exception:
+        shutil.copy2(backup_path, history_path)
+        raise
+    print(f"Repaired {changes} history path reference(s). Verified all matching Opus paths.")
+    print(f"Backup retained at: {backup_path}")
+    return changes, backup_path
 
 
 def probe_streams(path):
@@ -97,11 +223,21 @@ def render_progress(idx, total, name, saved_bytes, is_tty=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Optimize Yt-Music file sizes.")
-    parser.add_argument("--to-opus", action="store_true", help="Convert MP3s to 128k Opus (~55% smaller)")
-    parser.add_argument("--dry-run", action="store_true", help="Preview files to optimize without modifying")
+    parser = argparse.ArgumentParser(description="Optimize Yt-Music files and reconcile their download history.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--to-opus", action="store_true", help="Convert MP3/M4A files to 128k Opus (~55% smaller)")
+    mode.add_argument("--repair-history", action="store_true", help="Repair stale MP3/M4A history paths when a sibling Opus file exists")
+    parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying files")
     parser.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt before converting and deleting original MP3s")
     args = parser.parse_args()
+
+    if args.repair_history:
+        try:
+            repair_history_archive(os.path.join(MUSIC_DIR, "download_history.json"), MUSIC_DIR, dry_run=args.dry_run)
+            return 0
+        except Exception as exc:
+            print(f"History repair failed: {exc}", file=sys.stderr)
+            return 1
 
     mp3s = [
         os.path.join(dp, fn)
@@ -227,33 +363,17 @@ def main():
             try:
                 with open(hist_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                updated_hist = False
-                for entry in data.get("entries", {}).values():
-                    pf = entry.get("primary_file")
-                    if isinstance(pf, str) and os.path.normpath(pf) in converted_map:
-                        entry["primary_file"] = converted_map[os.path.normpath(pf)]
-                        updated_hist = True
-                    files = entry.get("files")
-                    if isinstance(files, list):
-                        new_files = [converted_map.get(os.path.normpath(p), p) if isinstance(p, str) else p for p in files]
-                        if new_files != files:
-                            entry["files"] = new_files
-                            updated_hist = True
+                entries = data.get("entries", {})
+                updated_hist = rewrite_history_audio_paths(entries, converted_map, MUSIC_DIR)
                 if updated_hist:
-                    tmp_hist = f"{hist_path}.tmp"
-                    try:
-                        with open(tmp_hist, "w", encoding="utf-8") as f:
-                            json.dump(data, f, indent=4, ensure_ascii=False)
-                            f.flush()
-                            os.fsync(f.fileno())
-                        os.replace(tmp_hist, hist_path)
-                    finally:
-                        if os.path.exists(tmp_hist):
-                            os.remove(tmp_hist)
+                    write_json_atomically(hist_path, data)
+                if count_stale_audio_paths(entries, MUSIC_DIR):
+                    raise RuntimeError("History still contains stale media paths after conversion")
             except Exception as e:
                 history_update_failed = True
                 print(f"Warning: could not update download_history.json: {e}", file=sys.stderr)
 
+    # History must point at verified Opus outputs before original sources are removed.
     for source, converted in list(converted_map.items()):
         if history_update_failed:
             print(f"[!] History update failed; retaining original and removing converted file: {source}", file=sys.stderr)

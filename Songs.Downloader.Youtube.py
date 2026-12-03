@@ -1,3 +1,10 @@
+"""YouTube media downloader and local MPD/rmpc library manager.
+
+Sections: path/argument helpers, history, metadata and lyrics, download
+pipeline, embedded Web GUI/API, and CLI dispatch. Keep both `primary_file` and
+`files` in history synchronized when media is moved or converted.
+"""
+
 import yt_dlp
 import os
 import sys
@@ -505,6 +512,7 @@ def load_archive(archive_path):
     return normalize_history_schema({})
 
 def save_archive(archive_path, data):
+    """Normalize and atomically replace the versioned download-history JSON."""
     normalized = normalize_history_schema(data)
     os.makedirs(os.path.dirname(archive_path), exist_ok=True)
     fd, temp_path = tempfile.mkstemp(prefix='.history-', suffix='.tmp', dir=os.path.dirname(archive_path))
@@ -1429,8 +1437,10 @@ def _refresh_mpd_database():
 
 
 def download_youtube(url, media_type, options=None):
-    """Download YouTube content.
-    `options` may include {'quality': '1080p'/'720p' or '320k'/'192k', 'output_dir': str} to override format/destination.
+    """Download media, then update history, tags, playlists, lyrics, and alerts.
+
+    `options` can override quality, codec, output directory, PO token, metadata
+    lookup, verbosity, and compact audio/cover settings.
     """
     if not check_ffmpeg_available():
         print("[!] Error: ffmpeg is not installed or not found in PATH.", file=sys.stderr)
@@ -1901,6 +1911,7 @@ th { color: var(--muted); font-weight: 600; }
       <div class="command-item"><code>pyytdl --list-history [--filter audio|video|present|missing] [--search-history &lt;text&gt;] [--json]</code><span>Inspect tracked files and find missing or problematic entries.</span></div>
       <div class="command-item"><code>pyytdl --redownload-cover [--timestamp 01:23] --path &lt;file&gt;</code><span>Replace cover art from the YouTube thumbnail or a video frame.</span></div>
       <div class="command-item"><code>pyytdl --optimize-library [--dry-run]</code><span>Convert MP3/M4A library files to Opus after a confirmation and backup.</span></div>
+      <div class="command-item"><code>pyytdl --repair-history [--dry-run]</code><span>Fix stale MP3/M4A paths only when matching Opus files are present; keeps a backup.</span></div>
       <div class="command-item"><code>pyytdl --sync-lyrics [--dry-run]</code><span>Backfill missing synced lyrics.</span></div>
       <div class="command-item"><code>pyytdl --doctor</code><span>Check dependencies, directories, and archive integrity.</span></div>
       <div class="command-item"><code>pyytdl --delete --id &lt;id&gt; [--dry-run]</code><span>Delete a tracked download and preview changes safely first.</span></div>
@@ -2135,6 +2146,7 @@ async function loadDoctor() {
 """
 
 class WebUIHandler(http.server.BaseHTTPRequestHandler):
+    """Serve the local GUI and validate API requests before workers start."""
     def log_message(self, format, *args):
         pass  # Quiet web logs
 
@@ -2389,6 +2401,7 @@ def parse_args(args=None):
             "  pyytdl --edit-metadata                           Pick track in yazi and edit tags in nvim\n"
             "  pyytdl --review-metadata                         Retry MusicBrainz / fix unresolved tags\n"
             "  pyytdl --optimize-library [--dry-run]            Shrink existing MP3s to 128k Opus\n"
+            "  pyytdl --repair-history [--dry-run]              Fix stale MP3/M4A paths when matching Opus exists\n"
             "  pyytdl --sync-lyrics [--dry-run]                 Backfill missing .lrc lyrics"
         ),
     )
@@ -2441,6 +2454,7 @@ def parse_args(args=None):
     maintenance_group.add_argument('--redownload', dest='redownload', action='store_true', help='Redownload a tracked file via download_history.json (supports --no-compact / --codec / -q)')
     maintenance_group.add_argument('--redownload-cover', dest='redownload_cover', action='store_true', help='Redownload cover art for a tracked file (thumbnail default, or frame at --timestamp)')
     maintenance_group.add_argument('--optimize-library', dest='optimize_library', action='store_true', help='Shrink existing MP3s to 128k Opus + 600x600 cover art (supports --dry-run)')
+    maintenance_group.add_argument('--repair-history', dest='repair_history', action='store_true', help='Repair stale MP3/M4A history paths when the matching Opus file exists (supports --dry-run)')
     maintenance_group.add_argument('--sync-lyrics', dest='sync_lyrics', action='store_true', help='Backfill missing .lrc lyrics for existing Yt-Music tracks (supports --dry-run)')
     maintenance_group.add_argument('--doctor', '--check', dest='doctor', action='store_true', help='Run a system reliability check on dependencies, permissions, and archive integrity')
     parser.add_argument('--timestamp', help='Video timestamp (e.g. 01:23 or 83) to capture frame as cover art with --redownload-cover')
@@ -2755,6 +2769,13 @@ def main(argv=None):
     if getattr(args, 'optimize_library', False):
         script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'optimize_library.py')
         cmd = [sys.executable, script_file, '--to-opus']
+        if getattr(args, 'dry_run', False):
+            cmd.append('--dry-run')
+        res = subprocess.run(cmd)
+        return res.returncode
+    if getattr(args, 'repair_history', False):
+        script_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'optimize_library.py')
+        cmd = [sys.executable, script_file, '--repair-history']
         if getattr(args, 'dry_run', False):
             cmd.append('--dry-run')
         res = subprocess.run(cmd)

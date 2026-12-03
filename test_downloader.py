@@ -1474,6 +1474,54 @@ class DownloaderTests(unittest.TestCase):
             self.assertEqual(SCRIPT.load_archive(archive)["entries"]["vid1"]["primary_file"], os.path.normpath(source))
             self.assertIn("History update failed", err.getvalue())
 
+    def test_repair_history_updates_stale_mp3_paths_and_keeps_backup(self):
+        import optimize_library
+        with tempfile.TemporaryDirectory() as tmp:
+            old_mp3 = os.path.join(tmp, "track.mp3")
+            opus = os.path.join(tmp, "track.opus")
+            with open(opus, "wb") as f:
+                f.write(b"opus")
+            archive = os.path.join(tmp, "download_history.json")
+            original = {"schema_version": 2, "entries": {"vid1": {
+                "primary_file": old_mp3, "files": [old_mp3], "title": "Track"
+            }}}
+            with open(archive, "w", encoding="utf-8") as f:
+                json.dump(original, f)
+            with open(archive, "rb") as f:
+                original_bytes = f.read()
+
+            changes, backup = optimize_library.repair_history_archive(archive, tmp)
+
+            self.assertEqual(changes, 2)
+            self.assertTrue(os.path.isfile(backup))
+            with open(backup, "rb") as f:
+                self.assertEqual(f.read(), original_bytes)
+            with open(archive, encoding="utf-8") as f:
+                repaired = json.load(f)
+            self.assertEqual(repaired["entries"]["vid1"]["primary_file"], opus)
+            self.assertEqual(repaired["entries"]["vid1"]["files"], [opus])
+            self.assertEqual(optimize_library.count_stale_audio_paths(repaired["entries"], tmp), 0)
+
+    def test_repair_history_dry_run_does_not_change_archive_or_make_backup(self):
+        import optimize_library
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "download_history.json")
+            old_mp3 = os.path.join(tmp, "track.mp3")
+            with open(os.path.splitext(old_mp3)[0] + ".opus", "wb") as f:
+                f.write(b"opus")
+            with open(archive, "w", encoding="utf-8") as f:
+                json.dump({"entries": {"vid1": {"primary_file": old_mp3}}}, f)
+            with open(archive, "rb") as f:
+                before = f.read()
+
+            changes, backup = optimize_library.repair_history_archive(archive, tmp, dry_run=True)
+
+            self.assertEqual(changes, 1)
+            self.assertIsNone(backup)
+            with open(archive, "rb") as f:
+                self.assertEqual(f.read(), before)
+            self.assertEqual([name for name in os.listdir(tmp) if ".bak." in name], [])
+
     def test_redownload_cover_art_thumbnail_and_timestamp(self):
         import types
         with tempfile.TemporaryDirectory() as tmp:

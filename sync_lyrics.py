@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Backfill .lrc lyrics for ~/Documents/Personal/Yt-Music using the 4-tier pipeline."""
+"""Backfill synced lyrics and mirror media paths under the MPD lyrics root.
+
+Lookup order is LRCLIB synced lyrics, YouTube subtitles, then LRCLIB plain
+lyrics. `--file` accepts either an absolute path or an MPD-relative path.
+"""
 import argparse
 import importlib.util
 import json
