@@ -820,6 +820,9 @@ class DownloaderTests(unittest.TestCase):
                 self.assertIn("updateQualityOptions", html)
                 self.assertIn("AUDIO_QUALITIES", html)
                 self.assertIn("320 kbps", html)
+                self.assertIn("tab-commands", html)
+                self.assertIn("dl-auto-token", html)
+                self.assertNotIn("pyytdl --review-metadata |", html)
 
             # 2. GET /api/history
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/history") as resp:
@@ -842,6 +845,139 @@ class DownloaderTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_web_download_rejects_invalid_media_type_without_starting_job(self):
+        import io
+        response = {}
+        payload = json.dumps({"url": "https://youtu.be/example", "media_type": "99"}).encode()
+        handler = object.__new__(SCRIPT.WebUIHandler)
+        handler.path = "/api/download"
+        handler.headers = {"Content-Length": str(len(payload))}
+        handler.rfile = io.BytesIO(payload)
+        handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+        handler.do_POST()
+        self.assertEqual(response["status"], 400)
+        self.assertNotEqual(SCRIPT.GLOBAL_DOWNLOAD_STATE["status"], "downloading")
+
+    def test_gui_exposes_download_flags_and_runnable_command_examples(self):
+        html = SCRIPT.INDEX_HTML
+        for control in ("dl-codec", "dl-compact", "dl-no-mb", "dl-auto-token", "dl-no-alerts", "hist-codec", "hist-quality"):
+            self.assertIn(control, html)
+        self.assertIn("tab-commands", html)
+        self.assertIn("pyytdl --review-metadata</code>", html)
+        self.assertIn("pyytdl --edit-metadata</code>", html)
+        self.assertNotIn("pyytdl --review-metadata |", html)
+
+    def test_web_redownload_rejects_unknown_history_id(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_path = os.path.join(tmp, "download_history.json")
+            SCRIPT.save_archive(archive_path, {"entries": {}})
+            response = {}
+            payload = json.dumps({"video_id": "unknown"}).encode()
+            handler = object.__new__(SCRIPT.WebUIHandler)
+            handler.path = "/api/redownload"
+            handler.headers = {"Content-Length": str(len(payload))}
+            handler.rfile = io.BytesIO(payload)
+            handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_path):
+                handler.do_POST()
+            self.assertEqual(response["status"], 404)
+            self.assertNotEqual(SCRIPT.GLOBAL_DOWNLOAD_STATE["status"], "downloading")
+
+    def test_web_redownload_rejects_video_entries_and_invalid_codecs(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "download_history.json")
+            SCRIPT.save_archive(archive, {"entries": {
+                "video1": {"media_kind": "video"},
+                "audio1": {"media_kind": "audio"},
+            }})
+
+            def post(payload):
+                response = {}
+                body = json.dumps(payload).encode()
+                handler = object.__new__(SCRIPT.WebUIHandler)
+                handler.path = "/api/redownload"
+                handler.headers = {"Content-Length": str(len(body))}
+                handler.rfile = io.BytesIO(body)
+                handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+                handler.do_POST()
+                return response
+
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive):
+                video_response = post({"video_id": "video1"})
+                codec_response = post({"video_id": "audio1", "codec": "wav"})
+            self.assertEqual(video_response["status"], 400)
+            self.assertEqual(codec_response["status"], 400)
+            self.assertNotEqual(SCRIPT.GLOBAL_DOWNLOAD_STATE["status"], "downloading")
+
+    def test_web_download_forwards_audio_flags_and_restores_alert_environment(self):
+        import io
+        response = {}
+        payload = {
+            "url": "https://youtu.be/example", "media_type": "2", "quality": "128k",
+            "codec": "mp3", "compact": False, "no_musicbrainz": True,
+            "auto_po_token": True, "po_token": "web.gvs+token", "no_alerts": True,
+        }
+        body = json.dumps(payload).encode()
+        handler = object.__new__(SCRIPT.WebUIHandler)
+        handler.path = "/api/download"
+        handler.headers = {"Content-Length": str(len(body))}
+        handler.rfile = io.BytesIO(body)
+        handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+
+        class InlineThread:
+            def __init__(self, target, **_kwargs): self.target = target
+            def start(self): self.target()
+
+        def fake_download(_url, _media_type, options):
+            self.assertEqual(os.environ.get("YTDL_NO_ALERTS"), "1")
+            self.assertEqual(options["po_token"], "web.gvs+token")
+            return True
+
+        old_state = dict(SCRIPT.GLOBAL_DOWNLOAD_STATE)
+        old_alerts = os.environ.get("YTDL_NO_ALERTS")
+        try:
+            with patch.object(SCRIPT.threading, "Thread", InlineThread), \
+                 patch.object(SCRIPT, "resolve_po_token", return_value="web.gvs+token"), \
+                 patch.object(SCRIPT, "download_youtube", side_effect=fake_download) as download, \
+                 patch.dict(os.environ, {"YTDL_NO_ALERTS": "0"}, clear=False):
+                handler.do_POST()
+            self.assertEqual(response["status"], 200)
+            options = download.call_args.args[2]
+            self.assertEqual(options["codec"], "mp3")
+            self.assertFalse(options["compact"])
+            self.assertTrue(options["no_musicbrainz"])
+            self.assertTrue(options["auto_po_token"])
+            self.assertEqual(os.environ.get("YTDL_NO_ALERTS"), old_alerts)
+        finally:
+            SCRIPT.GLOBAL_DOWNLOAD_STATE.update(old_state)
+            if old_alerts is None:
+                os.environ.pop("YTDL_NO_ALERTS", None)
+            else:
+                os.environ["YTDL_NO_ALERTS"] = old_alerts
+
+    def test_lyrics_output_path_mirrors_mpdmusic_and_blocks_parent_escape(self):
+        import sync_lyrics
+        with tempfile.TemporaryDirectory() as tmp:
+            yt_root = os.path.join(tmp, "Yt-Music")
+            mpd_root = os.path.join(tmp, "mpd", "music")
+            lyrics_root = os.path.join(tmp, "mpd", "lyrics")
+            yt_track = os.path.join(yt_root, "Artist", "Track.opus")
+            mpd_track = os.path.join(mpd_root, "Other", "Track.mp3")
+            external_track = os.path.join(tmp, "outside", "Track.mp3")
+            self.assertEqual(
+                sync_lyrics.lyrics_output_path(yt_track, yt_root, mpd_root, lyrics_root),
+                os.path.join(lyrics_root, "Yt-Music", "Artist", "Track.lrc"),
+            )
+            self.assertEqual(
+                sync_lyrics.lyrics_output_path(mpd_track, yt_root, mpd_root, lyrics_root),
+                os.path.join(lyrics_root, "Other", "Track.lrc"),
+            )
+            outside_result = sync_lyrics.lyrics_output_path(external_track, yt_root, mpd_root, lyrics_root)
+            self.assertEqual(outside_result, os.path.join(lyrics_root, "Track.lrc"))
+            self.assertTrue(os.path.commonpath([lyrics_root, outside_result]) == lyrics_root)
 
     def test_main_routes_to_web_gui(self):
         with patch.object(SCRIPT, "start_web_server") as mock_server:
@@ -1293,6 +1429,50 @@ class DownloaderTests(unittest.TestCase):
             bar = optimize_library.render_progress(1, 2, "track.mp3", 1024 * 1024, is_tty=False)
             self.assertIn("1/2 ( 50%)", bar)
             self.assertIn("saved", bar)
+
+    def test_optimizer_retains_source_when_history_update_fails(self):
+        import io
+        import sys
+        import types
+        import optimize_library
+        from contextlib import redirect_stderr, redirect_stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "track.mp3")
+            with open(source, "wb") as f:
+                f.write(b"source-audio" * 100)
+            archive = os.path.join(tmp, "download_history.json")
+            SCRIPT.save_archive(archive, {"entries": {"vid1": {"primary_file": source, "files": [source]}}})
+
+            def fake_run(cmd, **_kwargs):
+                if cmd and cmd[0] == "ffmpeg":
+                    with open(cmd[-1], "wb") as f:
+                        f.write(b"converted-audio")
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            def fake_probe(path):
+                streams = [{"codec_type": "audio"}]
+                if path.endswith(".mp3") or path.endswith(".opus"):
+                    streams.append({"codec_type": "video", "disposition": {"attached_pic": 1}})
+                return streams
+
+            with patch.object(optimize_library, "MUSIC_DIR", tmp), \
+                 patch.object(optimize_library, "probe_streams", side_effect=fake_probe), \
+                 patch.object(optimize_library, "verify_opus_file", return_value=True), \
+                 patch.object(optimize_library, "verify_embedded_cover", return_value=True), \
+                 patch.object(optimize_library, "preserve_mp3_cover_to_opus", return_value=True), \
+                 patch.object(optimize_library.shutil, "which", return_value=None), \
+                 patch.object(optimize_library.subprocess, "run", side_effect=fake_run), \
+                 patch.object(optimize_library.os, "replace", side_effect=OSError("disk error")), \
+                 patch.object(sys, "argv", ["optimize_library.py", "--to-opus", "--yes"]):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    optimize_library.main()
+
+            self.assertTrue(os.path.exists(source))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "track.opus")))
+            self.assertEqual(SCRIPT.load_archive(archive)["entries"]["vid1"]["primary_file"], os.path.normpath(source))
+            self.assertIn("History update failed", err.getvalue())
 
     def test_redownload_cover_art_thumbnail_and_timestamp(self):
         import types
