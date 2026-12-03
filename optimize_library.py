@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Shrink Yt-Music file sizes: lossless 600x600 cover optimization (default) or --to-opus."""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+
+MUSIC_DIR = os.path.expanduser("~/Documents/Personal/Yt-Music")
+
+
+def probe_streams(path):
+    res = subprocess.run(
+        ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_streams", path],
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return []
+    return json.loads(res.stdout).get("streams", [])
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Optimize Yt-Music file sizes.")
+    parser.add_argument("--to-opus", action="store_true", help="Convert MP3s to 128k Opus (~55% smaller)")
+    parser.add_argument("--dry-run", action="store_true", help="Preview files to optimize without modifying")
+    args = parser.parse_args()
+
+    total_before = 0
+    total_after = 0
+    changed = 0
+
+    for dp, _, fns in os.walk(MUSIC_DIR):
+        for fn in sorted(fns):
+            if not fn.lower().endswith((".mp3", ".m4a", ".opus")):
+                continue
+            fp = os.path.join(dp, fn)
+            size_before = os.path.getsize(fp)
+            total_before += size_before
+
+            if args.to_opus and fn.lower().endswith(".mp3"):
+                out_opus = os.path.splitext(fp)[0] + ".opus"
+                if args.dry_run:
+                    print(f"[dry-run] ->opus: {os.path.relpath(fp, MUSIC_DIR)}")
+                    changed += 1
+                    total_after += int(size_before * 0.45)
+                    continue
+                cmd = [
+                    "ffmpeg", "-y", "-i", fp, "-map", "0:a", "-c:a", "libopus", "-b:a", "128k",
+                    "-map_metadata", "0", out_opus,
+                ]
+                r = subprocess.run(cmd, capture_output=True, text=True)
+                if r.returncode == 0 and os.path.exists(out_opus):
+                    if shutil.which("rsgain"):
+                        subprocess.run(["rsgain", "custom", "-s", "i", out_opus], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    os.remove(fp)
+                    total_after += os.path.getsize(out_opus)
+                    changed += 1
+                else:
+                    if os.path.exists(out_opus):
+                        os.remove(out_opus)
+                    total_after += size_before
+                continue
+
+            # Default lossless mode: downscale >600px embedded cover art with -c:a copy
+            streams = probe_streams(fp)
+            vstreams = [s for s in streams if s.get("codec_type") == "video"]
+            oversized = any((s.get("width") or 0) > 600 or (s.get("height") or 0) > 600 for s in vstreams)
+            if not oversized:
+                total_after += size_before
+                continue
+            if args.dry_run:
+                print(f"[dry-run] shrink cover: {os.path.relpath(fp, MUSIC_DIR)}")
+                changed += 1
+                total_after += size_before
+                continue
+            ext = os.path.splitext(fp)[1]
+            tmp = f"{fp}.opttmp{ext}"
+            cmd = [
+                "ffmpeg", "-y", "-i", fp, "-c:a", "copy", "-c:v", "mjpeg",
+                "-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'",
+                "-q:v", "4", "-map_metadata", "0", tmp,
+            ]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) < size_before:
+                os.replace(tmp, fp)
+                total_after += os.path.getsize(fp)
+                changed += 1
+            else:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                total_after += size_before
+
+    saved_mb = (total_before - total_after) / (1024 * 1024)
+    print(f"Done. optimized={changed}, saved={saved_mb:.1f} MB")
+
+
+if __name__ == "__main__":
+    main()
