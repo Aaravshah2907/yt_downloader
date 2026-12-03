@@ -902,6 +902,21 @@ class DownloaderTests(unittest.TestCase):
             self.assertTrue(any(pp.get("key") == "MetadataParser" for pp in opts["postprocessors"]))
             self.assertIn("EmbedThumbnail+ffmpeg_o", opts["postprocessor_args"])
 
+            with patch.object(SCRIPT, "VIDEO_DIR", video_dir), \
+                 patch.object(SCRIPT, "AUDIO_DIR", audio_dir), \
+                 patch.object(SCRIPT, "ARCHIVE_JSON", os.path.join(audio_dir, "download_history.json")), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", os.path.join(audio_dir, "archive_audio.txt")), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", os.path.join(video_dir, "archive_video.txt")), \
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", os.path.join(audio_dir, "archive.txt")), \
+                 patch.object(SCRIPT, "_refresh_mpd_database"), \
+                 patch.object(SCRIPT.yt_dlp, "YoutubeDL", DummyYDL):
+                SCRIPT.download_youtube("https://example.com/watch?v=123", "2", {"compact": True})
+            c_opts = captured["opts"]
+            c_pp = next(pp for pp in c_opts["postprocessors"] if pp.get("key") == "FFmpegExtractAudio")
+            self.assertEqual(c_pp["preferredcodec"], "opus")
+            self.assertEqual(c_pp["preferredquality"], "128")
+            self.assertIn("scale='min(600,iw)'", c_opts["postprocessor_args"]["EmbedThumbnail+ffmpeg_o"][1])
+
     def test_write_mpd_playlist_and_refresh_mpd_database(self):
         with tempfile.TemporaryDirectory() as tmp:
             audio_dir = os.path.join(tmp, "Yt-Music")

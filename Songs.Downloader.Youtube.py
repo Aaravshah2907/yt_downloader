@@ -1582,10 +1582,14 @@ def download_youtube(url, media_type, options=None):
             'noplaylist': False,
         })
     elif media_type in [MEDIA_TYPE_AUDIO, MEDIA_TYPE_PLAYLIST_AUDIO, MEDIA_TYPE_CHANNEL_AUDIO]:
+        compact_mode = bool((options or {}).get('compact', False))
         audio_quality = normalize_audio_quality_choice((options or {}).get('quality'))
-        audio_codec = (options or {}).get('codec') or 'mp3'
+        audio_codec = (options or {}).get('codec') or ('opus' if compact_mode else 'mp3')
+        if compact_mode and not (options or {}).get('quality'):
+            audio_quality = '128'
         if audio_codec not in AUDIO_CODECS:
             audio_codec = 'mp3'
+        cover_filter = "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'" if compact_mode else "crop='min(iw,ih)':'min(iw,ih)'"
         if media_type == MEDIA_TYPE_CHANNEL_AUDIO:
             outtmpl = os.path.join(path_audio, '%(channel)s/%(title)s.%(ext)s')
             noplaylist = False
@@ -1601,7 +1605,7 @@ def download_youtube(url, media_type, options=None):
             'noplaylist': noplaylist,
             # Square-crop 16:9 YouTube thumbnails so rmpc's AlbumArt pane renders 1:1 covers cleanly.
             'postprocessor_args': {
-                'EmbedThumbnail+ffmpeg_o': ['-vf', "crop='min(iw,ih)':'min(iw,ih)'"],
+                'EmbedThumbnail+ffmpeg_o': ['-vf', cover_filter],
             },
         })
         ydl_opts['postprocessors'].insert(0, {
@@ -2160,6 +2164,11 @@ def parse_args(args=None):
         default='mp3',
         help='Preferred audio codec for audio downloads (default: mp3)'
     )
+    parser.add_argument(
+        '--compact',
+        action='store_true',
+        help='Optimize file size without audible loss (128k Opus + 600x600 square cover art)'
+    )
     parser.add_argument('--po-token', help='PO token as CLIENT.CONTEXT+TOKEN (e.g. web.gvs+... or android.gvs+...)')
     parser.add_argument('--auto-po-token', action='store_true', help='Automatically fetch an Android PO token using yt-dlp to bypass bot detection')
     parser.add_argument('--no-musicbrainz', action='store_true', help='Skip online MusicBrainz lookup and use local regex metadata rules only')
@@ -2339,6 +2348,8 @@ def main(argv=None):
         options["quality"] = normalize_quality_choice(args.quality)
     if getattr(args, 'codec', None) and args.codec != 'mp3':
         options["codec"] = args.codec
+    if getattr(args, 'compact', False):
+        options["compact"] = True
     if getattr(args, 'no_musicbrainz', False):
         options["no_musicbrainz"] = True
     if po_token:
