@@ -1737,7 +1737,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-
 header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--card-border); }
 h1 { font-size: 1.4rem; font-weight: 700; color: var(--text); }
 .badge { background: #0369a1; color: #e0f2fe; padding: 4px 10px; border-radius: 9999px; font-size: 0.75rem; font-weight: 600; }
-.tabs { display: flex; gap: 8px; margin-bottom: 20px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
 .tab-btn { background: var(--card); border: 1px solid var(--card-border); color: var(--muted); padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 0.9rem; font-weight: 500; }
 .tab-btn:hover { color: var(--text); border-color: var(--accent); }
 .tab-btn.active { background: #0284c7; color: #fff; border-color: #0284c7; }
@@ -1905,7 +1905,10 @@ th { color: var(--muted); font-weight: 600; }
       <div class="command-item"><code>pyytdl --doctor</code><span>Check dependencies, directories, and archive integrity.</span></div>
       <div class="command-item"><code>pyytdl --delete --id &lt;id&gt; [--dry-run]</code><span>Delete a tracked download and preview changes safely first.</span></div>
       <div class="command-item"><code>pyytdl --prune-history [--prune-min-kb &lt;kb&gt;] [--dry-run]</code><span>Remove stale or invalid history entries.</span></div>
-      <div class="command-item"><code>pyytdl --review-metadata | --edit-metadata | --backfill-tags</code><span>Review, edit, or backfill embedded metadata.</span></div>
+      <div class="command-item"><code>pyytdl --review-metadata</code><span>Retry MusicBrainz matches and review unresolved metadata.</span></div>
+      <div class="command-item"><code>pyytdl --edit-metadata</code><span>Pick a track and edit its embedded tags.</span></div>
+      <div class="command-item"><code>pyytdl --backfill-tags</code><span>Backfill missing genre and comment tags.</span></div>
+      <div class="command-item"><code>pyytdl --batch-file &lt;file&gt; -a [--codec opus|mp3|m4a] [--no-alerts]</code><span>Download a list of URLs with the selected audio options.</span></div>
     </div>
   </div>
 </div>
@@ -1928,6 +1931,10 @@ const AUDIO_QUALITIES = [
 function updateQualityOptions() {
   const type = document.getElementById('dl-type').value;
   const isAudio = ['2', '4', '6'].includes(type);
+  document.getElementById('dl-codec').disabled = !isAudio;
+  document.getElementById('dl-compact').disabled = !isAudio;
+  document.getElementById('dl-codec').title = isAudio ? '' : 'Audio codec applies to audio downloads only';
+  document.getElementById('dl-compact').title = isAudio ? '' : 'Compact mode applies to audio downloads only';
   const qSelect = document.getElementById('dl-quality');
   const currentVal = qSelect.value;
   const list = isAudio ? AUDIO_QUALITIES : VIDEO_QUALITIES;
@@ -2076,7 +2083,8 @@ function renderHistory(items) {
     const title = document.createElement('span'); title.textContent = i.title || '(untitled)';
     const date = document.createElement('span'); date.textContent = (i.downloaded_at || '').substring(0, 10);
     const action = document.createElement('button'); action.className = 'btn'; action.style.cssText = 'width:auto;padding:6px 10px;font-size:.8rem';
-    action.textContent = 'Redownload'; action.disabled = i.media_kind === 'video';
+    action.textContent = 'Redownload'; action.disabled = i.media_kind !== 'audio';
+    if (action.disabled) action.title = 'History redownload is available for audio entries';
     action.addEventListener('click', () => redownloadHistory(i.video_id));
     for (const value of [id, kind, status, title, date, action]) { const cell = document.createElement('td'); cell.append(value); row.append(cell); }
     return row;
