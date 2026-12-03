@@ -150,6 +150,17 @@ def main():
         if gen.exists():
             subprocess.run([sys.executable, str(gen)], check=False)
 
+    if not args.dry_run and changed > 0:
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from importlib import import_module
+            ytdl = import_module("Songs.Downloader.Youtube")
+            ytdl.send_alert_notification(
+                f"pyytdl Library Optimized: {changed} file(s), {before_mb:.1f} MB -> {after_mb:.1f} MB (saved {saved_mb:.1f} MB / {pct:.1f}%)"
+            )
+        except Exception:
+            pass
+
 
 if __name__ == "__main__":
     main()

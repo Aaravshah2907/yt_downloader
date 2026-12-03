@@ -1358,6 +1358,18 @@ class DownloaderTests(unittest.TestCase):
                 self.assertIn("--to-opus", called_cmd)
                 self.assertIn("--dry-run", called_cmd)
 
+    def test_send_alert_notification(self):
+        import types
+        with patch.dict(os.environ, {"YTDL_NO_ALERTS": ""}, clear=False), \
+             patch.object(SCRIPT.os.path, "exists", return_value=True), \
+             patch.object(SCRIPT.subprocess, "run", return_value=types.SimpleNamespace(returncode=0)) as mock_run:
+            ok = SCRIPT.send_alert_notification("Saved 10 MB")
+        self.assertTrue(ok)
+        cmd = mock_run.call_args[0][0]
+        self.assertEqual(cmd[0], "zsh")
+        self.assertIn("alert", cmd[2])
+        self.assertEqual(cmd[-1], "Saved 10 MB")
+
 
 if __name__ == "__main__":
     unittest.main()

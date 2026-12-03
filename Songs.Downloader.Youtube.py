@@ -1378,6 +1378,25 @@ def _write_mpd_playlist(playlist_title, file_paths, audio_root=AUDIO_DIR, playli
     return m3u_path
 
 
+def send_alert_notification(message):
+    if os.environ.get('YTDL_NO_ALERTS') == '1':
+        return False
+    functions_sh = os.path.expanduser('~/.config/shell/functions.sh')
+    if not os.path.exists(functions_sh):
+        return False
+    try:
+        subprocess.run(
+            ['zsh', '-c', 'source "$1" >/dev/null 2>&1 && alert "$2"', '_', functions_sh, str(message)],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        return True
+    except Exception:
+        return False
+
+
 def _refresh_mpd_database():
     """Trigger an MPD database update via rmpc if installed (non-fatal)."""
     if shutil.which("rmpc"):
@@ -1640,6 +1659,16 @@ def download_youtube(url, media_type, options=None):
             _refresh_mpd_database()
         if verbosity >= VERBOSITY_NORMAL:
             print('\n[*] Download sequence completed.')
+        tracks_done = playlist_tracks or []
+        if len(tracks_done) == 1:
+            summary = f"Downloaded: {os.path.basename(tracks_done[0])}"
+        elif len(tracks_done) > 1:
+            summary = f"Downloaded {len(tracks_done)} {media_kind} file(s)"
+        elif tagged_items:
+            summary = f"Downloaded {len(tagged_items)} audio track(s)"
+        else:
+            summary = f"Finished {media_kind} download"
+        send_alert_notification(f'pyytdl: {summary}')
         return True
     except Exception as e:
         if tag_queue is not None and tag_thread is not None:
@@ -2353,6 +2382,7 @@ def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=inp
     _refresh_mpd_database()
     mode = f'frame@{timestamp}' if timestamp else 'thumbnail'
     print(f'[✓] Updated cover art ({mode}): {file_path}')
+    send_alert_notification(f'pyytdl Cover Updated ({mode}): {os.path.basename(file_path)}')
     return True
 
 
