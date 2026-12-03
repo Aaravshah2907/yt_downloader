@@ -85,6 +85,7 @@ def main():
 
     if not args.dry_run and updated > 0:
         ytdl._refresh_mpd_database()
+        ytdl.send_alert_notification(f"pyytdl Tags Backfilled: updated={updated}, skipped={skipped}")
     print(f"Done. updated={updated}, skipped={skipped}")
 
 

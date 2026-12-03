@@ -140,6 +140,8 @@ def main():
             break
 
     print(f"Done. saved={saved}, already_present={skipped}, not_found={missed}")
+    if not args.dry_run and saved > 0:
+        ytdl.send_alert_notification(f"pyytdl Lyrics Synced: saved={saved}, not_found={missed}")
 
 
 if __name__ == "__main__":

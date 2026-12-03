@@ -689,6 +689,8 @@ def prune_history(args):
         remove_video_ids_from_archive_files(removed_by_media['unknown'], media_kind=None)
 
     print(f'Pruned history: removed={removed_count}, normalized={normalized_updates}, deleted_files={deleted_files}, remaining={len(entries)}, min_size={min_valid_media_bytes} bytes')
+    if removed_count or deleted_files:
+        send_alert_notification(f'pyytdl Pruned: removed={removed_count}, deleted={deleted_files}, remaining={len(entries)}')
 
 def convert_remaining_files(directory, target_ext):
     if not os.path.exists(directory): return
@@ -1353,6 +1355,8 @@ def review_metadata(review_path=None, input_fn=input):
     if updated_any:
         _refresh_mpd_database()
     print(f"\n[*] Review complete. Remaining in queue: {len(remaining)}")
+    if updated_any:
+        send_alert_notification(f'pyytdl Metadata Reviewed: remaining={len(remaining)}')
     return True
 
 
@@ -1675,6 +1679,7 @@ def download_youtube(url, media_type, options=None):
             tag_queue.put(None)
             tag_thread.join(timeout=2)
         print(f"\n[!] Error: {e}", file=sys.stderr)
+        send_alert_notification(f'pyytdl Download Failed: {e}')
         return False
 
 GLOBAL_DOWNLOAD_STATE = {
@@ -2571,9 +2576,11 @@ def main(argv=None):
                 failed += 1
         if failed > 0:
             print(f"\n[!] Batch download completed with {failed} failure(s).", file=sys.stderr)
+            send_alert_notification(f'pyytdl Batch Complete: {len(urls) - failed}/{len(urls)} succeeded ({failed} failed)')
             return 1
         if verbosity >= VERBOSITY_NORMAL:
             print(f"\n[*] Successfully processed all {len(urls)} batch URLs.")
+        send_alert_notification(f'pyytdl Batch Complete: {len(urls)}/{len(urls)} succeeded')
         return 0
 
     success = download_youtube(url, media_type, options if options else None)
