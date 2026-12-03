@@ -2144,7 +2144,17 @@ def start_web_server(port=8080, open_browser=True):
 
 def parse_args(args=None):
     parser = argparse.ArgumentParser(
-        description="YouTube audio/video and playlist downloader with embedded cover art metadata and history tracking."
+        description="YouTube audio/video and playlist downloader with embedded cover art metadata and history tracking.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples & shortcuts:\n"
+            "  pyytdl -a <url>                                  Download 128k Opus + 600x600 art (default)\n"
+            "  pyytdl -a --no-compact <url>                     Download 320k MP3 + full-res square art\n"
+            "  pyytdl --redownload-cover [--timestamp 01:23]    Replace cover art (thumbnail or video frame)\n"
+            "  pyytdl --edit-metadata                           Pick track in yazi and edit tags in nvim\n"
+            "  pyytdl --review-metadata                         Retry MusicBrainz / fix unresolved tags\n"
+            "  pyytdl-opt-dry / pyytdl-opt                      Preview or shrink existing MP3s to 128k Opus"
+        ),
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument('-a', '--audio', action='store_true', help='Download single track audio (MP3 with embedded cover art)')
