@@ -46,6 +46,24 @@ def preserve_mp3_cover_to_opus(mp3_path, opus_path):
             return False
 
 
+def render_progress(idx, total, name, saved_bytes, is_tty=None):
+    if total <= 0:
+        return ""
+    width = 24
+    ratio = min(1.0, max(0.0, idx / total))
+    filled = int(width * ratio)
+    bar = "\u2588" * filled + "\u2591" * (width - filled)
+    pct = int(ratio * 100)
+    saved_mb = saved_bytes / (1024 * 1024)
+    short = (name[:28] + "...") if len(name) > 31 else name
+    line = f"[{bar}] {idx:>{len(str(total))}}/{total} ({pct:3d}%) | saved {saved_mb:6.1f} MB | {short}"
+    tty = sys.stdout.isatty() if is_tty is None else is_tty
+    if tty:
+        sys.stdout.write("\r\033[K" + line)
+        sys.stdout.flush()
+    return line
+
+
 def main():
     parser = argparse.ArgumentParser(description="Optimize Yt-Music file sizes.")
     parser.add_argument("--to-opus", action="store_true", help="Convert MP3s to 128k Opus (~55% smaller)")
@@ -69,73 +87,85 @@ def main():
                 print("Cancelled.")
                 return
 
+    files = sorted(
+        os.path.join(dp, fn)
+        for dp, _, fns in os.walk(MUSIC_DIR)
+        for fn in fns
+        if fn.lower().endswith((".mp3", ".m4a", ".opus"))
+    )
+    mode_tag = "128k Opus + 600x600 art" if args.to_opus else "lossless 600x600 cover shrink"
+    dry_tag = " [dry-run]" if args.dry_run else ""
+    print(f"=== Library Optimizer ({mode_tag}){dry_tag} | {len(files)} file(s) ===")
+
     total_before = 0
     total_after = 0
     changed = 0
     converted_map = {}
 
-    for dp, _, fns in os.walk(MUSIC_DIR):
-        for fn in sorted(fns):
-            if not fn.lower().endswith((".mp3", ".m4a", ".opus")):
-                continue
-            fp = os.path.join(dp, fn)
-            size_before = os.path.getsize(fp)
-            total_before += size_before
+    for idx, fp in enumerate(files, 1):
+        fn = os.path.basename(fp)
+        render_progress(idx, len(files), fn, total_before - total_after)
+        size_before = os.path.getsize(fp)
+        total_before += size_before
 
-            if args.to_opus and fn.lower().endswith(".mp3"):
-                out_opus = os.path.splitext(fp)[0] + ".opus"
-                if args.dry_run:
-                    print(f"[dry-run] ->opus: {os.path.relpath(fp, MUSIC_DIR)}")
-                    changed += 1
-                    total_after += int(size_before * 0.45)
-                    continue
-                cmd = [
-                    "ffmpeg", "-y", "-i", fp, "-map", "0:a", "-c:a", "libopus", "-b:a", "128k",
-                    "-map_metadata", "0", out_opus,
-                ]
-                r = subprocess.run(cmd, capture_output=True, text=True)
-                if r.returncode == 0 and os.path.exists(out_opus):
-                    preserve_mp3_cover_to_opus(fp, out_opus)
-                    if shutil.which("rsgain"):
-                        subprocess.run(["rsgain", "custom", "-s", "i", out_opus], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    os.remove(fp)
-                    converted_map[os.path.normpath(fp)] = os.path.normpath(out_opus)
-                    total_after += os.path.getsize(out_opus)
-                    changed += 1
-                else:
-                    if os.path.exists(out_opus):
-                        os.remove(out_opus)
-                    total_after += size_before
-                continue
-
-            # Default lossless mode: downscale >600px embedded cover art with -c:a copy
-            streams = probe_streams(fp)
-            vstreams = [s for s in streams if s.get("codec_type") == "video"]
-            oversized = any((s.get("width") or 0) > 600 or (s.get("height") or 0) > 600 for s in vstreams)
-            if not oversized:
-                total_after += size_before
-                continue
+        if args.to_opus and fn.lower().endswith(".mp3"):
+            out_opus = os.path.splitext(fp)[0] + ".opus"
             if args.dry_run:
-                print(f"[dry-run] shrink cover: {os.path.relpath(fp, MUSIC_DIR)}")
+                print(f"[dry-run] ->opus: {os.path.relpath(fp, MUSIC_DIR)}")
                 changed += 1
-                total_after += size_before
+                total_after += int(size_before * 0.45)
                 continue
-            ext = os.path.splitext(fp)[1]
-            tmp = f"{fp}.opttmp{ext}"
             cmd = [
-                "ffmpeg", "-y", "-i", fp, "-c:a", "copy", "-c:v", "mjpeg",
-                "-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'",
-                "-q:v", "4", "-map_metadata", "0", tmp,
+                "ffmpeg", "-y", "-i", fp, "-map", "0:a", "-c:a", "libopus", "-b:a", "128k",
+                "-map_metadata", "0", out_opus,
             ]
             r = subprocess.run(cmd, capture_output=True, text=True)
-            if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) < size_before:
-                os.replace(tmp, fp)
-                total_after += os.path.getsize(fp)
+            if r.returncode == 0 and os.path.exists(out_opus):
+                preserve_mp3_cover_to_opus(fp, out_opus)
+                if shutil.which("rsgain"):
+                    subprocess.run(["rsgain", "custom", "-s", "i", out_opus], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                os.remove(fp)
+                converted_map[os.path.normpath(fp)] = os.path.normpath(out_opus)
+                total_after += os.path.getsize(out_opus)
                 changed += 1
             else:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
+                if os.path.exists(out_opus):
+                    os.remove(out_opus)
                 total_after += size_before
+            continue
+
+        # Default lossless mode: downscale >600px embedded cover art with -c:a copy
+        streams = probe_streams(fp)
+        vstreams = [s for s in streams if s.get("codec_type") == "video"]
+        oversized = any((s.get("width") or 0) > 600 or (s.get("height") or 0) > 600 for s in vstreams)
+        if not oversized:
+            total_after += size_before
+            continue
+        if args.dry_run:
+            print(f"[dry-run] shrink cover: {os.path.relpath(fp, MUSIC_DIR)}")
+            changed += 1
+            total_after += size_before
+            continue
+        ext = os.path.splitext(fp)[1]
+        tmp = f"{fp}.opttmp{ext}"
+        cmd = [
+            "ffmpeg", "-y", "-i", fp, "-c:a", "copy", "-c:v", "mjpeg",
+            "-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'",
+            "-q:v", "4", "-map_metadata", "0", tmp,
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode == 0 and os.path.exists(tmp) and os.path.getsize(tmp) < size_before:
+            os.replace(tmp, fp)
+            total_after += os.path.getsize(fp)
+            changed += 1
+        else:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            total_after += size_before
+
+    if sys.stdout.isatty() and files:
+        sys.stdout.write("\r\033[K")
+        sys.stdout.flush()
 
     before_mb = total_before / (1024 * 1024)
     after_mb = total_after / (1024 * 1024)

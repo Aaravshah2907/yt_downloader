@@ -1280,6 +1280,9 @@ class DownloaderTests(unittest.TestCase):
             updated = SCRIPT.load_archive(hist_path)["entries"]["vid1"]
             self.assertEqual(updated["primary_file"], os.path.normpath(opus_path))
             self.assertEqual(updated["files"], [os.path.normpath(opus_path)])
+            bar = optimize_library.render_progress(1, 2, "track.mp3", 1024 * 1024, is_tty=False)
+            self.assertIn("1/2 ( 50%)", bar)
+            self.assertIn("saved", bar)
 
     def test_redownload_cover_art_thumbnail_and_timestamp(self):
         import types
