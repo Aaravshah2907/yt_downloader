@@ -646,6 +646,40 @@ class DownloaderTests(unittest.TestCase):
             with open(archive_txt_audio, "r", encoding="utf-8") as f:
                 self.assertIn("vid1", f.read())
 
+    def test_delete_removes_active_indexes_and_preserves_audited_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_json = os.path.join(tmp, "download_history.json")
+            deleted_json = os.path.join(tmp, "deleted_history.json")
+            archive_txt = os.path.join(tmp, "archive_audio.txt")
+            media_file = os.path.join(tmp, "track.mp3")
+            sidecar = os.path.join(tmp, "track.jpg")
+            for path in (media_file, sidecar):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("data")
+            SCRIPT.save_archive(archive_json, {"schema_version": SCRIPT.HISTORY_SCHEMA_VERSION, "entries": {
+                "vid1": {"video_id": "vid1", "title": "Song", "media_kind": "audio",
+                         "primary_file": media_file, "files": [media_file]}
+            }})
+            with open(archive_txt, "w", encoding="utf-8") as f:
+                f.write("youtube vid1\nyoutube keepme\n")
+            args = type("Args", (), {"del_id": "vid1", "del_url": None, "del_path": None, "dry_run": False})()
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive_json), \
+                 patch.object(SCRIPT, "DELETED_HISTORY_JSON", deleted_json), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_AUDIO", archive_txt), \
+                 patch.object(SCRIPT, "ARCHIVE_TXT_VIDEO", os.path.join(tmp, "archive_video.txt")), \
+                 patch.object(SCRIPT, "LEGACY_ARCHIVE_TXT", os.path.join(tmp, "archive.txt")), \
+                 patch.object(SCRIPT, "MPD_PLAYLIST_DIR", os.path.join(tmp, "playlists")), \
+                 patch.object(SCRIPT, "_refresh_mpd_database"):
+                self.assertTrue(SCRIPT.delete_entry(args))
+            self.assertFalse(os.path.exists(media_file))
+            self.assertFalse(os.path.exists(sidecar))
+            self.assertNotIn("vid1", SCRIPT.load_archive(archive_json)["entries"])
+            deleted = SCRIPT.load_deleted_history(deleted_json)
+            self.assertEqual(deleted["entries"][0]["video_id"], "vid1")
+            with open(archive_txt, encoding="utf-8") as f:
+                self.assertNotIn("vid1", f.read())
+            self.assertTrue(any(name.startswith("download_history.json.bak.") for name in os.listdir(tmp)))
+
     def test_list_history_text_and_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             archive_json = os.path.join(tmp, "download_history.json")
@@ -884,6 +918,31 @@ class DownloaderTests(unittest.TestCase):
                 handler.do_POST()
             self.assertEqual(response["status"], 404)
             self.assertNotEqual(SCRIPT.GLOBAL_DOWNLOAD_STATE["status"], "downloading")
+
+    def test_web_delete_starts_tracked_delete_job(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "download_history.json")
+            SCRIPT.save_archive(archive, {"entries": {"audio1": {"media_kind": "audio"}}})
+            body = json.dumps({"video_id": "audio1"}).encode()
+            response = {}
+            handler = object.__new__(SCRIPT.WebUIHandler)
+            handler.path = "/api/delete"
+            handler.headers = {"Content-Length": str(len(body))}
+            handler.rfile = io.BytesIO(body)
+            handler.send_json = lambda data, status=200: response.update(data=data, status=status)
+            class ThreadStub:
+                def __init__(self, target, daemon): self.target = target
+                def start(self): self.target()
+            with patch.object(SCRIPT, "ARCHIVE_JSON", archive), \
+                 patch.object(SCRIPT, "begin_web_download", return_value=True), \
+                 patch.object(SCRIPT.threading, "Thread", ThreadStub), \
+                 patch.object(SCRIPT, "ensure_history_paths_repaired"), \
+                 patch.object(SCRIPT, "delete_entry", return_value=True) as delete:
+                handler.do_POST()
+                self.assertEqual(response["status"], 200)
+                self.assertEqual(response["data"]["video_id"], "audio1")
+                delete.assert_called_once()
 
     def test_web_redownload_rejects_video_entries_and_invalid_codecs(self):
         import io

@@ -22,6 +22,9 @@ import time
 import queue
 import urllib.request
 import urllib.error
+import importlib.util
+import contextlib
+import io
 from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs, quote
 
@@ -45,6 +48,7 @@ MUSICBRAINZ_USER_AGENT = 'yt-downloader/1.0 (https://github.com/Aaravshah2907)'
 _MB_RATE_LOCK = threading.Lock()
 _LAST_MB_CALL_TS = 0.0
 ARCHIVE_JSON = os.path.join(AUDIO_DIR, 'download_history.json')
+DELETED_HISTORY_JSON = os.path.join(AUDIO_DIR, 'deleted_history.json')
 ARCHIVE_TXT_AUDIO = os.path.join(AUDIO_DIR, 'archive_audio.txt')
 ARCHIVE_TXT_VIDEO = os.path.join(VIDEO_DIR, 'archive_video.txt')
 LEGACY_ARCHIVE_TXT = os.path.join(AUDIO_DIR, 'archive.txt')
@@ -526,7 +530,117 @@ def save_archive(archive_path, data):
         if os.path.exists(temp_path):
             os.remove(temp_path)
 
-def remove_video_ids_from_archive_files(video_ids, media_kind=None, dry_run=False):
+def canonical_media_path(path):
+    """Return a stable comparison key for stored paths and selected files."""
+    return os.path.normcase(os.path.abspath(os.path.expanduser(path)))
+
+def create_timestamped_backup(path):
+    """Copy a mutable archive beside itself before changing or removing records."""
+    if not os.path.isfile(path):
+        return None
+    backup_path = f"{path}.bak.{time.time_ns()}"
+    shutil.copy2(path, backup_path)
+    return backup_path
+
+def write_text_atomically(path, contents):
+    """Atomically replace a text index while retaining its mode bits."""
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(prefix='.index-', suffix='.tmp', dir=directory)
+    try:
+        if os.path.exists(path):
+            os.fchmod(fd, os.stat(path).st_mode & 0o777)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(contents)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+def load_deleted_history(path=None):
+    """Load the append-only tombstone list for intentionally deleted entries."""
+    path = path or DELETED_HISTORY_JSON
+    if not os.path.isfile(path):
+        return {'schema_version': 1, 'entries': []}
+    with open(path, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or not isinstance(data.get('entries'), list):
+        raise ValueError(f'Invalid deleted-history archive: {path}')
+    data.setdefault('schema_version', 1)
+    return data
+
+def save_deleted_history(data, path=None):
+    """Atomically store tombstones without re-normalizing their entry snapshots."""
+    path = path or DELETED_HISTORY_JSON
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(prefix='.deleted-history-', suffix='.tmp', dir=directory)
+    try:
+        if os.path.exists(path):
+            os.fchmod(fd, os.stat(path).st_mode & 0o777)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=4, ensure_ascii=False)
+            f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+def update_mpd_playlists_for_deleted_files(file_paths, dry_run=False):
+    """Remove deleted tracks from MPD playlists and remove playlists left empty."""
+    if not os.path.isdir(MPD_PLAYLIST_DIR):
+        return []
+    targets = {canonical_media_path(p) for p in file_paths if p}
+    uri_targets = set()
+    for path in file_paths:
+        if not path:
+            continue
+        try:
+            rel = os.path.relpath(os.path.expanduser(path), AUDIO_DIR)
+        except ValueError:
+            continue
+        if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
+            uri_targets.add(('Yt-Music/' + rel).replace(os.sep, '/'))
+
+    changed = []
+    mpd_music_root = os.path.expanduser('~/Documents/Personal/mpd/music')
+    for filename in os.listdir(MPD_PLAYLIST_DIR):
+        if not filename.lower().endswith('.m3u'):
+            continue
+        playlist_path = os.path.join(MPD_PLAYLIST_DIR, filename)
+        try:
+            with open(playlist_path, 'r', encoding='utf-8') as f:
+                lines = f.readlines()
+        except OSError:
+            continue
+        kept = []
+        removed = False
+        for line in lines:
+            token = line.strip()
+            candidate = token
+            if token and not os.path.isabs(token):
+                candidate = os.path.join(mpd_music_root, token)
+            matches = token.replace('\\', '/') in uri_targets or (token and canonical_media_path(candidate) in targets)
+            if matches:
+                removed = True
+            else:
+                kept.append(line)
+        if not removed:
+            continue
+        changed.append(playlist_path)
+        if dry_run:
+            continue
+        if any(line.strip() for line in kept):
+            write_text_atomically(playlist_path, ''.join(kept))
+        else:
+            os.remove(playlist_path)
+    return changed
+
+def remove_video_ids_from_archive_files(video_ids, media_kind=None, dry_run=False, raise_errors=False):
     archive_paths = get_archive_cleanup_paths(media_kind)
     if not video_ids:
         return
@@ -543,12 +657,14 @@ def remove_video_ids_from_archive_files(video_ids, media_kind=None, dry_run=Fals
                     kept_lines.append(line)
             if dry_run:
                 continue
-            with open(archive_path, 'w', encoding='utf-8') as f:
-                f.writelines(kept_lines)
+            write_text_atomically(archive_path, ''.join(kept_lines))
         except Exception as e:
             print(f'Error updating {archive_path}: {e}')
+            if raise_errors:
+                raise
 
 def list_history(args=None):
+    ensure_history_paths_repaired()
     history = load_archive(ARCHIVE_JSON)
     entries = history.get('entries', {})
     as_json = (getattr(args, 'as_json', False) or getattr(args, 'json', False)) if args else False
@@ -615,6 +731,37 @@ def list_history(args=None):
         print(f"- {item['video_id']} [{item['media_kind']}] [{item['status']}] {item['title']}")
         if item['primary_file']:
             print(f"  primary: {item['primary_file']}")
+
+def list_deleted_history():
+    """Show the audit trail of entries removed with `--delete`."""
+    try:
+        deleted = load_deleted_history()
+    except Exception as exc:
+        print(f'Could not read deleted history: {exc}', file=sys.stderr)
+        return False
+    records = deleted.get('entries', [])
+    if not records:
+        print('Deleted history is empty.')
+        return True
+    print(f'Deleted history: {len(records)} entr(y/ies)')
+    for record in reversed(records):
+        entry = record.get('entry') or {}
+        print(f"- {record.get('video_id') or '(no ID)'} [{record.get('deleted_at', '')}] {entry.get('title') or '(untitled)'}")
+        print(f"  removed files: {len(record.get('files_deleted', []))}; shared files retained: {len(record.get('shared_files', []))}")
+    return True
+
+def ensure_history_paths_repaired():
+    """Repair only provably stale audio paths before workflows consume history."""
+    optimizer_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'optimize_library.py')
+    spec = importlib.util.spec_from_file_location('pyytdl_optimize_library', optimizer_path)
+    if not spec or not spec.loader:
+        raise RuntimeError('Could not load history repair helper')
+    optimizer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(optimizer)
+    # Keep machine-readable history output valid; repair diagnostics are not part
+    # of the listing payload. The repair function raises on failed verification.
+    with contextlib.redirect_stdout(io.StringIO()):
+        return optimizer.repair_history_archive(ARCHIVE_JSON, AUDIO_DIR)
 
 def prune_history(args):
     history = load_archive(ARCHIVE_JSON)
@@ -1785,6 +1932,10 @@ th { color: var(--muted); font-weight: 600; }
 .command-item { background: #0a0f1d; border: 1px solid var(--card-border); padding: 12px 14px; border-radius: 8px; }
 .command-item code { color: #7dd3fc; display: block; overflow-wrap: anywhere; margin-bottom: 4px; }
 .command-item span { color: var(--muted); font-size: .82rem; }
+.action-group { display: flex; gap: 6px; }
+.action-group .btn { white-space: nowrap; }
+.action-group .danger-btn { background: #ef4444; color: #fff; }
+.action-group .danger-btn:hover { background: #b91c1c; }
 @media (max-width: 640px) { body { padding: 14px; } .card { padding: 16px; } .row, .flag-grid { grid-template-columns: 1fr; } header { gap: 12px; } }
 </style>
 </head>
@@ -1908,7 +2059,8 @@ th { color: var(--muted); font-weight: 600; }
       <div class="command-item"><code>pyytdl -v [-q 720p|1080p|best] &lt;url&gt;</code><span>Download a video at the selected resolution.</span></div>
       <div class="command-item"><code>pyytdl -a &lt;url&gt; [--po-token &lt;client.context+token&gt; | --auto-po-token] [--no-musicbrainz] [--no-alerts]</code><span>Use YouTube PO tokens, skip online tag lookup, or suppress alerts.</span></div>
       <div class="command-item"><code>pyytdl --redownload [--path &lt;file&gt; | --id &lt;id&gt;] [--codec opus|mp3|m4a] [-q &lt;bitrate&gt;] [--no-compact]</code><span>Retry a tracked download using a different format or bitrate.</span></div>
-      <div class="command-item"><code>pyytdl --list-history [--filter audio|video|present|missing] [--search-history &lt;text&gt;] [--json]</code><span>Inspect tracked files and find missing or problematic entries.</span></div>
+      <div class="command-item"><code>pyytdl --list-history [--filter audio|video|present|missing] [--search-history &lt;text&gt;] [--json]</code><span>Inspect active tracked files and find missing or problematic entries.</span></div>
+      <div class="command-item"><code>pyytdl --list-deleted</code><span>Review deletion audit records retained separately from active history.</span></div>
       <div class="command-item"><code>pyytdl --redownload-cover [--timestamp 01:23] --path &lt;file&gt;</code><span>Replace cover art from the YouTube thumbnail or a video frame.</span></div>
       <div class="command-item"><code>pyytdl --optimize-library [--dry-run]</code><span>Convert MP3/M4A library files to Opus after a confirmation and backup.</span></div>
       <div class="command-item"><code>pyytdl --repair-history [--dry-run]</code><span>Fix stale MP3/M4A paths only when matching Opus files are present; keeps a backup.</span></div>
@@ -2097,7 +2249,11 @@ function renderHistory(items) {
     action.textContent = 'Redownload'; action.disabled = i.media_kind !== 'audio';
     if (action.disabled) action.title = 'History redownload is available for audio entries';
     action.addEventListener('click', () => redownloadHistory(i.video_id));
-    for (const value of [id, kind, status, title, date, action]) { const cell = document.createElement('td'); cell.append(value); row.append(cell); }
+    const remove = document.createElement('button'); remove.className = 'btn danger-btn'; remove.style.cssText = 'width:auto;padding:6px 10px;font-size:.8rem';
+    remove.textContent = 'Delete'; remove.title = 'Delete media and remove it from active history';
+    remove.addEventListener('click', () => deleteHistory(i.video_id, i.title));
+    const actions = document.createElement('div'); actions.className = 'action-group'; actions.append(action, remove);
+    for (const value of [id, kind, status, title, date, actions]) { const cell = document.createElement('td'); cell.append(value); row.append(cell); }
     return row;
   }));
 }
@@ -2111,6 +2267,21 @@ async function redownloadHistory(videoId) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Could not start redownload');
     status.className = 'status-box show downloading'; status.textContent = data.message || 'Redownload started';
+    pollStatus('hist-status', null);
+  } catch (err) {
+    status.className = 'status-box show error'; status.textContent = err.message;
+  }
+}
+
+async function deleteHistory(videoId, title) {
+  if (!confirm(`Delete “${title || videoId}” and its related media? The entry will move to deleted history.`)) return;
+  const status = document.getElementById('hist-status');
+  status.className = 'status-box show downloading'; status.textContent = 'Starting deletion...';
+  try {
+    const res = await fetch('/api/delete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({video_id: videoId}) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not start deletion');
+    status.className = 'status-box show downloading'; status.textContent = data.message || 'Deletion started';
     pollStatus('hist-status', null);
   } catch (err) {
     status.className = 'status-box show error'; status.textContent = err.message;
@@ -2170,6 +2341,7 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if parsed.path == '/api/history':
+            ensure_history_paths_repaired()
             history = load_archive(ARCHIVE_JSON)
             entries = history.get('entries', {})
             items = []
@@ -2361,6 +2533,35 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({'message': 'Redownload started', 'video_id': video_id})
             return
 
+        if parsed.path == '/api/delete':
+            video_id = str(payload.get('video_id') or '').strip()
+            if not video_id:
+                self.send_json({'error': 'Missing video_id'}, status=400)
+                return
+            if video_id not in load_archive(ARCHIVE_JSON).get('entries', {}):
+                self.send_json({'error': 'History entry not found'}, status=404)
+                return
+            if not begin_web_download(f'Deleting {video_id}...'):
+                self.send_json({'error': 'Another task is already in progress'}, status=409)
+                return
+
+            def worker():
+                try:
+                    args = type('DeleteArgs', (), {
+                        'del_id': video_id, 'del_url': None, 'del_path': None,
+                        'dry_run': False,
+                    })()
+                    success = delete_entry(args)
+                    GLOBAL_DOWNLOAD_STATE['status'] = 'completed' if success else 'error'
+                    GLOBAL_DOWNLOAD_STATE['message'] = 'Deletion completed.' if success else 'Deletion failed.'
+                except Exception as exc:
+                    GLOBAL_DOWNLOAD_STATE['status'] = 'error'
+                    GLOBAL_DOWNLOAD_STATE['message'] = f'Error: {exc}'
+
+            threading.Thread(target=worker, daemon=True).start()
+            self.send_json({'message': 'Deletion started', 'video_id': video_id})
+            return
+
         self.send_response(404)
         self.end_headers()
 
@@ -2397,6 +2598,7 @@ def parse_args(args=None):
             "  pyytdl -a <url>                                  Download 128k Opus + 600x600 art (default)\n"
             "  pyytdl -a --no-compact <url>                     Download 320k MP3 + full-res square art\n"
             "  pyytdl --redownload [--path <file> | --id <id>]  Redownload a tracked file via history\n"
+            "  pyytdl --list-deleted                           List removed entries kept in deleted_history.json\n"
             "  pyytdl --redownload-cover [--timestamp 01:23]    Replace cover art (thumbnail or video frame)\n"
             "  pyytdl --edit-metadata                           Pick track in yazi and edit tags in nvim\n"
             "  pyytdl --review-metadata                         Retry MusicBrainz / fix unresolved tags\n"
@@ -2447,6 +2649,7 @@ def parse_args(args=None):
     maintenance_group = parser.add_mutually_exclusive_group()
     maintenance_group.add_argument('-d', '--delete', action='store_true', help='Delete a previously downloaded entry from disk and archive history')
     maintenance_group.add_argument('--list-history', action='store_true', help='List all tracked download history entries and their disk status')
+    maintenance_group.add_argument('--list-deleted', dest='list_deleted', action='store_true', help='List deleted entries from deleted_history.json')
     maintenance_group.add_argument('--prune-history', action='store_true', help='Clean up missing or invalid files from history tracking')
     maintenance_group.add_argument('--review-metadata', '--fix-metadata', dest='review_metadata', action='store_true', help='Retry MusicBrainz lookups on unresolved tracks and manually fix remaining tags')
     maintenance_group.add_argument('--edit-metadata', dest='edit_metadata', action='store_true', help='Pick a file with yazi, edit metadata in nvim with original reference, and apply via ffmpeg')
@@ -2475,7 +2678,7 @@ def parse_args(args=None):
 def _find_history_entry_for_file(file_path, history=None):
     history = history if history is not None else load_archive(ARCHIVE_JSON)
     entries = history.get('entries', {})
-    target = os.path.normpath(expand_path(file_path))
+    target = canonical_media_path(file_path)
     target_stem = (os.path.dirname(target), os.path.splitext(os.path.basename(target))[0])
     stem_match = None
     for vid, entry in entries.items():
@@ -2483,7 +2686,7 @@ def _find_history_entry_for_file(file_path, history=None):
         for cand in candidates:
             if not isinstance(cand, str) or not cand:
                 continue
-            norm = os.path.normpath(expand_path(cand))
+            norm = canonical_media_path(cand)
             if norm == target:
                 return vid, entry
             if stem_match is None and (os.path.dirname(norm), os.path.splitext(os.path.basename(norm))[0]) == target_stem:
@@ -2533,6 +2736,7 @@ def _pick_audio_file():
 
 
 def redownload_tracked(target=None, video_id=None, options=None):
+    ensure_history_paths_repaired()
     history = load_archive(ARCHIVE_JSON)
     entries = history.get('entries', {})
     vid = video_id
@@ -2641,13 +2845,18 @@ def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=inp
 
 
 def delete_entry(args):
-    # Resolve identifier to video ID and file path
+    """Delete a tracked entry as one transaction and append a deleted-history record.
+
+    Media files are first moved to same-directory staging folders. Metadata and
+    indexes are backed up and updated before staged files are permanently removed;
+    if an update fails, both metadata and media are restored.
+    """
+    ensure_history_paths_repaired()
     history = load_archive(ARCHIVE_JSON)
     entries = history['entries']
     video_id = None
-    file_path = None
     if args.del_id:
-        video_id = args.del_id
+        video_id = str(args.del_id)
     elif args.del_url:
         video_id = extract_video_id_from_url(args.del_url)
         if not video_id:
@@ -2658,57 +2867,120 @@ def delete_entry(args):
                 print('Failed to extract video ID from URL.', file=sys.stderr)
                 return False
     elif args.del_path:
-        # Find entry matching the path
-        expanded_path = expand_path(args.del_path)
+        selected_key = canonical_media_path(args.del_path)
         for vid, entry in entries.items():
-            if entry.get('primary_file') == expanded_path or expanded_path in entry.get('files', []):
+            paths = [entry.get('primary_file')] + list(entry.get('files') or [])
+            if any(isinstance(p, str) and canonical_media_path(p) == selected_key for p in paths):
                 video_id = vid
-                file_path = expanded_path
                 break
     if not video_id:
         print('No matching video ID found for deletion.', file=sys.stderr)
         return False
-    # Determine file path from history if not already known
-    file_paths = []
-    if not file_path:
-        entry = entries.get(video_id)
-        if entry:
-            file_path = entry.get('primary_file')
-            file_paths.extend(entry.get('files', []))
-    if file_path:
-        file_paths.append(file_path)
-    media_kind = (entries.get(video_id, {}) or {}).get('media_kind')
-    cleanup_kind = media_kind if media_kind in ('audio', 'video') else None
-    deleted_any = False
+    entry = entries.get(video_id)
+    if not isinstance(entry, dict):
+        print(f'No active history entry found for {video_id}.', file=sys.stderr)
+        return False
+
+    file_paths = [entry.get('primary_file')] + list(entry.get('files') or [])
+    file_paths.append(entry.get('file'))
+    file_paths = list(dict.fromkeys(p for p in file_paths if isinstance(p, str) and p.strip()))
     targets = collect_delete_targets(file_paths)
-    action_word = 'Would delete' if args.dry_run else 'Deleted'
-    for target in sorted(targets):
-        if args.dry_run:
-            print(f'{action_word} file: {target}')
-            deleted_any = True
+    other_paths = []
+    for other_id, other_entry in entries.items():
+        if other_id == video_id or not isinstance(other_entry, dict):
             continue
-        try:
-            os.remove(target)
-            deleted_any = True
-            print(f'{action_word} file: {target}')
-        except Exception as e:
-            print(f'Error deleting file: {e}', file=sys.stderr)
-    if not deleted_any and file_path:
-        print(f'No file found on disk for stored path: {file_path}')
-    # Remove from JSON archive
-    if video_id in entries:
-        if args.dry_run:
-            print(f'[dry-run] Would remove entry {video_id} from download_history.json')
-        else:
-            del entries[video_id]
-            save_archive(ARCHIVE_JSON, history)
-            print(f'Removed entry {video_id} from download_history.json')
-    remove_video_ids_from_archive_files({video_id}, media_kind=cleanup_kind, dry_run=args.dry_run)
+        other_paths.extend([other_entry.get('primary_file')] + list(other_entry.get('files') or []))
+    shared_targets = targets & collect_delete_targets([p for p in other_paths if isinstance(p, str)])
+    files_to_stage = sorted(targets - shared_targets)
+    playlist_changes = update_mpd_playlists_for_deleted_files(file_paths, dry_run=True)
+
     if args.dry_run:
-        print('[dry-run] Would update archive files')
-    else:
-        print('Updated archive files')
-    return True
+        for target in files_to_stage:
+            print(f'[dry-run] Would delete file: {target}')
+        for target in sorted(shared_targets):
+            print(f'[dry-run] Would retain file referenced by another history entry: {target}')
+        print(f'[dry-run] Would remove entry {video_id} from active history and append it to deleted history.')
+        remove_video_ids_from_archive_files({video_id}, media_kind=None, dry_run=True)
+        for playlist in playlist_changes:
+            print(f'[dry-run] Would update playlist: {playlist}')
+        return True
+
+    deleted_history = load_deleted_history()
+    record = {
+        'video_id': video_id,
+        'deleted_at': datetime.now(timezone.utc).isoformat(),
+        'reason': 'user_delete',
+        'entry': entry,
+        'files_deleted': files_to_stage,
+        'shared_files': sorted(shared_targets),
+    }
+    deleted_history['entries'].append(record)
+
+    metadata_paths = list(dict.fromkeys([
+        ARCHIVE_JSON,
+        DELETED_HISTORY_JSON,
+        *get_archive_cleanup_paths(None),
+        *playlist_changes,
+    ]))
+    existed_before = {path: os.path.isfile(path) for path in metadata_paths}
+    backups = {}
+    staging = []
+    try:
+        for path in metadata_paths:
+            backup = create_timestamped_backup(path)
+            if backup:
+                backups[path] = backup
+
+        # Stage media in same-directory temp folders so a failed metadata update can roll it back.
+        for target in files_to_stage:
+            parent = os.path.dirname(target) or '.'
+            stage_dir = tempfile.mkdtemp(prefix='.pyytdl-delete-', dir=parent)
+            staged_path = os.path.join(stage_dir, os.path.basename(target))
+            staging.append((target, staged_path, stage_dir))
+            os.replace(target, staged_path)
+
+        save_deleted_history(deleted_history)
+        del entries[video_id]
+        save_archive(ARCHIVE_JSON, history)
+        remove_video_ids_from_archive_files({video_id}, media_kind=None, raise_errors=True)
+        update_mpd_playlists_for_deleted_files(file_paths)
+    except Exception as exc:
+        for path, backup in backups.items():
+            try:
+                shutil.copy2(backup, path)
+            except Exception as restore_error:
+                print(f'Failed to restore metadata backup {backup}: {restore_error}', file=sys.stderr)
+        for path in metadata_paths:
+            if not existed_before[path] and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        for target, staged_path, stage_dir in reversed(staging):
+            try:
+                if os.path.exists(staged_path):
+                    os.replace(staged_path, target)
+                os.rmdir(stage_dir)
+            except OSError as restore_error:
+                print(f'Failed to restore deleted file {target}: {restore_error}', file=sys.stderr)
+        print(f'Deletion rolled back after error: {exc}', file=sys.stderr)
+        return False
+
+    cleanup_failures = []
+    for target, staged_path, stage_dir in staging:
+        try:
+            os.remove(staged_path)
+            os.rmdir(stage_dir)
+        except OSError as exc:
+            cleanup_failures.append((target, stage_dir, str(exc)))
+    print(f'Removed {video_id} from active history; audit record saved to {DELETED_HISTORY_JSON}.')
+    print(f'Deleted media/sidecars: {len(files_to_stage)}; shared files retained: {len(shared_targets)}.')
+    print('Updated JSON history, download archives, and MPD playlists.')
+    if cleanup_failures:
+        for target, stage_dir, message in cleanup_failures:
+            print(f'Cleanup pending for {target} in {stage_dir}: {message}', file=sys.stderr)
+    _refresh_mpd_database()
+    return not cleanup_failures
 
 def main(argv=None):
     if argv is None or isinstance(argv, list):
@@ -2730,6 +3002,8 @@ def main(argv=None):
     if getattr(args, 'list_history', False) or getattr(args, 'search_history', None) or getattr(args, 'filter_kind', None):
         list_history(args)
         return 0
+    if getattr(args, 'list_deleted', False):
+        return 0 if list_deleted_history() else 1
     if getattr(args, 'prune_history', False):
         prune_history(args)
         return 0

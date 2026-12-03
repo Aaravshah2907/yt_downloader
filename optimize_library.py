@@ -102,6 +102,15 @@ def write_json_atomically(path, data):
             os.remove(temp_path)
 
 
+def create_timestamped_backup(path):
+    """Create and return a timestamped sibling backup before a history edit."""
+    if not os.path.isfile(path):
+        return None
+    backup_path = f"{path}.bak.{time.time_ns()}"
+    shutil.copy2(path, backup_path)
+    return backup_path
+
+
 def repair_history_archive(history_path, music_dir, dry_run=False):
     """Repair stale MP3/M4A references after verifying a sibling Opus file exists."""
     if not os.path.isfile(history_path):
@@ -122,8 +131,7 @@ def repair_history_archive(history_path, music_dir, dry_run=False):
         print("No stale history paths with matching Opus files were found.")
         return 0, None
 
-    backup_path = f"{history_path}.bak.{time.time_ns()}"
-    shutil.copy2(history_path, backup_path)
+    backup_path = create_timestamped_backup(history_path)
     try:
         write_json_atomically(history_path, data)
         with open(history_path, "r", encoding="utf-8") as f:
@@ -366,7 +374,9 @@ def main():
                 entries = data.get("entries", {})
                 updated_hist = rewrite_history_audio_paths(entries, converted_map, MUSIC_DIR)
                 if updated_hist:
+                    history_backup = create_timestamped_backup(hist_path)
                     write_json_atomically(hist_path, data)
+                    print(f"History backup retained at: {history_backup}")
                 if count_stale_audio_paths(entries, MUSIC_DIR):
                     raise RuntimeError("History still contains stale media paths after conversion")
             except Exception as e:
@@ -385,6 +395,13 @@ def main():
             changed -= 1
         else:
             os.remove(source)
+
+    # Catch older or unrelated stale paths after every optimization run too.
+    history_path = os.path.join(MUSIC_DIR, "download_history.json")
+    try:
+        repair_history_archive(history_path, MUSIC_DIR, dry_run=args.dry_run)
+    except Exception as exc:
+        print(f"Warning: automatic post-optimization history repair failed: {exc}", file=sys.stderr)
 
     if not args.dry_run and changed > 0 and args.to_opus:
         subprocess.run(["rmpc", "update"], check=False)

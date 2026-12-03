@@ -70,8 +70,21 @@ pyytdl --prune-history --dry-run
 pyytdl --prune-history
 pyytdl --delete --id VIDEO_ID --dry-run
 pyytdl --delete --id VIDEO_ID
+pyytdl --list-deleted
 pyytdl --doctor
 ```
+
+History path repair runs automatically after library conversion and before history
+is listed, redownloaded, or used for deletion. It changes only paths with an
+existing matching audio file and retains a timestamped archive backup before
+writing. `--repair-history` remains available for an explicit check or repair.
+
+Deletion first stages the media and related sidecars, then updates active JSON
+history, yt-dlp archive indexes, and matching MPD playlists. The active history
+and indexes receive timestamped backups before mutation. Successful deletions
+are recorded in `~/Documents/Personal/Yt-Music/deleted_history.json`; use
+`--list-deleted` to review those audit records. Files still referenced by a
+different active history entry are retained.
 
 ## Library tools
 
@@ -110,7 +123,7 @@ pyytdl --web
 pyytdl --web --port 8080 --no-browser
 ```
 
-The GUI includes download controls for codec, bitrate, compact mode, PO tokens, MusicBrainz lookups, and alerts. Its History tab can re-download audio in a selected format. The Commands tab lists terminal examples for the current CLI options.
+The GUI includes download controls for codec, bitrate, compact mode, PO tokens, MusicBrainz lookups, and alerts. Its History tab can re-download or delete an entry. Delete removes the entry from active history and indexes, cleans up unshared media and related files, and appends an audit record to `deleted_history.json`. The Commands tab lists terminal examples for the current CLI options, including `--list-deleted`.
 
 ## Code map
 
