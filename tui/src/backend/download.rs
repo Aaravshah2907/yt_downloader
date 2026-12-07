@@ -5,6 +5,9 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
+use lofty::config::WriteOptions;
+use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::picture::{MimeType, Picture, PictureType};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -523,6 +526,14 @@ pub async fn refresh_artwork(
         .get("entries")
         .and_then(|v| v.get(video_id))
         .ok_or_else(|| anyhow!("Unknown video_id: {video_id}"))?;
+    let url = entry
+        .get("webpage_url")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let media_kind = entry
+        .get("media_kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("audio");
     let pf = entry
         .get("primary_file")
         .and_then(|v| v.as_str())
@@ -530,28 +541,95 @@ pub async fn refresh_artwork(
     let media_path = PathBuf::from(pf);
     let _ = create_timestamped_backup(&media_path, Some("redownload-cover"))?;
 
-    if let Some(ts) = timestamp.filter(|s| !s.trim().is_empty()) {
-        let poster = media_path.with_extension("jpg");
-        let _ = create_timestamped_backup(&poster, Some("redownload-cover"))?;
-        let out = Command::new("ffmpeg")
-            .args(["-y", "-ss", ts, "-i"])
-            .arg(&media_path)
-            .args(["-vframes", "1", "-q:v", "2"])
-            .arg(&poster)
-            .output()
-            .await?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).to_string();
-            logger.log_err("artwork", &err);
-            return Err(anyhow!("ffmpeg frame capture failed: {err}"));
+    let tmp_dir = std::env::temp_dir().join(format!("pyytdl_art_{}_{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap_or(0)));
+    fs::create_dir_all(&tmp_dir)?;
+    let cover_jpg = tmp_dir.join("cover.jpg");
+
+    let prep_res: Result<()> = async {
+        if let Some(ts) = timestamp.filter(|s| !s.trim().is_empty()) {
+            let out = Command::new("ffmpeg")
+                .args(["-y", "-ss", ts, "-i"])
+                .arg(&media_path)
+                .args(["-vframes", "1", "-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'", "-q:v", "2"])
+                .arg(&cover_jpg)
+                .output()
+                .await?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).to_string();
+                logger.log_err("artwork", &err);
+                return Err(anyhow!("ffmpeg frame capture failed: {err}"));
+            }
+        } else {
+            let src_url = url.ok_or_else(|| anyhow!("No webpage_url recorded for {video_id}"))?;
+            let out = Command::new("yt-dlp")
+                .args(["--skip-download", "--write-thumbnail", "--no-warnings", "-o"])
+                .arg(tmp_dir.join("thumb.%(ext)s"))
+                .arg(&src_url)
+                .output()
+                .await?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).to_string();
+                logger.log_err("artwork", &err);
+                return Err(anyhow!("yt-dlp thumbnail fetch failed: {err}"));
+            }
+            let raw_thumb = fs::read_dir(&tmp_dir)?
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("thumb.")).unwrap_or(false))
+                .ok_or_else(|| anyhow!("yt-dlp did not produce a thumbnail file"))?;
+            let crop = Command::new("ffmpeg")
+                .args(["-y", "-i"])
+                .arg(&raw_thumb)
+                .args(["-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'", "-q:v", "2"])
+                .arg(&cover_jpg)
+                .output()
+                .await?;
+            if !crop.status.success() {
+                let err = String::from_utf8_lossy(&crop.stderr).to_string();
+                logger.log_err("artwork", &err);
+                return Err(anyhow!("ffmpeg thumbnail crop failed: {err}"));
+            }
         }
-        return Ok(format!("Updated poster at {} from {ts}", poster.display()));
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = prep_res {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(err);
     }
 
-    Ok(format!(
-        "Artwork backup created for {} (use Python backend for YouTube thumbnail fetch).",
-        media_path.display()
-    ))
+    let apply_res = if media_kind == "video" {
+        let poster = media_path.with_extension("jpg");
+        let _ = create_timestamped_backup(&poster, Some("redownload-cover"))?;
+        fs::copy(&cover_jpg, &poster)
+            .map(|_| format!("Updated video poster at {}", poster.display()))
+            .map_err(anyhow::Error::from)
+    } else {
+        embed_cover_art_lofty(&media_path, &cover_jpg)
+            .map(|_| format!("Embedded cover art into {}", media_path.display()))
+    };
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+    apply_res
+}
+
+fn embed_cover_art_lofty(audio_path: &Path, cover_jpg: &Path) -> Result<()> {
+    let bytes = fs::read(cover_jpg)?;
+    let pic = Picture::new_unchecked(
+        PictureType::CoverFront,
+        Some(MimeType::Jpeg),
+        None,
+        bytes,
+    );
+    let mut tagged = lofty::read_from_path(audio_path)?;
+    if let Some(tag) = tagged.primary_tag_mut() {
+        tag.set_picture(0, pic);
+    } else {
+        return Err(anyhow!("No tag container in {}", audio_path.display()));
+    }
+    tagged.save_to_path(audio_path, WriteOptions::default())?;
+    Ok(())
 }
 
 pub fn record_downloaded_entry(
