@@ -72,11 +72,23 @@ pub fn build_ytdlp_args(
     audio_dir: &Path,
     video_dir: &Path,
 ) -> Vec<String> {
+    build_ytdlp_args_ex(req, audio_dir, video_dir, false)
+}
+
+pub fn build_ytdlp_args_ex(
+    req: &DownloadRequest,
+    audio_dir: &Path,
+    video_dir: &Path,
+    force_overwrites: bool,
+) -> Vec<String> {
     let mut args = vec![
         "--newline".to_string(),
         "--no-warnings".to_string(),
         "--ignore-config".to_string(),
     ];
+    if force_overwrites {
+        args.push("--force-overwrites".to_string());
+    }
     if !req.playlist && !req.channel {
         args.push("--no-playlist".to_string());
     }
@@ -151,6 +163,17 @@ pub async fn run_download_job(
     state: NativeJobState,
     logger: Arc<TuiLogger>,
 ) {
+    run_download_job_ex(req, audio_dir, video_dir, false, state, logger).await;
+}
+
+pub async fn run_download_job_ex(
+    req: DownloadRequest,
+    audio_dir: PathBuf,
+    video_dir: PathBuf,
+    force_overwrites: bool,
+    state: NativeJobState,
+    logger: Arc<TuiLogger>,
+) {
     let task_id = format!("rust-dl-{}", Utc::now().timestamp());
     let started_at = Utc::now().to_rfc3339();
     {
@@ -169,7 +192,7 @@ pub async fn run_download_job(
     }
 
     if req.dry_run {
-        let args = build_ytdlp_args(&req, &audio_dir, &video_dir);
+        let args = build_ytdlp_args_ex(&req, &audio_dir, &video_dir, force_overwrites);
         let msg = format!("[dry-run] Would run: yt-dlp {}", args.join(" "));
         logger.log_out("yt-dlp:dry-run", &msg);
         let mut st = state.status.lock().await;
@@ -181,7 +204,7 @@ pub async fn run_download_job(
         return;
     }
 
-    let args = build_ytdlp_args(&req, &audio_dir, &video_dir);
+    let args = build_ytdlp_args_ex(&req, &audio_dir, &video_dir, force_overwrites);
     logger.log_out("yt-dlp:start", &format!("yt-dlp {}", args.join(" ")));
 
     let mut cmd = Command::new("yt-dlp");
@@ -453,7 +476,7 @@ pub async fn redownload_entry(
     };
 
     tokio::spawn(async move {
-        run_download_job(dl_req, audio_dir, video_dir, state, logger).await;
+        run_download_job_ex(dl_req, audio_dir, video_dir, true, state, logger).await;
     });
     Ok(format!("Redownload started for {}", req.video_id))
 }
@@ -779,7 +802,7 @@ pub async fn redownload_all(
             no_alerts: true,
             dry_run: false,
         };
-        run_download_job(req, audio_dir.clone(), video_dir.clone(), state.clone(), logger.clone()).await;
+        run_download_job_ex(req, audio_dir.clone(), video_dir.clone(), true, state.clone(), logger.clone()).await;
         if state.status.lock().await.status.as_deref() == Some("complete") {
             ok_count += 1;
         } else {
