@@ -1,9 +1,6 @@
 # TODO
 
-## Functional & Parity (`ruytdl`)
-
-- [ ] **Zero-Python parity for `ruytdl` (`--review-metadata` & `--web`)**
-  - Port MusicBrainz lookup/review queue (`--review-metadata`) using `reqwest` and embed a lightweight Rust HTTP server (`--web` / `--gui`) so `ruytdl` has zero Python fallback.
+All planned **TUI UI/UX**, **Functional & Parity**, and **Configuration** tasks are complete!
 
 ## Maybe / Backlog
 

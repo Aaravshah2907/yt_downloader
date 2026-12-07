@@ -17,6 +17,8 @@ use pyytdl_tui::backend::media::{optimize_library, sync_lyrics};
 use pyytdl_tui::backend::native::NativeRustBackend;
 use pyytdl_tui::backend::ops::{backfill_tags, prune_history, repair_history};
 use pyytdl_tui::backend::python::find_python_script;
+use pyytdl_tui::backend::review::review_metadata;
+use pyytdl_tui::backend::web::serve_web_ui;
 use pyytdl_tui::backend::{DownloadRequest, RedownloadRequest};
 
 #[derive(Parser, Debug)]
@@ -146,13 +148,6 @@ fn find_repo_file(rel: &str) -> Option<PathBuf> {
     None
 }
 
-fn run_python_delegate(args: &[&str]) -> Result<i32> {
-    let script = find_repo_file("Songs.Downloader.Youtube.py")
-        .ok_or_else(|| anyhow!("Could not locate Songs.Downloader.Youtube.py"))?;
-    let status = Command::new("python3").arg(script).args(args).status()?;
-    Ok(status.code().unwrap_or(1))
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -175,12 +170,8 @@ async fn main() -> Result<()> {
     }
 
     if cli.web_gui {
-        let port_s = cli.port.to_string();
-        let mut args = vec!["--web", "--port", &port_s];
-        if cli.no_browser {
-            args.push("--no-browser");
-        }
-        std::process::exit(run_python_delegate(&args)?);
+        serve_web_ui(Arc::new(native), cli.port, !cli.no_browser).await?;
+        return Ok(());
     }
 
     if cli.edit_metadata {
@@ -195,11 +186,8 @@ async fn main() -> Result<()> {
     }
 
     if cli.review_metadata {
-        let mut args = vec!["--review-metadata"];
-        if cli.dry_run {
-            args.push("--dry-run");
-        }
-        std::process::exit(run_python_delegate(&args)?);
+        println!("{}", review_metadata(&native.audio_dir, cli.dry_run, true).await?);
+        return Ok(());
     }
 
     if cli.doctor {

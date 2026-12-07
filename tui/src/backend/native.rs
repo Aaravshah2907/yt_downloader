@@ -11,7 +11,7 @@ use tokio::fs;
 use super::backup::BACKUP_DIR_NAME;
 use super::download::{self, NativeJobState};
 use super::logger::TuiLogger;
-use super::{media, ops};
+use super::{media, ops, review};
 use super::{
     BackendClient, BackupEntry, DeletedItem, DoctorInfo, DownloadRequest, HistoryItem,
     RedownloadRequest, TaskStatus, TaskSummary,
@@ -352,6 +352,7 @@ impl BackendClient for NativeRustBackend {
             "backfill" => self.run_backfill(dry_run).await,
             "lyrics" => self.run_sync_lyrics(dry_run, self.logger.clone()).await,
             "optimize" => self.run_optimize(dry_run, self.logger.clone()).await,
+            "review" => review::review_metadata(&self.audio_dir, dry_run, false).await,
             "edit" => {
                 let video_id = payload
                     .get("video_id")

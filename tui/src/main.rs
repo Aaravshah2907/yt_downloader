@@ -1311,4 +1311,45 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[tokio::test]
+    async fn native_web_dispatch_and_review_empty_queue_work() {
+        use crate::backend::{review, web};
+
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_web_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let native = NativeRustBackend {
+            audio_dir: base.clone(),
+            video_dir: base.join("videos"),
+            archive_json: base.join("download_history.json"),
+            deleted_json: base.join("deleted_history.json"),
+            lyrics_dir: base.join("lyrics"),
+            jobs: Default::default(),
+            logger: Arc::new(TuiLogger::in_dir(base.join("logs"))),
+        };
+
+        let (st, ct, body) = web::dispatch_request(&native, "GET", "/", serde_json::json!({})).await;
+        assert_eq!(st, "200 OK");
+        assert!(ct.contains("text/html"));
+        assert!(body.contains("ruytdl"));
+
+        let (st_h, _, body_h) = web::dispatch_request(&native, "GET", "/api/history", serde_json::json!({})).await;
+        assert_eq!(st_h, "200 OK");
+        assert_eq!(body_h, "[]");
+
+        let (st_404, _, _) = web::dispatch_request(&native, "GET", "/nope", serde_json::json!({})).await;
+        assert_eq!(st_404, "404 Not Found");
+
+        let rev_msg = review::review_metadata(&base, true, false).await.unwrap();
+        assert!(rev_msg.contains("No tracks pending metadata review"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

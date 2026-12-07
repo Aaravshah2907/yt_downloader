@@ -99,6 +99,7 @@ impl BackendClient for HybridBackend {
             "backfill" => self.native.run_backfill(dry_run).await,
             "lyrics" => self.native.run_sync_lyrics(dry_run, self.logger.clone()).await,
             "optimize" => self.native.run_optimize(dry_run, self.logger.clone()).await,
+            "review" => self.native.run_maintenance("review", payload).await,
             "edit" => {
                 let video_id = payload
                     .get("video_id")

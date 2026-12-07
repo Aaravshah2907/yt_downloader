@@ -6,6 +6,8 @@ pub mod media;
 pub mod native;
 pub mod ops;
 pub mod python;
+pub mod review;
+pub mod web;
 
 use anyhow::Result;
 use async_trait::async_trait;
