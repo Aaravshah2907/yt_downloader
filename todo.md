@@ -10,10 +10,10 @@
 
 ## Milestone 2: `[5] About` Page (`ruytdl-tui`)
 
-- [ ] **2.1 Tab wiring (`Tab::About`)**
+- [x] **2.1 Tab wiring (`Tab::About`)**
   - Add `Tab::About` (`5 About`) to `Tab::ALL` (`tui/src/app.rs`), bind `KeyCode::Char('5')`, update footer to `[1-5] Tabs`, and update `handle_mouse()` tab-click ranges.
-- [ ] **2.2 About UI view & tests (`tui/src/ui/about.rs`)**
-  - Display version, backend mode, theme, config/env/log paths, live library + `.pyytdl_backups` stats, theme color swatches, and a scrollable CLI/TUI cheat-sheet, plus a `TestBackend` render test.
+- [x] **2.2 About UI view, interactive Settings editor & tests (`tui/src/ui/about.rs`)**
+  - Display version, backend mode, theme, config/env/log paths, live library + `.pyytdl_backups` stats, theme color swatches, data-driven Settings editor for all `config.json` + `~/.config/pyytdl/env` options, and a scrollable CLI/TUI cheat-sheet, plus `TestBackend` & config/env unit tests.
 
 ## Milestone 3: SponsorBlock Integration
 
@@ -35,6 +35,19 @@
   - Replace macOS-only `pbpaste` and `open -R` with `arboard` and `opener` crates.
 - [ ] **5.2 Cross-platform notification fallback**
   - Keep `~/.config/shell/functions.sh` `alert` primary, with portable fallback on Linux/Windows.
+
+## Milestone 6: Comprehensive Rust Test Suite (`ruytdl` + `pyytdl-tui`)
+
+- [ ] **6.1 CLI & Argument Parsing Tests (`tui/src/bin/ruytdl.rs`)**
+  - Cover all flag combinations (`-a`/`-v`, `-p`/`-c`, `--batch-file`, `--info`, `--tui`, `--web`, `--doctor`, `--backfill-covers --force`, `--clean-backups --keep N`, `--list-history --search-history --filter`, `--list-deleted`, `--dry-run`), invalid/conflicting flag rejection, and exit codes.
+- [ ] **6.2 Native Backend & History/Backup Integrity Tests (`tui/src/backend/`)**
+  - Test `history.json` / `deleted_history.json` schema v2 read/write atomicity, concurrent-safe job tracking, `track_untracked`, `repair_history`, `prune_history`, `delete_entry` (soft vs hard delete), `.pyytdl_backups` timestamped backup creation/retention/restore, and `load_shared_env` / `PYYTDL_ENV_FILE` precedence.
+- [ ] **6.3 Media Pipeline & Metadata Tests (`tui/src/backend/media.rs`)**
+  - Test `build_ytdlp_args_ex` (audio/video codecs, qualities, compact mode, PO token, custom output dir), `ffmpeg` / `ffprobe` dry-run & command-builder behavior, cover-art square-pad / `backfill-covers --force` skip-vs-overwrite logic, `optimize_library` artwork preservation, and `sync_lyrics` `.lrc` filename/matching logic.
+- [ ] **6.4 TUI State, Key/Mouse Event & Snapshot Render Tests (`tui/src/ui/`, `tui/src/main.rs`)**
+  - Test `TestBackend` rendering across all 5 tabs (`Download`, `Library`, `Maintenance`, `Doctor`, `About`) at narrow/wide terminal sizes (`80x24`, `120x40`), every modal (`Help`, `ThemePicker`, `EditTags`, `ConfirmDelete`, `ConfirmRestore`), mouse tab-click hitboxes & scroll bounds, URL cleaner/clipboard helper edge cases, and all `CONFIG_FIELDS` settings persistence.
+- [ ] **6.5 Web Server & API Endpoint Tests (`tui/src/web.rs`)**
+  - Test native Rust Web GUI routes (`/`, `/api/history`, `/api/deleted`, `/api/doctor`, `/api/status`, `/api/download`, `/api/maintenance`) against an isolated temp library directory.
 
 ## Maybe / Backlog
 
