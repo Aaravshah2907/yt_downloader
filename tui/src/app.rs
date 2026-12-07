@@ -14,10 +14,17 @@ pub enum Tab {
     Library,
     Maintenance,
     Doctor,
+    About,
 }
 
 impl Tab {
-    pub const ALL: &'static [Tab] = &[Tab::Download, Tab::Library, Tab::Maintenance, Tab::Doctor];
+    pub const ALL: &'static [Tab] = &[
+        Tab::Download,
+        Tab::Library,
+        Tab::Maintenance,
+        Tab::Doctor,
+        Tab::About,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -25,6 +32,7 @@ impl Tab {
             Self::Library => "2 Library",
             Self::Maintenance => "3 Maintenance",
             Self::Doctor => "4 Doctor & Backups",
+            Self::About => "5 About",
         }
     }
 
@@ -33,16 +41,18 @@ impl Tab {
             Self::Download => Self::Library,
             Self::Library => Self::Maintenance,
             Self::Maintenance => Self::Doctor,
-            Self::Doctor => Self::Download,
+            Self::Doctor => Self::About,
+            Self::About => Self::Download,
         }
     }
 
     pub fn prev(self) -> Self {
         match self {
-            Self::Download => Self::Doctor,
+            Self::Download => Self::About,
             Self::Library => Self::Download,
             Self::Maintenance => Self::Library,
             Self::Doctor => Self::Maintenance,
+            Self::About => Self::Doctor,
         }
     }
 }
@@ -304,6 +314,11 @@ pub struct AppState {
     pub backup_selected: usize,
     pub log_paths: (String, String),
     pub log_tail: String,
+    pub about_scroll: u16,
+    pub about_selected: usize,
+    pub about_editing: bool,
+    pub backend_mode: String,
+    pub env_paths: [String; 4],
 
     pub status: TaskStatus,
     pub banner: Option<String>,
@@ -342,6 +357,11 @@ impl AppState {
             backup_selected: 0,
             log_paths: (String::new(), String::new()),
             log_tail: String::new(),
+            about_scroll: 0,
+            about_selected: 0,
+            about_editing: false,
+            backend_mode: "hybrid".to_string(),
+            env_paths: [String::new(), String::new(), String::new(), String::new()],
             status: TaskStatus::default(),
             banner: None,
             modal: None,

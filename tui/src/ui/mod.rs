@@ -1,3 +1,4 @@
+pub mod about;
 pub mod doctor;
 pub mod download;
 pub mod library;
@@ -50,12 +51,13 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
         Tab::Library => library::render(frame, layout[1], app),
         Tab::Maintenance => maintenance::render(frame, layout[1], app),
         Tab::Doctor => doctor::render(frame, layout[1], app),
+        Tab::About => about::render(frame, layout[1], app),
     }
 
     // Footer & Banner
     let banner = app.banner.as_deref().unwrap_or("");
     let footer_text = Line::from(vec![
-        Span::styled(" [1-4] Tabs  [Tab] Next  [T] Theme  [?] Help  [x] Cancel  [q] Quit ", Style::default().fg(t.text_muted)),
+        Span::styled(" [1-5] Tabs  [Tab] Next  [T] Theme  [?] Help  [x] Cancel  [q] Quit ", Style::default().fg(t.text_muted)),
         Span::styled(if banner.is_empty() { String::new() } else { format!(" | {banner}") }, Style::default().fg(t.warning)),
     ]);
     frame.render_widget(

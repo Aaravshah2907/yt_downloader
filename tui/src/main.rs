@@ -287,6 +287,8 @@ async fn run_app(
     let mut app = AppState::new(theme_id, backend.backend_label().to_string());
     app.image_picker = picker;
     saved_cfg.apply_to_app(&mut app);
+    app.backend_mode = backend_mode.to_string();
+    app.env_paths = config::load_shared_env_paths(&config::default_env_path());
     if app.download.url.is_empty() {
         if let Some(clip) = read_clipboard_youtube_url() {
             let (cleaned, _) = clean_youtube_url(&clip);
@@ -325,11 +327,15 @@ async fn run_app(
             }
             Some(Ok(ev)) = events.next() => match ev {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    let before = config::TuiConfig::from_app(&app, backend_mode);
+                    let before = config::TuiConfig::from_app(&app, &app.backend_mode);
+                    let before_env = app.env_paths.clone();
                     handle_key(&mut app, key, &backend, &tx);
-                    let after = config::TuiConfig::from_app(&app, backend_mode);
+                    let after = config::TuiConfig::from_app(&app, &app.backend_mode);
                     if after != before {
                         config::save_config(&cfg_path, &after);
+                    }
+                    if app.env_paths != before_env {
+                        config::save_shared_env_paths(&config::default_env_path(), &app.env_paths);
                     }
                 }
                 Event::Mouse(mouse) => {
@@ -432,6 +438,11 @@ fn handle_key(
         return;
     }
 
+    if app.tab == Tab::About && app.about_editing {
+        handle_about_text_key(app, key);
+        return;
+    }
+
     // Global shortcuts
     match key.code {
         KeyCode::Char('q') => {
@@ -452,6 +463,10 @@ fn handle_key(
         }
         KeyCode::Char('4') => {
             app.tab = Tab::Doctor;
+            return;
+        }
+        KeyCode::Char('5') => {
+            app.tab = Tab::About;
             return;
         }
         KeyCode::Tab => {
@@ -494,6 +509,7 @@ fn handle_key(
         Tab::Library => handle_library_key(app, key, backend, tx),
         Tab::Maintenance => handle_maintenance_key(app, key, backend, tx),
         Tab::Doctor => handle_doctor_key(app, key, backend, tx),
+        Tab::About => handle_about_key(app, key),
     }
 }
 
@@ -967,6 +983,54 @@ fn handle_doctor_key(
     }
 }
 
+fn handle_about_key(app: &mut AppState, key: KeyEvent) {
+    let total = config::CONFIG_FIELDS.len();
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.about_selected = app.about_selected.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if app.about_selected + 1 < total {
+                app.about_selected += 1;
+            }
+        }
+        KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right | KeyCode::Char('l') => {
+            config::step_config_field(app, app.about_selected, true);
+        }
+        KeyCode::Left | KeyCode::Char('h') => {
+            config::step_config_field(app, app.about_selected, false);
+        }
+        KeyCode::PageUp => {
+            app.about_scroll = app.about_scroll.saturating_sub(6);
+        }
+        KeyCode::PageDown => {
+            app.about_scroll = app.about_scroll.saturating_add(6);
+        }
+        _ => {}
+    }
+}
+
+fn handle_about_text_key(app: &mut AppState, key: KeyEvent) {
+    let Some(field) = config::CONFIG_FIELDS.get(app.about_selected) else {
+        app.about_editing = false;
+        return;
+    };
+    match key.code {
+        KeyCode::Esc | KeyCode::Enter => app.about_editing = false,
+        KeyCode::Backspace => {
+            let mut cur = (field.get)(app);
+            cur.pop();
+            (field.set)(app, cur);
+        }
+        KeyCode::Char(c) => {
+            let mut cur = (field.get)(app);
+            cur.push(c);
+            (field.set)(app, cur);
+        }
+        _ => {}
+    }
+}
+
 fn handle_modal_key(
     app: &mut AppState,
     key: KeyEvent,
@@ -1351,6 +1415,8 @@ fn handle_mouse(app: &mut AppState, mouse: MouseEvent, _width: u16) {
                 app.tab = Tab::Maintenance;
             } else if x < 72 {
                 app.tab = Tab::Doctor;
+            } else if x < 86 {
+                app.tab = Tab::About;
             }
         }
         MouseEventKind::ScrollUp => match app.tab {
@@ -1358,6 +1424,7 @@ fn handle_mouse(app: &mut AppState, mouse: MouseEvent, _width: u16) {
             Tab::Library => app.library_selected = app.library_selected.saturating_sub(1),
             Tab::Maintenance => app.maintenance_scroll = app.maintenance_scroll.saturating_sub(3),
             Tab::Doctor => app.backup_selected = app.backup_selected.saturating_sub(1),
+            Tab::About => app.about_scroll = app.about_scroll.saturating_sub(3),
         },
         MouseEventKind::ScrollDown => match app.tab {
             Tab::Download => app.download_scroll = app.download_scroll.saturating_add(3),
@@ -1377,6 +1444,7 @@ fn handle_mouse(app: &mut AppState, mouse: MouseEvent, _width: u16) {
                     app.backup_selected = (app.backup_selected + 1).min(app.backups.len() - 1);
                 }
             }
+            Tab::About => app.about_scroll = app.about_scroll.saturating_add(3),
         },
         _ => {}
     }
@@ -1774,6 +1842,92 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[test]
+    fn about_settings_editor_and_env_persistence_work() {
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_about_cfg_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let env_file = base.join("env");
+        std::fs::write(
+            &env_file,
+            "# user comment\nexport YT_DOWNLOAD_DIR='/old/music'\nCUSTOM_VAR=keep\n",
+        )
+        .unwrap();
+        let mut paths = config::load_shared_env_paths(&env_file);
+        assert_eq!(paths[0], "/old/music");
+        paths[0] = "/new/music".into();
+        paths[2] = "/new/lyrics".into();
+        config::save_shared_env_paths(&env_file, &paths);
+        let raw_env = std::fs::read_to_string(&env_file).unwrap();
+        assert!(raw_env.contains("# user comment"));
+        assert!(raw_env.contains("CUSTOM_VAR=keep"));
+        assert!(raw_env.contains("YT_DOWNLOAD_DIR=\"/new/music\""));
+        assert!(raw_env.contains("MPD_LYRICS_DIR=\"/new/lyrics\""));
+        assert_eq!(config::load_shared_env_paths(&env_file)[0], "/new/music");
+
+        let mut app = AppState::new(ThemeId::Sylphrena, "hybrid".into());
+        app.tab = Tab::About;
+
+        // 0: Theme -> cycle forward & backward
+        handle_about_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.theme.id, ThemeId::Cosmere);
+        handle_about_key(&mut app, KeyEvent::from(KeyCode::Left));
+        assert_eq!(app.theme.id, ThemeId::Sylphrena);
+
+        // 1: Default Backend -> cycle forward ("hybrid" -> "rust" -> "python" -> "hybrid")
+        handle_about_key(&mut app, KeyEvent::from(KeyCode::Down));
+        handle_about_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert_eq!(app.backend_mode, "rust");
+        handle_about_key(&mut app, KeyEvent::from(KeyCode::Right));
+        assert_eq!(app.backend_mode, "python");
+        handle_about_key(&mut app, KeyEvent::from(KeyCode::Left));
+        assert_eq!(app.backend_mode, "rust");
+
+        // 2: Maint Dry-Run -> toggle bool (true -> false)
+        handle_about_key(&mut app, KeyEvent::from(KeyCode::Down));
+        handle_about_key(&mut app, KeyEvent::from(KeyCode::Char(' ')));
+        assert!(!app.maintenance_dry_run);
+
+        // Every CONFIG_FIELDS entry is readable and non-panicking
+        assert_eq!(config::CONFIG_FIELDS.len(), 16);
+        for field in config::CONFIG_FIELDS {
+            let _ = (field.get)(&app);
+        }
+
+        // 12: YT_DOWNLOAD_DIR -> text edit mode (typing 'q' should not quit, Backspace edits, Esc exits)
+        app.about_selected = 12;
+        handle_about_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        assert!(app.about_editing);
+        handle_about_text_key(&mut app, KeyEvent::from(KeyCode::Char('q')));
+        handle_about_text_key(&mut app, KeyEvent::from(KeyCode::Char('x')));
+        assert!(!app.should_quit);
+        assert_eq!(app.env_paths[0], "qx");
+        handle_about_text_key(&mut app, KeyEvent::from(KeyCode::Backspace));
+        assert_eq!(app.env_paths[0], "q");
+        handle_about_text_key(&mut app, KeyEvent::from(KeyCode::Esc));
+        assert!(!app.about_editing);
+
+        // Roundtrip TuiConfig <-> AppState preserves all fields
+        let snapshot = config::TuiConfig::from_app(&app, &app.backend_mode);
+        let mut restored = AppState::new(ThemeId::Sylphrena, "hybrid".into());
+        snapshot.apply_to_app(&mut restored);
+        assert_eq!(restored.backend_mode, "rust");
+        assert!(!restored.maintenance_dry_run);
+
+        let backend = TestBackend::new(110, 34);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[tokio::test]
     async fn native_web_dispatch_and_review_empty_queue_work() {
         use crate::backend::{review, web};
@@ -1879,6 +2033,16 @@ mod tests {
         let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([0, 229, 255])));
         let proto = app.image_picker.new_resize_protocol(img);
         app.cover_art_state = Some(("abc123".into(), proto));
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+
+        // Tab::About click & render test
+        handle_mouse(&mut app, MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 76,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        }, 100);
+        assert_eq!(app.tab, Tab::About);
         terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
         let _ = std::fs::remove_dir_all(&base);
