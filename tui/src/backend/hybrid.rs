@@ -101,6 +101,7 @@ impl BackendClient for HybridBackend {
             "optimize" => self.native.run_optimize(dry_run, self.logger.clone()).await,
             "review" => self.native.run_maintenance("review", payload).await,
             "backfill-covers" => self.native.run_maintenance("backfill-covers", payload).await,
+            "track-untracked" => self.native.run_maintenance("track-untracked", payload).await,
             "redownload-all" => self.native.run_maintenance("redownload-all", payload).await,
             "edit" => {
                 let video_id = payload

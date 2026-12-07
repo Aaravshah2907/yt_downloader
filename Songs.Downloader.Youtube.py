@@ -3860,6 +3860,7 @@ def parse_args(args=None):
     maintenance_group.add_argument('--redownload-all', dest='redownload_all', action='store_true', help='Redownload all tracked entries via ruytdl (supports --dry-run)')
     maintenance_group.add_argument('--redownload-cover', dest='redownload_cover', action='store_true', help='Redownload cover art for a tracked file (thumbnail default, or frame at --timestamp)')
     maintenance_group.add_argument('--backfill-covers', dest='backfill_covers', action='store_true', help='Fetch & embed missing cover art for all tracked audio files via ruytdl (supports --dry-run)')
+    maintenance_group.add_argument('--track-untracked', dest='track_untracked', action='store_true', help='Add untracked audio/video files on disk into download_history.json via ruytdl (supports --dry-run)')
     maintenance_group.add_argument('--download-subs', dest='download_subs', action='store_true', help='Download subtitles for a tracked audio or video file into a Subtitles folder')
     maintenance_group.add_argument('--optimize-library', dest='optimize_library', action='store_true', help='Shrink existing MP3s to 128k Opus + 600x600 cover art (supports --dry-run)')
     maintenance_group.add_argument('--repair-history', dest='repair_history', action='store_true', help='Repair stale MP3/M4A history paths when the matching Opus file exists (supports --dry-run)')
@@ -4413,7 +4414,7 @@ def main(argv=None):
             cmd.append('--dry-run')
         res = subprocess.run(cmd)
         return res.returncode
-    if getattr(args, 'backfill_covers', False) or getattr(args, 'redownload_all', False):
+    if getattr(args, 'backfill_covers', False) or getattr(args, 'redownload_all', False) or getattr(args, 'track_untracked', False):
         repo_dir = os.path.dirname(os.path.abspath(__file__))
         ruytdl_bin = os.path.join(repo_dir, 'tui', 'target', 'release', 'ruytdl')
         if not os.path.isfile(ruytdl_bin):
@@ -4421,7 +4422,8 @@ def main(argv=None):
         if not os.path.isfile(ruytdl_bin):
             print('Error: ruytdl binary not found; build tui/ first.', file=sys.stderr)
             return 1
-        cmd = [ruytdl_bin, '--backfill-covers' if getattr(args, 'backfill_covers', False) else '--redownload-all']
+        flag = '--backfill-covers' if getattr(args, 'backfill_covers', False) else ('--track-untracked' if getattr(args, 'track_untracked', False) else '--redownload-all')
+        cmd = [ruytdl_bin, flag]
         if getattr(args, 'dry_run', False):
             cmd.append('--dry-run')
         return subprocess.run(cmd).returncode

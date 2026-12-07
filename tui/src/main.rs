@@ -859,7 +859,7 @@ fn handle_maintenance_key(
             let op_label = op.label;
             let b = backend.clone();
             let t = tx.clone();
-            if !dry_run && matches!(op_id, "prune" | "repair" | "optimize" | "backfill-covers" | "redownload-all") {
+            if !dry_run && matches!(op_id, "prune" | "repair" | "optimize" | "backfill-covers" | "track-untracked" | "redownload-all") {
                 tokio::spawn(async move {
                     let preview = b
                         .run_maintenance(op_id, json!({ "dry_run": true }))
@@ -1988,6 +1988,14 @@ mod tests {
                             .unwrap();
                         assert!(art_msg.contains("Updated video poster"), "{art_msg}");
                         assert!(base.join("clip.jpg").is_file());
+
+                        // Test track_untracked adds untracked files and retains backup
+                        let trk_dry = ops::track_untracked(&base, &base, &vid_archive, true).unwrap();
+                        assert!(trk_dry.contains("Would add 1 untracked file(s)"), "{trk_dry}");
+                        let trk_ok = ops::track_untracked(&base, &base, &vid_archive, false).unwrap();
+                        assert!(trk_ok.contains("Tracked 1 untracked file(s)"), "{trk_ok}");
+                        let trk_again = ops::track_untracked(&base, &base, &vid_archive, false).unwrap();
+                        assert!(trk_again.contains("already tracked"), "{trk_again}");
                     }
                 }
             }

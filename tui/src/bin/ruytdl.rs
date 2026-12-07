@@ -15,7 +15,7 @@ use pyytdl_tui::backend::download::{
 use pyytdl_tui::backend::logger::TuiLogger;
 use pyytdl_tui::backend::media::{optimize_library, sync_lyrics};
 use pyytdl_tui::backend::native::NativeRustBackend;
-use pyytdl_tui::backend::ops::{backfill_tags, prune_history, repair_history};
+use pyytdl_tui::backend::ops::{backfill_tags, prune_history, repair_history, track_untracked};
 use pyytdl_tui::backend::python::find_python_script;
 use pyytdl_tui::backend::review::review_metadata;
 use pyytdl_tui::backend::web::serve_web_ui;
@@ -82,6 +82,8 @@ struct Cli {
     redownload_cover: bool,
     #[arg(long)]
     backfill_covers: bool,
+    #[arg(long)]
+    track_untracked: bool,
     #[arg(long)]
     redownload_all: bool,
     #[arg(long)]
@@ -384,6 +386,14 @@ async fn main() -> Result<()> {
         println!(
             "{}",
             backfill_covers(&native.audio_dir, &native.archive_json, cli.dry_run, logger).await?
+        );
+        return Ok(());
+    }
+
+    if cli.track_untracked {
+        println!(
+            "{}",
+            track_untracked(&native.audio_dir, &native.video_dir, &native.archive_json, cli.dry_run)?
         );
         return Ok(());
     }

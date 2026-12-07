@@ -362,6 +362,13 @@ impl BackendClient for NativeRustBackend {
                 )
                 .await
             }
+            "track-untracked" => {
+                let a = self.audio_dir.clone();
+                let v = self.video_dir.clone();
+                let j = self.archive_json.clone();
+                tokio::task::spawn_blocking(move || ops::track_untracked(&a, &v, &j, dry_run))
+                    .await?
+            }
             "redownload-all" => {
                 download::redownload_all(
                     &self.archive_json,

@@ -584,6 +584,186 @@ pub fn backfill_tags(audio_dir: &Path, archive_json: &Path, dry_run: bool) -> Re
     ))
 }
 
+fn fnv1a_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in input.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn extract_yt_id_from_url(url: &str) -> Option<String> {
+    if let Some(pos) = url.find("youtu.be/") {
+        let id = url[pos + 9..].split(&['?', '&', '/'][..]).next().unwrap_or("");
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    if let Some((_, q)) = url.split_once('?') {
+        for part in q.split('&') {
+            if let Some(id) = part.strip_prefix("v=") {
+                if !id.is_empty() {
+                    return Some(id.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn collect_video_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.file_name().and_then(|n| n.to_str()) == Some(BACKUP_DIR_NAME) {
+                continue;
+            }
+            collect_video_files(&path, out);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v"
+            ) {
+                out.push(path);
+            }
+        }
+    }
+}
+
+pub fn track_untracked(
+    audio_dir: &Path,
+    video_dir: &Path,
+    archive_json: &Path,
+    dry_run: bool,
+) -> Result<String> {
+    let mut doc: Value = if archive_json.is_file() {
+        serde_json::from_str(&fs::read_to_string(archive_json)?)
+            .unwrap_or_else(|_| serde_json::json!({ "schema_version": 2, "entries": {} }))
+    } else {
+        serde_json::json!({ "schema_version": 2, "entries": {} })
+    };
+    if doc.get("schema_version").is_none() {
+        doc["schema_version"] = serde_json::json!(2);
+    }
+    if !doc["entries"].is_object() {
+        doc["entries"] = serde_json::json!({});
+    }
+
+    let entries = doc["entries"].as_object_mut().unwrap();
+    let mut tracked_paths = std::collections::HashSet::new();
+    for entry in entries.values() {
+        if let Some(pf) = entry.get("primary_file").and_then(|v| v.as_str()) {
+            let p = expand_tilde(pf);
+            tracked_paths.insert(p.canonicalize().unwrap_or(p));
+        }
+        if let Some(arr) = entry.get("files").and_then(|v| v.as_array()) {
+            for f in arr {
+                if let Some(s) = f.as_str() {
+                    let p = expand_tilde(s);
+                    tracked_paths.insert(p.canonicalize().unwrap_or(p));
+                }
+            }
+        }
+    }
+
+    let mut audio_files = Vec::new();
+    if audio_dir.is_dir() {
+        collect_audio_files(audio_dir, &mut audio_files);
+    }
+    let mut video_files = Vec::new();
+    if video_dir.is_dir() {
+        collect_video_files(video_dir, &mut video_files);
+    }
+
+    let mut added_audio = 0usize;
+    let mut added_video = 0usize;
+
+    for (kind, files) in [("audio", audio_files), ("video", video_files)] {
+        for p in files {
+            let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
+            if tracked_paths.contains(&canon) {
+                continue;
+            }
+            let mut title = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Unknown".to_string());
+            let mut webpage_url: Option<String> = None;
+
+            if kind == "audio" {
+                if let Ok(tagged) = lofty::read_from_path(&p) {
+                    if let Some(tag) = tagged.primary_tag() {
+                        if let Some(t) = tag.title().filter(|s| !s.trim().is_empty()) {
+                            title = t.to_string();
+                        }
+                        if let Some(c) = tag.comment().filter(|s| s.starts_with("http://") || s.starts_with("https://")) {
+                            webpage_url = Some(c.to_string());
+                        }
+                    }
+                }
+            }
+
+            let base_id = webpage_url
+                .as_deref()
+                .and_then(extract_yt_id_from_url)
+                .unwrap_or_else(|| format!("local-{}", fnv1a_hex(&canon.to_string_lossy())));
+            let mut vid = base_id.clone();
+            let mut n = 1usize;
+            while entries.contains_key(&vid) {
+                vid = format!("{base_id}-{n}");
+                n += 1;
+            }
+
+            let path_str = canon.display().to_string();
+            let ts = chrono::Utc::now().to_rfc3339();
+            entries.insert(
+                vid.clone(),
+                serde_json::json!({
+                    "video_id": vid,
+                    "title": title,
+                    "media_kind": kind,
+                    "primary_file": path_str,
+                    "files": [path_str],
+                    "webpage_url": webpage_url,
+                    "downloaded_at": ts,
+                }),
+            );
+            tracked_paths.insert(canon);
+            if kind == "audio" {
+                added_audio += 1;
+            } else {
+                added_video += 1;
+            }
+        }
+    }
+
+    let total_added = added_audio + added_video;
+    if dry_run {
+        return Ok(format!(
+            "[dry-run] Would add {total_added} untracked file(s) ({added_audio} audio, {added_video} video) to download_history.json."
+        ));
+    }
+    if total_added == 0 {
+        return Ok("All audio and video files on disk are already tracked.".to_string());
+    }
+
+    let backup = create_timestamped_backup(archive_json, Some("track-untracked"))?;
+    let total_entries = entries.len();
+    if let Err(err) = atomic_write_json(archive_json, &doc) {
+        if let Some(bak) = backup {
+            restore_backups(&[(archive_json.to_path_buf(), bak)]);
+        }
+        return Err(err);
+    }
+    Ok(format!(
+        "Tracked {total_added} untracked file(s) ({added_audio} audio, {added_video} video). Total in history: {total_entries}."
+    ))
+}
+
 pub fn collect_audio_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;

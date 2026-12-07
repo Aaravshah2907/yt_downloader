@@ -164,6 +164,12 @@ pub const MAINTENANCE_OPS: &[MaintenanceOp] = &[
         description: "Fetch & embed YouTube cover art for all tracked audio files missing artwork.",
     },
     MaintenanceOp {
+        id: "track-untracked",
+        label: "Track Untracked",
+        cli_flag: "--track-untracked",
+        description: "Add untracked audio/video files on disk into download_history.json.",
+    },
+    MaintenanceOp {
         id: "redownload-all",
         label: "Redownload Library",
         cli_flag: "--redownload-all",
