@@ -1,0 +1,807 @@
+mod app;
+mod backend;
+mod theme;
+mod ui;
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use clap::Parser;
+use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use futures::StreamExt;
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use app::{
+    AppState, DownloadField, Modal, Tab, TextInputAction, MAINTENANCE_OPS,
+};
+use backend::python::{find_python_script, PythonBackend};
+use backend::{
+    BackendClient, BackupEntry, DeletedItem, DoctorInfo, HistoryItem, RedownloadRequest,
+    TaskStatus, TaskSummary,
+};
+use theme::ThemeId;
+
+#[derive(Parser, Debug)]
+#[command(name = "pyytdl-tui", about = "Ratatui TUI dashboard for pyytdl")]
+struct Cli {
+    /// Connect to an already-running pyytdl web server URL (e.g. http://127.0.0.1:8080)
+    #[arg(long)]
+    url: Option<String>,
+
+    /// Path to Songs.Downloader.Youtube.py (auto-detected if omitted)
+    #[arg(long)]
+    script: Option<PathBuf>,
+
+    /// Python executable used to launch the backend
+    #[arg(long, default_value = "python3")]
+    python: String,
+
+    /// Initial theme (sylphrena, cosmere, ansi16, tokyo-night, catppuccin-mocha, solarized-dark, etc.)
+    #[arg(long, default_value = "sylphrena")]
+    theme: String,
+}
+
+enum BgEvent {
+    History(Result<Vec<HistoryItem>>),
+    Deleted(Result<Vec<DeletedItem>>),
+    Doctor(Result<DoctorInfo>),
+    TaskHistory(Result<Vec<TaskSummary>>),
+    Backups(Result<Vec<BackupEntry>>),
+    Status(Result<TaskStatus>),
+    InfoPreview(Result<String>),
+    Banner(String),
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let theme_id = ThemeId::from_name(&cli.theme).unwrap_or(ThemeId::Sylphrena);
+
+    let python_backend = if let Some(url) = &cli.url {
+        Arc::new(PythonBackend::connect(url)?)
+    } else {
+        let script = find_python_script(cli.script.as_deref())?;
+        Arc::new(PythonBackend::spawn(&script, &cli.python).await?)
+    };
+    let backend: Arc<dyn BackendClient> = python_backend.clone();
+
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
+
+    let res = run_app(&mut terminal, backend, theme_id).await;
+
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    terminal.show_cursor()?;
+    python_backend.shutdown().await;
+
+    res
+}
+
+async fn run_app(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    backend: Arc<dyn BackendClient>,
+    theme_id: ThemeId,
+) -> Result<()> {
+    let mut app = AppState::new(theme_id, backend.backend_label().to_string());
+    let (tx, mut rx) = mpsc::unbounded_channel::<BgEvent>();
+
+    refresh_all(&backend, &tx);
+
+    let mut events = EventStream::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(450));
+
+    loop {
+        terminal.draw(|f| ui::render(f, &app))?;
+        if app.should_quit {
+            break;
+        }
+
+        tokio::select! {
+            _ = tick.tick() => {
+                let b = backend.clone();
+                let t = tx.clone();
+                tokio::spawn(async move {
+                    let _ = t.send(BgEvent::Status(b.fetch_status().await));
+                });
+            }
+            Some(ev) = rx.recv() => {
+                apply_bg_event(&mut app, ev);
+            }
+            Some(Ok(Event::Key(key))) = events.next() => {
+                if key.kind == KeyEventKind::Press {
+                    handle_key(&mut app, key, &backend, &tx);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_bg_event(app: &mut AppState, ev: BgEvent) {
+    match ev {
+        BgEvent::History(Ok(items)) => app.history = items,
+        BgEvent::History(Err(e)) => app.banner = Some(format!("History error: {e}")),
+        BgEvent::Deleted(Ok(items)) => app.deleted = items,
+        BgEvent::Deleted(Err(e)) => app.banner = Some(format!("Deleted history error: {e}")),
+        BgEvent::Doctor(Ok(d)) => app.doctor = Some(d),
+        BgEvent::Doctor(Err(e)) => app.banner = Some(format!("Doctor error: {e}")),
+        BgEvent::TaskHistory(Ok(t)) => app.task_history = t,
+        BgEvent::TaskHistory(Err(e)) => app.banner = Some(format!("Task history error: {e}")),
+        BgEvent::Backups(Ok(b)) => app.backups = b,
+        BgEvent::Backups(Err(e)) => app.banner = Some(format!("Backups error: {e}")),
+        BgEvent::Status(Ok(st)) => {
+            if let Some(prompt) = st.prompt.clone().filter(|p| !p.is_empty()) {
+                if !matches!(app.modal, Some(Modal::Prompt { .. })) {
+                    app.modal = Some(Modal::Prompt {
+                        question: prompt,
+                        input: String::new(),
+                    });
+                }
+            }
+            app.status = st;
+        }
+        BgEvent::Status(Err(_)) => {}
+        BgEvent::InfoPreview(Ok(txt)) => app.info_preview = Some(txt),
+        BgEvent::InfoPreview(Err(e)) => app.info_preview = Some(format!("Info error: {e}")),
+        BgEvent::Banner(msg) => app.banner = Some(msg),
+    }
+}
+
+fn refresh_all(backend: &Arc<dyn BackendClient>, tx: &mpsc::UnboundedSender<BgEvent>) {
+    let b = backend.clone();
+    let t = tx.clone();
+    tokio::spawn(async move {
+        let _ = t.send(BgEvent::History(b.fetch_history().await));
+        let _ = t.send(BgEvent::Deleted(b.fetch_deleted().await));
+        let _ = t.send(BgEvent::Doctor(b.fetch_doctor().await));
+        let _ = t.send(BgEvent::TaskHistory(b.fetch_task_history().await));
+        let _ = t.send(BgEvent::Backups(b.fetch_backups().await));
+    });
+}
+
+fn handle_key(
+    app: &mut AppState,
+    key: KeyEvent,
+    backend: &Arc<dyn BackendClient>,
+    tx: &mpsc::UnboundedSender<BgEvent>,
+) {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        app.should_quit = true;
+        return;
+    }
+
+    if app.modal.is_some() {
+        handle_modal_key(app, key, backend, tx);
+        return;
+    }
+
+    if app.tab == Tab::Download && app.download.editing_text {
+        handle_download_text_key(app, key);
+        return;
+    }
+
+    if app.tab == Tab::Library && app.searching_library {
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter => app.searching_library = false,
+            KeyCode::Backspace => {
+                app.library_search.pop();
+                app.library_selected = 0;
+            }
+            KeyCode::Char(c) => {
+                app.library_search.push(c);
+                app.library_selected = 0;
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    // Global shortcuts
+    match key.code {
+        KeyCode::Char('q') => {
+            app.should_quit = true;
+            return;
+        }
+        KeyCode::Char('1') => {
+            app.tab = Tab::Download;
+            return;
+        }
+        KeyCode::Char('2') => {
+            app.tab = Tab::Library;
+            return;
+        }
+        KeyCode::Char('3') => {
+            app.tab = Tab::Maintenance;
+            return;
+        }
+        KeyCode::Char('4') => {
+            app.tab = Tab::Doctor;
+            return;
+        }
+        KeyCode::Tab => {
+            app.tab = app.tab.next();
+            return;
+        }
+        KeyCode::BackTab => {
+            app.tab = app.tab.prev();
+            return;
+        }
+        KeyCode::Char('T') => {
+            let selected = ThemeId::ALL
+                .iter()
+                .position(|id| *id == app.theme.id)
+                .unwrap_or(0);
+            app.modal = Some(Modal::ThemePicker { selected });
+            return;
+        }
+        KeyCode::Char('?') => {
+            app.modal = Some(Modal::Help);
+            return;
+        }
+        KeyCode::Char('x') => {
+            let b = backend.clone();
+            let t = tx.clone();
+            tokio::spawn(async move {
+                let msg = match b.cancel_active().await {
+                    Ok(()) => "Cancellation requested".to_string(),
+                    Err(e) => format!("Cancel failed: {e}"),
+                };
+                let _ = t.send(BgEvent::Banner(msg));
+            });
+            return;
+        }
+        _ => {}
+    }
+
+    match app.tab {
+        Tab::Download => handle_download_key(app, key, backend, tx),
+        Tab::Library => handle_library_key(app, key, backend, tx),
+        Tab::Maintenance => handle_maintenance_key(app, key, backend, tx),
+        Tab::Doctor => handle_doctor_key(app, key, backend, tx),
+    }
+}
+
+fn handle_download_text_key(app: &mut AppState, key: KeyEvent) {
+    let field = app.download.focused_field();
+    let target = match field {
+        DownloadField::Url => &mut app.download.url,
+        DownloadField::OutputDir => &mut app.download.output_dir,
+        _ => {
+            app.download.editing_text = false;
+            return;
+        }
+    };
+    match key.code {
+        KeyCode::Esc | KeyCode::Enter => app.download.editing_text = false,
+        KeyCode::Backspace => {
+            target.pop();
+        }
+        KeyCode::Char(c) => target.push(c),
+        _ => {}
+    }
+}
+
+fn handle_download_key(
+    app: &mut AppState,
+    key: KeyEvent,
+    backend: &Arc<dyn BackendClient>,
+    tx: &mpsc::UnboundedSender<BgEvent>,
+) {
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.download.focused = app.download.focused.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.download.focused = (app.download.focused + 1).min(DownloadField::ALL.len() - 1);
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => match app.download.focused_field() {
+            DownloadField::Url | DownloadField::OutputDir => {
+                app.download.editing_text = true;
+            }
+            DownloadField::MediaType => {
+                if app.download.media_type == "audio" {
+                    app.download.media_type = "video";
+                    app.download.quality = "1080p";
+                } else {
+                    app.download.media_type = "audio";
+                    app.download.quality = "320k";
+                }
+            }
+            DownloadField::Mode => {
+                if !app.download.playlist && !app.download.channel {
+                    app.download.playlist = true;
+                } else if app.download.playlist {
+                    app.download.playlist = false;
+                    app.download.channel = true;
+                } else {
+                    app.download.channel = false;
+                }
+            }
+            DownloadField::Codec => {
+                app.download.codec = match app.download.codec {
+                    "opus" => "mp3",
+                    "mp3" => "m4a",
+                    _ => "opus",
+                };
+            }
+            DownloadField::Quality => {
+                app.download.quality = if app.download.media_type == "audio" {
+                    match app.download.quality {
+                        "128k" => "192k",
+                        "192k" => "256k",
+                        "256k" => "320k",
+                        _ => "128k",
+                    }
+                } else {
+                    match app.download.quality {
+                        "720p" => "1080p",
+                        "1080p" => "best",
+                        _ => "720p",
+                    }
+                };
+            }
+            DownloadField::Compact => app.download.compact = !app.download.compact,
+            DownloadField::AutoPoToken => app.download.auto_po_token = !app.download.auto_po_token,
+            DownloadField::NoMusicBrainz => {
+                app.download.no_musicbrainz = !app.download.no_musicbrainz
+            }
+            DownloadField::DryRun => app.download.dry_run = !app.download.dry_run,
+        },
+        KeyCode::Char('i') => {
+            let url = app.download.url.trim().to_string();
+            if url.is_empty() {
+                app.banner = Some("Enter a URL first to preview --info".to_string());
+                return;
+            }
+            let playlist = app.download.playlist;
+            let b = backend.clone();
+            let t = tx.clone();
+            app.info_preview = Some("Fetching metadata (--info)...".to_string());
+            tokio::spawn(async move {
+                let res = b
+                    .preview_info(&url, playlist)
+                    .await
+                    .map(|v| serde_json::to_string_pretty(&v).unwrap_or_default());
+                let _ = t.send(BgEvent::InfoPreview(res));
+            });
+        }
+        KeyCode::Char('s') => {
+            let req = app.download.to_request();
+            if req.url.is_empty() {
+                app.banner = Some("Enter a URL first".to_string());
+                return;
+            }
+            app.info_preview = None;
+            let b = backend.clone();
+            let t = tx.clone();
+            tokio::spawn(async move {
+                let msg = match b.start_download(req).await {
+                    Ok(m) => m,
+                    Err(e) => format!("Download error: {e}"),
+                };
+                let _ = t.send(BgEvent::Banner(msg));
+            });
+        }
+        _ => {}
+    }
+}
+
+fn handle_library_key(
+    app: &mut AppState,
+    key: KeyEvent,
+    backend: &Arc<dyn BackendClient>,
+    tx: &mpsc::UnboundedSender<BgEvent>,
+) {
+    let len = if app.show_deleted {
+        app.deleted.len()
+    } else {
+        app.filtered_history().len()
+    };
+
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.library_selected = app.library_selected.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if len > 0 {
+                app.library_selected = (app.library_selected + 1).min(len - 1);
+            }
+        }
+        KeyCode::Char('/') => {
+            app.searching_library = true;
+        }
+        KeyCode::Char('f') => {
+            app.library_filter = app.library_filter.next();
+            app.library_selected = 0;
+        }
+        KeyCode::Char('t') => {
+            app.show_deleted = !app.show_deleted;
+            app.library_selected = 0;
+        }
+        KeyCode::Char('R') => {
+            refresh_all(backend, tx);
+            app.banner = Some("Refreshing library & status...".to_string());
+        }
+        KeyCode::Char('r') if !app.show_deleted => {
+            if let Some(item) = app.selected_history_item() {
+                let req = RedownloadRequest {
+                    video_id: item.video_id.clone(),
+                    codec: None,
+                    quality: None,
+                    dry_run: false,
+                };
+                let b = backend.clone();
+                let t = tx.clone();
+                tokio::spawn(async move {
+                    let msg = b
+                        .start_redownload(req)
+                        .await
+                        .unwrap_or_else(|e| format!("Redownload error: {e}"));
+                    let _ = t.send(BgEvent::Banner(msg));
+                });
+            }
+        }
+        KeyCode::Char('s') if !app.show_deleted => {
+            if app.selected_history_item().is_some() {
+                app.modal = Some(Modal::TextInput {
+                    title: "Subtitle Language (e.g. en, all)".to_string(),
+                    action: TextInputAction::Subtitles {},
+                    input: "en".to_string(),
+                });
+            }
+        }
+        KeyCode::Char('c') if !app.show_deleted => {
+            if app.selected_history_item().is_some() {
+                app.modal = Some(Modal::TextInput {
+                    title: "Cover Art Timestamp (blank for thumbnail)".to_string(),
+                    action: TextInputAction::ArtworkTimestamp,
+                    input: String::new(),
+                });
+            }
+        }
+        KeyCode::Char('e') if !app.show_deleted => {
+            if let Some(item) = app.selected_history_item() {
+                if item.media_kind == "audio" {
+                    app.modal = Some(Modal::TextInput {
+                        title: "Edit Audio Title Tag".to_string(),
+                        action: TextInputAction::EditTitle,
+                        input: item.title.clone(),
+                    });
+                } else {
+                    app.banner = Some("Tag editing is only available for audio entries".to_string());
+                }
+            }
+        }
+        KeyCode::Char('d') if !app.show_deleted => {
+            if let Some(item) = app.selected_history_item() {
+                app.modal = Some(Modal::ConfirmDelete {
+                    video_id: item.video_id.clone(),
+                    title: item.title.clone(),
+                    delete_files: true,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_maintenance_key(
+    app: &mut AppState,
+    key: KeyEvent,
+    backend: &Arc<dyn BackendClient>,
+    tx: &mpsc::UnboundedSender<BgEvent>,
+) {
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.maintenance_selected = app.maintenance_selected.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.maintenance_selected = (app.maintenance_selected + 1).min(MAINTENANCE_OPS.len() - 1);
+        }
+        KeyCode::Char(' ') => {
+            app.maintenance_dry_run = !app.maintenance_dry_run;
+        }
+        KeyCode::Enter => {
+            let op = MAINTENANCE_OPS[app.maintenance_selected];
+            if op.id == "batch" {
+                app.modal = Some(Modal::TextInput {
+                    title: "Batch URLs (comma-separated)".to_string(),
+                    action: TextInputAction::BatchUrls,
+                    input: String::new(),
+                });
+                return;
+            }
+            let dry_run = app.maintenance_dry_run;
+            let op_id = op.id;
+            let b = backend.clone();
+            let t = tx.clone();
+            tokio::spawn(async move {
+                let msg = b
+                    .run_maintenance(op_id, json!({ "dry_run": dry_run }))
+                    .await
+                    .unwrap_or_else(|e| format!("Maintenance error: {e}"));
+                let _ = t.send(BgEvent::Banner(msg));
+            });
+        }
+        _ => {}
+    }
+}
+
+fn handle_doctor_key(
+    app: &mut AppState,
+    key: KeyEvent,
+    backend: &Arc<dyn BackendClient>,
+    tx: &mpsc::UnboundedSender<BgEvent>,
+) {
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.backup_selected = app.backup_selected.saturating_sub(1);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if !app.backups.is_empty() {
+                app.backup_selected = (app.backup_selected + 1).min(app.backups.len() - 1);
+            }
+        }
+        KeyCode::Char('R') => {
+            refresh_all(backend, tx);
+            app.banner = Some("Refreshed doctor diagnostics & .pyytdl_backups".to_string());
+        }
+        _ => {}
+    }
+}
+
+fn handle_modal_key(
+    app: &mut AppState,
+    key: KeyEvent,
+    backend: &Arc<dyn BackendClient>,
+    tx: &mpsc::UnboundedSender<BgEvent>,
+) {
+    let Some(modal) = app.modal.take() else {
+        return;
+    };
+    match modal {
+        Modal::Help => {
+            if !matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?')) {
+                app.modal = Some(Modal::Help);
+            }
+        }
+        Modal::ThemePicker { mut selected } => match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Up | KeyCode::Char('k') => {
+                selected = selected.saturating_sub(1);
+                app.set_theme(ThemeId::ALL[selected]);
+                app.modal = Some(Modal::ThemePicker { selected });
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                selected = (selected + 1).min(ThemeId::ALL.len() - 1);
+                app.set_theme(ThemeId::ALL[selected]);
+                app.modal = Some(Modal::ThemePicker { selected });
+            }
+            KeyCode::Enter => {
+                app.set_theme(ThemeId::ALL[selected]);
+            }
+            _ => app.modal = Some(Modal::ThemePicker { selected }),
+        },
+        Modal::Prompt { question, mut input } => match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Backspace => {
+                input.pop();
+                app.modal = Some(Modal::Prompt { question, input });
+            }
+            KeyCode::Enter => {
+                let b = backend.clone();
+                let t = tx.clone();
+                tokio::spawn(async move {
+                    let msg = match b.answer_prompt(&input).await {
+                        Ok(()) => "Submitted answer".to_string(),
+                        Err(e) => format!("Answer error: {e}"),
+                    };
+                    let _ = t.send(BgEvent::Banner(msg));
+                });
+            }
+            KeyCode::Char(c) => {
+                input.push(c);
+                app.modal = Some(Modal::Prompt { question, input });
+            }
+            _ => app.modal = Some(Modal::Prompt { question, input }),
+        },
+        Modal::ConfirmDelete {
+            video_id,
+            title,
+            mut delete_files,
+        } => match key.code {
+            KeyCode::Esc | KeyCode::Char('n') => {}
+            KeyCode::Char(' ') => {
+                delete_files = !delete_files;
+                app.modal = Some(Modal::ConfirmDelete {
+                    video_id,
+                    title,
+                    delete_files,
+                });
+            }
+            KeyCode::Enter | KeyCode::Char('y') => {
+                let b = backend.clone();
+                let t = tx.clone();
+                tokio::spawn(async move {
+                    let msg = b
+                        .delete_entry(&video_id, delete_files)
+                        .await
+                        .unwrap_or_else(|e| format!("Delete error: {e}"));
+                    let _ = t.send(BgEvent::Banner(msg));
+                    let _ = t.send(BgEvent::History(b.fetch_history().await));
+                    let _ = t.send(BgEvent::Deleted(b.fetch_deleted().await));
+                });
+            }
+            _ => {
+                app.modal = Some(Modal::ConfirmDelete {
+                    video_id,
+                    title,
+                    delete_files,
+                })
+            }
+        },
+        Modal::TextInput {
+            title,
+            action,
+            mut input,
+        } => match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Backspace => {
+                input.pop();
+                app.modal = Some(Modal::TextInput { title, action, input });
+            }
+            KeyCode::Enter => match action {
+                TextInputAction::Subtitles {} => {
+                    if let Some(item) = app.selected_history_item() {
+                        let vid = item.video_id.clone();
+                        let lang = if input.trim().is_empty() {
+                            "en".to_string()
+                        } else {
+                            input.trim().to_string()
+                        };
+                        let b = backend.clone();
+                        let t = tx.clone();
+                        tokio::spawn(async move {
+                            let msg = b
+                                .start_subtitles(&vid, &lang)
+                                .await
+                                .unwrap_or_else(|e| format!("Subtitle error: {e}"));
+                            let _ = t.send(BgEvent::Banner(msg));
+                        });
+                    }
+                }
+                TextInputAction::ArtworkTimestamp => {
+                    if let Some(item) = app.selected_history_item() {
+                        let vid = item.video_id.clone();
+                        let ts = input.trim().to_string();
+                        let b = backend.clone();
+                        let t = tx.clone();
+                        tokio::spawn(async move {
+                            let opt = if ts.is_empty() { None } else { Some(ts.as_str()) };
+                            let msg = b
+                                .start_artwork(&vid, opt)
+                                .await
+                                .unwrap_or_else(|e| format!("Artwork error: {e}"));
+                            let _ = t.send(BgEvent::Banner(msg));
+                        });
+                    }
+                }
+                TextInputAction::EditTitle => {
+                    if let Some(item) = app.selected_history_item() {
+                        let vid = item.video_id.clone();
+                        let new_title = input.trim().to_string();
+                        let b = backend.clone();
+                        let t = tx.clone();
+                        tokio::spawn(async move {
+                            let msg = b
+                                .run_maintenance(
+                                    "edit",
+                                    json!({
+                                        "dry_run": false,
+                                        "video_id": vid,
+                                        "tags": { "title": new_title }
+                                    }),
+                                )
+                                .await
+                                .unwrap_or_else(|e| format!("Edit error: {e}"));
+                            let _ = t.send(BgEvent::Banner(msg));
+                        });
+                    }
+                }
+                TextInputAction::BatchUrls => {
+                    let urls: Vec<String> = input
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let dry_run = app.maintenance_dry_run;
+                    let b = backend.clone();
+                    let t = tx.clone();
+                    tokio::spawn(async move {
+                        let msg = b
+                            .run_maintenance(
+                                "batch",
+                                json!({
+                                    "dry_run": dry_run,
+                                    "urls": urls,
+                                    "media_type": "audio",
+                                    "codec": "opus",
+                                    "quality": "320k"
+                                }),
+                            )
+                            .await
+                            .unwrap_or_else(|e| format!("Batch error: {e}"));
+                        let _ = t.send(BgEvent::Banner(msg));
+                    });
+                }
+            },
+            KeyCode::Char(c) => {
+                input.push(c);
+                app.modal = Some(Modal::TextInput { title, action, input });
+            }
+            _ => app.modal = Some(Modal::TextInput { title, action, input }),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::LibraryFilter;
+    use crate::theme::Theme;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn all_themes_parse_and_resolve() {
+        for id in ThemeId::ALL {
+            let theme = Theme::from_id(*id);
+            assert_eq!(theme.id, *id);
+        }
+        assert_eq!(ThemeId::from_name("sylphrena"), Some(ThemeId::Sylphrena));
+        assert_eq!(ThemeId::from_name("cosmere"), Some(ThemeId::Cosmere));
+        assert_eq!(ThemeId::from_name("ansi16"), Some(ThemeId::Ansi16));
+        assert_eq!(ThemeId::from_name("tokyo-night"), Some(ThemeId::TokyoNight));
+        assert_eq!(ThemeId::from_name("catppuccin-mocha"), Some(ThemeId::CatppuccinMocha));
+        assert_eq!(ThemeId::from_name("solarized-light"), Some(ThemeId::SolarizedLight));
+    }
+
+    #[test]
+    fn app_state_filters_history_and_renders_all_tabs() {
+        let mut app = AppState::new(ThemeId::Sylphrena, "test".to_string());
+        app.history.push(HistoryItem {
+            video_id: "vid1".into(),
+            title: "Kaladin Theme".into(),
+            media_kind: "audio".into(),
+            status: "present".into(),
+            primary_file: Some("/tmp/kaladin.opus".into()),
+            downloaded_at: None,
+            webpage_url: None,
+        });
+        app.library_search = "kaladin".into();
+        assert_eq!(app.filtered_history().len(), 1);
+        app.library_filter = LibraryFilter::Video;
+        assert_eq!(app.filtered_history().len(), 0);
+
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        for tab in Tab::ALL {
+            app.tab = *tab;
+            terminal.draw(|f| ui::render(f, &app)).unwrap();
+        }
+        app.modal = Some(Modal::ThemePicker { selected: 0 });
+        terminal.draw(|f| ui::render(f, &app)).unwrap();
+    }
+}

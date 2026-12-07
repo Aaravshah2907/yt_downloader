@@ -1,0 +1,130 @@
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::Frame;
+
+use crate::app::AppState;
+
+pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
+    let t = &app.theme;
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+        .split(area);
+
+    let left_chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(5)])
+        .split(cols[0]);
+
+    // Filter / Search bar
+    let mode = if app.show_deleted { "DELETED AUDIT" } else { "ACTIVE HISTORY" };
+    let search_cursor = if app.searching_library { "_" } else { "" };
+    let filter_line = Line::from(vec![
+        Span::styled(format!(" {mode} "), Style::default().fg(t.bg_base).bg(t.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  Filter [f]: {}  ", app.library_filter.label()), Style::default().fg(t.warning)),
+        Span::styled(format!("Search [/]: {}{}", app.library_search, search_cursor), Style::default().fg(t.text_primary)),
+    ]);
+    let search_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(if app.searching_library { t.border_focus } else { t.border }))
+        .style(Style::default().bg(t.bg_surface));
+    frame.render_widget(Paragraph::new(filter_line).block(search_block), left_chunks[0]);
+
+    // List
+    if app.show_deleted {
+        let items: Vec<ListItem> = app
+            .deleted
+            .iter()
+            .map(|d| {
+                let id = d.video_id.as_deref().unwrap_or("-");
+                ListItem::new(format!("[{}] {} ({})", d.media_kind, d.title, id))
+            })
+            .collect();
+        let mut state = ListState::default();
+        if !items.is_empty() {
+            state.select(Some(app.library_selected.min(items.len() - 1)));
+        }
+        let list = List::new(items)
+            .block(
+                Block::default()
+                    .title(format!(" Deleted Entries ({}) ", app.deleted.len()))
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(t.border_focus))
+                    .style(Style::default().bg(t.bg_surface).fg(t.text_primary)),
+            )
+            .highlight_style(Style::default().bg(t.bg_highlight).fg(t.accent).add_modifier(Modifier::BOLD))
+            .highlight_symbol("▶ ");
+        frame.render_stateful_widget(list, left_chunks[1], &mut state);
+    } else {
+        let filtered = app.filtered_history();
+        let items: Vec<ListItem> = filtered
+            .iter()
+            .map(|h| {
+                let badge = if h.status == "present" { "●" } else { "○" };
+                let color = if h.status == "present" { t.success } else { t.danger };
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!("{badge} "), Style::default().fg(color)),
+                    Span::styled(format!("[{}] ", h.media_kind), Style::default().fg(t.text_muted)),
+                    Span::styled(&h.title, Style::default().fg(t.text_primary)),
+                ]))
+            })
+            .collect();
+        let mut state = ListState::default();
+        if !items.is_empty() {
+            state.select(Some(app.library_selected.min(items.len() - 1)));
+        }
+        let list = List::new(items)
+            .block(
+                Block::default()
+                    .title(format!(" Tracked Library ({}) ", filtered.len()))
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(t.border_focus))
+                    .style(Style::default().bg(t.bg_surface)),
+            )
+            .highlight_style(Style::default().bg(t.bg_highlight).fg(t.accent).add_modifier(Modifier::BOLD))
+            .highlight_symbol("▶ ");
+        frame.render_stateful_widget(list, left_chunks[1], &mut state);
+    }
+
+    // Right: Details & Actions
+    let detail_text = if app.show_deleted {
+        if let Some(d) = app.deleted.get(app.library_selected) {
+            format!(
+                "Title:   {}\nID:      {}\nKind:    {}\nReason:  {}\nDeleted: {}\nPath:    {}\n\nPress [t] to return to active library.",
+                d.title,
+                d.video_id.as_deref().unwrap_or("-"),
+                d.media_kind,
+                d.reason,
+                d.deleted_at.as_deref().unwrap_or("-"),
+                d.primary_file.as_deref().unwrap_or("-")
+            )
+        } else {
+            "No deleted entries recorded.".to_string()
+        }
+    } else if let Some(item) = app.selected_history_item() {
+        format!(
+            "Title:   {}\nID:      {}\nKind:    {}\nStatus:  {}\nDate:    {}\nURL:     {}\nPath:    {}\n\nActions:\n  [r] Redownload (--redownload)\n  [s] Subtitles (--download-subs)\n  [c] Cover Art (--redownload-cover)\n  [e] Edit Title Tag\n  [d] Delete (--delete)\n  [t] Toggle Deleted History\n  [R] Refresh List",
+            item.title,
+            item.video_id,
+            item.media_kind,
+            item.status,
+            item.downloaded_at.as_deref().unwrap_or("-"),
+            item.webpage_url.as_deref().unwrap_or("-"),
+            item.primary_file.as_deref().unwrap_or("-")
+        )
+    } else {
+        "No matching entries. Press [R] to refresh.".to_string()
+    };
+
+    let detail_block = Block::default()
+        .title(" Entry Details & Actions ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.border))
+        .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
+    frame.render_widget(
+        Paragraph::new(detail_text).wrap(Wrap { trim: false }).block(detail_block),
+        cols[1],
+    );
+}

@@ -1,0 +1,325 @@
+use crate::backend::{
+    BackupEntry, DeletedItem, DoctorInfo, DownloadRequest, HistoryItem, TaskStatus, TaskSummary,
+};
+use crate::theme::{Theme, ThemeId};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Download,
+    Library,
+    Maintenance,
+    Doctor,
+}
+
+impl Tab {
+    pub const ALL: &'static [Tab] = &[Tab::Download, Tab::Library, Tab::Maintenance, Tab::Doctor];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Download => "1 Download",
+            Self::Library => "2 Library",
+            Self::Maintenance => "3 Maintenance",
+            Self::Doctor => "4 Doctor & Backups",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Download => Self::Library,
+            Self::Library => Self::Maintenance,
+            Self::Maintenance => Self::Doctor,
+            Self::Doctor => Self::Download,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Download => Self::Doctor,
+            Self::Library => Self::Download,
+            Self::Maintenance => Self::Library,
+            Self::Doctor => Self::Maintenance,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadField {
+    Url,
+    MediaType,
+    Mode,
+    Codec,
+    Quality,
+    Compact,
+    OutputDir,
+    AutoPoToken,
+    NoMusicBrainz,
+    DryRun,
+}
+
+impl DownloadField {
+    pub const ALL: &'static [DownloadField] = &[
+        DownloadField::Url,
+        DownloadField::MediaType,
+        DownloadField::Mode,
+        DownloadField::Codec,
+        DownloadField::Quality,
+        DownloadField::Compact,
+        DownloadField::OutputDir,
+        DownloadField::AutoPoToken,
+        DownloadField::NoMusicBrainz,
+        DownloadField::DryRun,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryFilter {
+    All,
+    Audio,
+    Video,
+    Missing,
+}
+
+impl LibraryFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Audio,
+            Self::Audio => Self::Video,
+            Self::Video => Self::Missing,
+            Self::Missing => Self::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Audio => "audio",
+            Self::Video => "video",
+            Self::Missing => "missing",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MaintenanceOp {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub cli_flag: &'static str,
+    pub description: &'static str,
+}
+
+pub const MAINTENANCE_OPS: &[MaintenanceOp] = &[
+    MaintenanceOp {
+        id: "prune",
+        label: "Prune History",
+        cli_flag: "--prune-history",
+        description: "Remove missing or tiny invalid files from history (retains backups).",
+    },
+    MaintenanceOp {
+        id: "repair",
+        label: "Repair History",
+        cli_flag: "--repair-history",
+        description: "Reconcile stale MP3/M4A history paths when matching Opus files exist.",
+    },
+    MaintenanceOp {
+        id: "optimize",
+        label: "Optimize Library",
+        cli_flag: "--optimize-library",
+        description: "Convert MP3/M4A library files to 128k Opus + 600x600 art (with full backup).",
+    },
+    MaintenanceOp {
+        id: "lyrics",
+        label: "Sync Lyrics",
+        cli_flag: "--sync-lyrics",
+        description: "Backfill missing .lrc lyrics for Yt-Music tracks.",
+    },
+    MaintenanceOp {
+        id: "backfill",
+        label: "Backfill Tags",
+        cli_flag: "--backfill-tags",
+        description: "Backfill missing genre and comment tags (retains backups).",
+    },
+    MaintenanceOp {
+        id: "review",
+        label: "Review Metadata",
+        cli_flag: "--review-metadata",
+        description: "Retry MusicBrainz lookups on unresolved tracks.",
+    },
+    MaintenanceOp {
+        id: "batch",
+        label: "Batch Download",
+        cli_flag: "--batch-file",
+        description: "Download multiple URLs sequentially (enter URLs via modal).",
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Modal {
+    ThemePicker { selected: usize },
+    Help,
+    Prompt { question: String, input: String },
+    ConfirmDelete { video_id: String, title: String, delete_files: bool },
+    TextInput { title: String, action: TextInputAction, input: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextInputAction {
+    Subtitles { },
+    ArtworkTimestamp,
+    BatchUrls,
+    EditTitle,
+}
+
+pub struct DownloadForm {
+    pub url: String,
+    pub media_type: &'static str,
+    pub playlist: bool,
+    pub channel: bool,
+    pub codec: &'static str,
+    pub quality: &'static str,
+    pub compact: bool,
+    pub output_dir: String,
+    pub auto_po_token: bool,
+    pub no_musicbrainz: bool,
+    pub dry_run: bool,
+    pub focused: usize,
+    pub editing_text: bool,
+}
+
+impl Default for DownloadForm {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            media_type: "audio",
+            playlist: false,
+            channel: false,
+            codec: "opus",
+            quality: "320k",
+            compact: true,
+            output_dir: String::new(),
+            auto_po_token: false,
+            no_musicbrainz: false,
+            dry_run: false,
+            focused: 0,
+            editing_text: false,
+        }
+    }
+}
+
+impl DownloadForm {
+    pub fn focused_field(&self) -> DownloadField {
+        DownloadField::ALL[self.focused % DownloadField::ALL.len()]
+    }
+
+    pub fn to_request(&self) -> DownloadRequest {
+        DownloadRequest {
+            url: self.url.trim().to_string(),
+            media_type: self.media_type.to_string(),
+            playlist: self.playlist,
+            channel: self.channel,
+            codec: self.codec.to_string(),
+            quality: self.quality.to_string(),
+            compact: self.compact,
+            output_dir: if self.output_dir.trim().is_empty() {
+                None
+            } else {
+                Some(self.output_dir.trim().to_string())
+            },
+            po_token: None,
+            auto_po_token: self.auto_po_token,
+            no_musicbrainz: self.no_musicbrainz,
+            no_alerts: false,
+            dry_run: self.dry_run,
+        }
+    }
+}
+
+pub struct AppState {
+    pub tab: Tab,
+    pub theme: Theme,
+    pub backend_label: String,
+    pub should_quit: bool,
+
+    pub download: DownloadForm,
+    pub info_preview: Option<String>,
+
+    pub history: Vec<HistoryItem>,
+    pub deleted: Vec<DeletedItem>,
+    pub show_deleted: bool,
+    pub library_filter: LibraryFilter,
+    pub library_search: String,
+    pub searching_library: bool,
+    pub library_selected: usize,
+
+    pub maintenance_selected: usize,
+    pub maintenance_dry_run: bool,
+
+    pub doctor: Option<DoctorInfo>,
+    pub task_history: Vec<TaskSummary>,
+    pub backups: Vec<BackupEntry>,
+    pub backup_selected: usize,
+
+    pub status: TaskStatus,
+    pub banner: Option<String>,
+    pub modal: Option<Modal>,
+}
+
+impl AppState {
+    pub fn new(theme_id: ThemeId, backend_label: String) -> Self {
+        Self {
+            tab: Tab::Download,
+            theme: Theme::from_id(theme_id),
+            backend_label,
+            should_quit: false,
+            download: DownloadForm::default(),
+            info_preview: None,
+            history: Vec::new(),
+            deleted: Vec::new(),
+            show_deleted: false,
+            library_filter: LibraryFilter::All,
+            library_search: String::new(),
+            searching_library: false,
+            library_selected: 0,
+            maintenance_selected: 0,
+            maintenance_dry_run: true,
+            doctor: None,
+            task_history: Vec::new(),
+            backups: Vec::new(),
+            backup_selected: 0,
+            status: TaskStatus::default(),
+            banner: None,
+            modal: None,
+        }
+    }
+
+    pub fn set_theme(&mut self, id: ThemeId) {
+        self.theme = Theme::from_id(id);
+        self.banner = Some(format!("Theme switched to {}", id.label()));
+    }
+
+    pub fn filtered_history(&self) -> Vec<&HistoryItem> {
+        let q = self.library_search.trim().to_ascii_lowercase();
+        self.history
+            .iter()
+            .filter(|item| match self.library_filter {
+                LibraryFilter::All => true,
+                LibraryFilter::Audio => item.media_kind == "audio",
+                LibraryFilter::Video => item.media_kind == "video",
+                LibraryFilter::Missing => item.status != "present",
+            })
+            .filter(|item| {
+                q.is_empty()
+                    || item.title.to_ascii_lowercase().contains(&q)
+                    || item.video_id.to_ascii_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    pub fn selected_history_item(&self) -> Option<&HistoryItem> {
+        let items = self.filtered_history();
+        if items.is_empty() {
+            None
+        } else {
+            items.get(self.library_selected.min(items.len() - 1)).copied()
+        }
+    }
+}

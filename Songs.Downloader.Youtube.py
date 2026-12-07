@@ -3332,6 +3332,23 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
             self.send_json(GLOBAL_DOWNLOAD_STATE)
             return
 
+        if parsed.path == '/api/backups':
+            roots = {AUDIO_DIR, VIDEO_DIR, os.path.dirname(os.path.abspath(ARCHIVE_JSON))}
+            backups = []
+            for root in sorted(r for r in roots if r and os.path.isdir(r)):
+                for dp, dirs, fns in os.walk(root):
+                    if os.path.basename(dp) == BACKUP_DIR_NAME:
+                        for fn in sorted(fns):
+                            full = os.path.join(dp, fn)
+                            try:
+                                size = os.path.getsize(full)
+                            except OSError:
+                                size = 0
+                            backups.append({'dir': dp, 'name': fn, 'path': full, 'size': size})
+                        dirs[:] = []
+            self.send_json(backups)
+            return
+
         if parsed.path == '/api/task-history':
             task_id = parse_qs(parsed.query).get('id', [None])[0]
             with GUI_TASK_HISTORY_LOCK:
@@ -3715,11 +3732,11 @@ def start_web_server(port=8080, open_browser=True):
     except OSError:
         addr = ('127.0.0.1', 0)
         httpd = http.server.ThreadingHTTPServer(addr, WebUIHandler)
-        port = httpd.server_address[1]
+    port = httpd.server_address[1]
 
     url = f"http://127.0.0.1:{port}"
-    print(f"\n🚀 YouTube Downloader Web GUI running at: {url}")
-    print("Press Ctrl+C to stop the server.\n")
+    print(f"\n🚀 YouTube Downloader Web GUI running at: {url}", flush=True)
+    print("Press Ctrl+C to stop the server.\n", flush=True)
     if open_browser:
         try:
             webbrowser.open(url)
