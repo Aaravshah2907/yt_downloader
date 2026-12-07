@@ -298,41 +298,6 @@ pub fn extract_cover_art_bytes(path: &Path, media_kind: &str) -> Option<Vec<u8>>
     Some(pic.data().to_vec())
 }
 
-pub fn render_halfblock_art(
-    bytes: &[u8],
-    max_cols: u16,
-    max_rows: u16,
-) -> Option<Vec<ratatui::text::Line<'static>>> {
-    use image::imageops::FilterType;
-    use ratatui::style::{Color, Style};
-    use ratatui::text::{Line, Span};
-
-    let img = image::load_from_memory(bytes).ok()?;
-    let side = (max_cols.min(max_rows.saturating_mul(2))).clamp(8, 64) as u32;
-    let resized = img.resize_exact(side, side, FilterType::Triangle).to_rgb8();
-
-    let mut lines = Vec::new();
-    for y in (0..side).step_by(2) {
-        let mut spans = Vec::with_capacity(side as usize);
-        for x in 0..side {
-            let top = resized.get_pixel(x, y);
-            let bot = if y + 1 < side {
-                resized.get_pixel(x, y + 1)
-            } else {
-                top
-            };
-            spans.push(Span::styled(
-                "▀",
-                Style::default()
-                    .fg(Color::Rgb(top[0], top[1], top[2]))
-                    .bg(Color::Rgb(bot[0], bot[1], bot[2])),
-            ));
-        }
-        lines.push(Line::from(spans));
-    }
-    Some(lines)
-}
-
 pub fn refresh_mpd_database() {
     let _ = std::process::Command::new("rmpc")
         .arg("update")

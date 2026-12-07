@@ -3,10 +3,11 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
+use ratatui_image::StatefulImage;
 
 use crate::app::AppState;
 
-pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
+pub fn render(frame: &mut Frame, area: Rect, app: &mut AppState) {
     let t = &app.theme;
     let cols = Layout::default()
         .direction(Direction::Horizontal)
@@ -94,22 +95,31 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         frame.render_stateful_widget(list, left_chunks[1], &mut state);
     }
 
-    // Right: Details & Actions (or Cover Art Preview when [a] toggled)
+    // Right: Details & Actions (or native Cover Art Preview when [a] toggled)
     if app.show_cover_art && !app.show_deleted {
-        if let Some(item) = app.selected_history_item() {
-            if let Some((_, lines)) = app
-                .cover_art_cache
-                .as_ref()
-                .filter(|(vid, _)| vid == &item.video_id)
-            {
-                let art_block = Block::default()
-                    .title(format!(" Cover Art: {}  [a] Track Info ", item.title))
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(t.border_focus))
-                    .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
-                frame.render_widget(Paragraph::new(lines.clone()).block(art_block), cols[1]);
-                return;
+        let title = app
+            .selected_history_item()
+            .map(|i| i.title.clone())
+            .unwrap_or_default();
+        let selected_id = app.selected_history_item().map(|i| i.video_id.clone());
+        let has_matching = selected_id
+            .as_ref()
+            .zip(app.cover_art_state.as_ref())
+            .map(|(sid, (cid, _))| sid == cid)
+            .unwrap_or(false);
+
+        if has_matching {
+            let art_block = Block::default()
+                .title(format!(" Cover Art: {title}  [a] Track Info "))
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(t.border_focus))
+                .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
+            let inner = art_block.inner(cols[1]);
+            frame.render_widget(art_block, cols[1]);
+            if let Some((_, proto)) = app.cover_art_state.as_mut() {
+                frame.render_stateful_widget(StatefulImage::default(), inner, proto);
             }
+            return;
         }
         let empty_art = "No embedded cover art or poster found.\n\nPress [c] to fetch cover art, or [a] to return to Track Info.";
         let art_block = Block::default()

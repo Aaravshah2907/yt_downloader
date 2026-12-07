@@ -116,11 +116,13 @@ async fn main() -> Result<()> {
     };
 
     enable_raw_mode()?;
+    let picker = ratatui_image::picker::Picker::from_query_stdio()
+        .unwrap_or_else(|_| ratatui_image::picker::Picker::from_fontsize((8, 16)));
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let res = run_app(&mut terminal, backend, theme_id, &saved_cfg, &backend_mode, log_paths, cfg_path).await;
+    let res = run_app(&mut terminal, backend, theme_id, &saved_cfg, &backend_mode, log_paths, cfg_path, picker).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
@@ -170,7 +172,7 @@ fn find_duplicate_in_history<'a>(app: &'a AppState, url: &str) -> Option<&'a His
 fn update_library_inspector(app: &mut AppState) {
     let Some(item) = app.selected_history_item() else {
         app.library_inspector = None;
-        app.cover_art_cache = None;
+        app.cover_art_state = None;
         return;
     };
     let vid = item.video_id.clone();
@@ -194,16 +196,17 @@ fn update_library_inspector(app: &mut AppState) {
 
     if app.show_cover_art
         && !app
-            .cover_art_cache
+            .cover_art_state
             .as_ref()
             .map(|(cached, _)| cached == &vid)
             .unwrap_or(false)
     {
-        let lines = pf
+        let proto = pf
             .as_deref()
             .and_then(|p| backend::ops::extract_cover_art_bytes(std::path::Path::new(p), &kind))
-            .and_then(|bytes| backend::ops::render_halfblock_art(&bytes, 44, 22));
-        app.cover_art_cache = lines.map(|l| (vid, l));
+            .and_then(|bytes| image::load_from_memory(&bytes).ok())
+            .map(|img| app.image_picker.new_resize_protocol(img));
+        app.cover_art_state = proto.map(|p| (vid, p));
     }
 }
 
@@ -279,8 +282,10 @@ async fn run_app(
     backend_mode: &str,
     log_paths: (String, String),
     cfg_path: PathBuf,
+    picker: ratatui_image::picker::Picker,
 ) -> Result<()> {
     let mut app = AppState::new(theme_id, backend.backend_label().to_string());
+    app.image_picker = picker;
     saved_cfg.apply_to_app(&mut app);
     if app.download.url.is_empty() {
         if let Some(clip) = read_clipboard_youtube_url() {
@@ -299,7 +304,7 @@ async fn run_app(
     let mut tick = tokio::time::interval(Duration::from_millis(450));
 
     loop {
-        terminal.draw(|f| ui::render(f, &app))?;
+        terminal.draw(|f| ui::render(f, &mut app))?;
         if app.should_quit {
             break;
         }
@@ -1416,10 +1421,10 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         for tab in Tab::ALL {
             app.tab = *tab;
-            terminal.draw(|f| ui::render(f, &app)).unwrap();
+            terminal.draw(|f| ui::render(f, &mut app)).unwrap();
         }
         app.modal = Some(Modal::ThemePicker { selected: 0 });
-        terminal.draw(|f| ui::render(f, &app)).unwrap();
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
     }
 
     #[tokio::test]
@@ -1743,13 +1748,13 @@ mod tests {
             fields: vec![("title".into(), "Test".into())],
             focused: 0,
         });
-        terminal.draw(|f| ui::render(f, &app)).unwrap();
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
         app.modal = Some(Modal::ConfirmRestore {
             backup_path: bak.display().to_string(),
             backup_name: "track.opus.edit-tags.bak".into(),
             target_path: song.display().to_string(),
         });
-        terminal.draw(|f| ui::render(f, &app)).unwrap();
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
         let bak2 = backup::build_backup_path(&song, Some("edit-tags"), Some("bak"), Some("2020-01-01--00-00-00")).unwrap();
         std::fs::write(&bak2, b"old").unwrap();
@@ -1821,14 +1826,14 @@ mod tests {
         app.modal = Some(Modal::PlaylistChoice { url: cleaned, start_immediately: true });
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| ui::render(f, &app)).unwrap();
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
         app.modal = Some(Modal::ConfirmMaintenance {
             op_id: "prune".into(),
             label: "Prune History".into(),
             preview: "[dry-run] Would prune 1".into(),
         });
-        terminal.draw(|f| ui::render(f, &app)).unwrap();
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
         assert_eq!(extract_youtube_id("https://youtu.be/xyz987?si=1").as_deref(), Some("xyz987"));
         assert_eq!(extract_youtube_id("https://www.youtube.com/watch?v=abc123&list=PL").as_deref(), Some("abc123"));
@@ -1852,27 +1857,22 @@ mod tests {
             title: "Existing".into(),
             path: "/tmp/existing.opus".into(),
         });
-        terminal.draw(|f| ui::render(f, &app)).unwrap();
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
         app.modal = Some(Modal::ConfirmDeleteBackup {
             path: "/tmp/.pyytdl_backups/a.bak".into(),
             name: "a.bak".into(),
         });
-        terminal.draw(|f| ui::render(f, &app)).unwrap();
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
-        // Cover art half-block rendering test
+        // Native ratatui-image protocol rendering test
         app.modal = None;
         app.tab = Tab::Library;
         app.show_cover_art = true;
-        let mut png_buf = std::io::Cursor::new(Vec::new());
-        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([0, 229, 255]));
-        image::DynamicImage::ImageRgb8(img)
-            .write_to(&mut png_buf, image::ImageFormat::Png)
-            .unwrap();
-        let art_lines = backend::ops::render_halfblock_art(&png_buf.into_inner(), 20, 10).unwrap();
-        assert_eq!(art_lines.len(), 10);
-        app.cover_art_cache = Some(("abc123".into(), art_lines));
-        terminal.draw(|f| ui::render(f, &app)).unwrap();
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([0, 229, 255])));
+        let proto = app.image_picker.new_resize_protocol(img);
+        app.cover_art_state = Some(("abc123".into(), proto));
+        terminal.draw(|f| ui::render(f, &mut app)).unwrap();
 
         let _ = std::fs::remove_dir_all(&base);
     }

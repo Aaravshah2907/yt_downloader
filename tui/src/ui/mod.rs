@@ -12,8 +12,8 @@ use ratatui::Frame;
 use crate::app::{AppState, Modal, Tab};
 use crate::theme::ThemeId;
 
-pub fn render(frame: &mut Frame, app: &AppState) {
-    let t = &app.theme;
+pub fn render(frame: &mut Frame, app: &mut AppState) {
+    let t = app.theme;
     let size = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(t.bg_base)), size);
 
@@ -63,8 +63,8 @@ pub fn render(frame: &mut Frame, app: &AppState) {
         layout[2],
     );
 
-    if let Some(modal) = &app.modal {
-        render_modal(frame, size, app, modal);
+    if let Some(modal) = app.modal.clone() {
+        render_modal(frame, size, app, &modal);
     }
 }
 
