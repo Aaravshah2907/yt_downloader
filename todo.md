@@ -1,28 +1,32 @@
 # TODO
 
-## Pending Tasks
+## TUI UI / UX (`ruytdl-tui`)
 
-- [ ] Convert the entire thing from python3 -> rust if possible.
-- [x] Build a Rust-based TUI dashboard (`pyytdl-tui` / `ruytdl-tui`) and standalone `ruytdl` CLI.
-- [ ] **TUI UI/UX**: Persist selected theme & settings (`~/.config/pyytdl-tui/config.toml`).
-- [ ] **TUI UI/UX**: Expand `[e]` tag editor modal to multi-field (`title`, `artist`, `album`, `album_artist`, `composer`, `genre`, `comment`).
-- [ ] **TUI UI/UX**: Add in-TUI `tui.out.log` / `tui.err.log` tailer and one-key `[R]estore` from `.pyytdl_backups` in `[4] Doctor & Backups`.
-- [ ] **TUI UI/UX**: Add scrollable output panes (`PgUp`/`PgDn`) for long Download & Maintenance logs.
-- [ ] **Functional**: Port MusicBrainz lookup (`--review-metadata`) and embedded Web UI (`--web`) to native Rust so `ruytdl` has zero Python fallback.
-- [ ] **Functional**: Add backup retention/cleanup command (`--clean-backups --keep N` / `--older-than Nd`) for `.pyytdl_backups`.
-- [ ] **Functional**: Fix `optimize_library.read_confirm_char()` PTY hang when `builtins.input` is mocked in tests.
-- [ ] **Config**: Add a shared `.pyytdl_config` / env file for `audio_dir`, `video_dir`, and `lyrics_dir` across `pyytdl` and `ruytdl`.
+- [ ] **Persist theme & user preferences**
+  - Save the active theme selected via `[T]` (and default backend/dry-run preferences) to `~/.config/pyytdl-tui/config.toml` so settings survive restarts instead of reverting to `sylphrena`.
+- [ ] **Multi-field audio tag editor modal (`[e]` in Library)**
+  - Expand the `[e]` modal from title-only to a multi-field form (`title`, `artist`, `album`, `album_artist`, `composer`, `genre`, `comment`) matching the Web GUI tag editor, retaining `.edit-tags.bak.` backups before writing via `lofty`.
+- [ ] **In-TUI log tailer & one-key backup restore (`[4] Doctor & Backups`)**
+  - Add a live tail view of `~/.local/state/pyytdl/tui.out.log` and `tui.err.log` to inspect backend traffic/errors without leaving the TUI.
+  - Add a `[R]estore` action on any selected `.pyytdl_backups` entry (with confirmation modal) to restore the original file cleanly.
+- [ ] **Scrollable output panes (`[1] Download` & `[3] Maintenance`)**
+  - Track vertical scroll offset (`PgUp`/`PgDn`/`Ctrl+U`/`Ctrl+D`) in the output preview panels so long `yt-dlp`, `sync-lyrics`, and `optimize-library` logs remain readable.
+
+## Functional & Parity (`ruytdl` / `pyytdl`)
+
+- [ ] **Zero-Python parity for `ruytdl` (`--review-metadata` & `--web`)**
+  - Port MusicBrainz lookup/review queue (`--review-metadata`) using `reqwest` and embed a lightweight Rust HTTP server (`--web` / `--gui`) so `ruytdl` has zero Python fallback.
+- [ ] **Backup retention & cleanup command (`--clean-backups`)**
+  - Add `ruytdl --clean-backups [--keep N | --older-than Nd] [--dry-run]` to prune old files inside `.pyytdl_backups` directories using their `YYYY-MM-DD--HH-MM-SS` timestamps.
+- [ ] **Fix `optimize_library.read_confirm_char()` PTY hang in tests**
+  - Update `read_confirm_char()` in `optimize_library.py` so `run_tests.sh` does not hang when executed under a PTY (`isatty()` true while `builtins.input` is mocked), removing the need for `</dev/null`.
+
+## Configuration
+
+- [ ] **Shared config / env file for media & lyrics directories**
+  - Introduce a single shared config/env file (e.g., `~/.config/pyytdl/env` or `.pyytdl_config`) for `audio_dir`, `video_dir`, and `lyrics_dir` read by both `pyytdl` and `ruytdl` so directory paths never drift.
 
 ## Maybe / Backlog
 
-- [ ] Modularize `Songs.Downloader.Youtube.py` into a `pyytdl/` package (low priority; Python version is not actively maintained).
-- [x] Check for realibility of the whole thing.
-- [x] Add a GUI.
-- [x] Add a CLI.
-- [x] Add a web interface?
-- [x] Playlist Download in audio and video formats.
-- [x] Downloading from a playlist.
-- [x] Downloading from a channel.
-- [x] Downloading from a user.
-- [x] Keeping track of the progress.
-- [x] Keeping track of the download history and file location.
+- [ ] **Modularize `Songs.Downloader.Youtube.py` into a `pyytdl/` package**
+  - Split the 4.6k-line script into `history.py`, `metadata.py`, `downloader.py`, `web.py`, and `cli.py`. Low priority since the Python version is in maintenance-only mode in favor of `ruytdl` / `ruytdl-tui`.
