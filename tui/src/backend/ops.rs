@@ -185,6 +185,62 @@ pub fn prune_history(archive_json: &Path, min_kb: Option<u64>, dry_run: bool) ->
     ))
 }
 
+pub fn send_alert_notification(message: &str, no_alerts: bool) {
+    if no_alerts || std::env::var("YTDL_NO_ALERTS").as_deref() == Ok("1") {
+        return;
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let functions_sh = home.join(".config/shell/functions.sh");
+    let msg = message.to_string();
+    std::thread::spawn(move || {
+        if functions_sh.is_file() {
+            let _ = std::process::Command::new("zsh")
+                .args([
+                    "-c",
+                    r#"source "$1" >/dev/null 2>&1 && alert "$2""#,
+                    "_",
+                    &functions_sh.to_string_lossy(),
+                    &msg,
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        } else {
+            let escaped = msg.replace('"', "\\\"");
+            let _ = std::process::Command::new("osascript")
+                .args([
+                    "-e",
+                    &format!("display notification \"{escaped}\" with title \"ruytdl\""),
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    });
+}
+
+pub fn probe_track_summary(path: &Path) -> Option<String> {
+    let tagged = lofty::read_from_path(path).ok()?;
+    let props = tagged.properties();
+    let secs = props.duration().as_secs();
+    let bitrate = props.audio_bitrate().unwrap_or(0);
+    let tag = tagged.primary_tag();
+    let artist = tag.and_then(|t| t.artist()).unwrap_or_default();
+    let album = tag.and_then(|t| t.album()).unwrap_or_default();
+    let genre = tag.and_then(|t| t.genre()).unwrap_or_default();
+    Some(format!(
+        "Artist:  {}\nAlbum:   {}\nGenre:   {}\nLength:  {:02}:{:02} ({} kbps)",
+        if artist.is_empty() { "-" } else { &artist },
+        if album.is_empty() { "-" } else { &album },
+        if genre.is_empty() { "-" } else { &genre },
+        secs / 60,
+        secs % 60,
+        bitrate
+    ))
+}
+
 pub fn refresh_mpd_database() {
     let _ = std::process::Command::new("rmpc")
         .arg("update")

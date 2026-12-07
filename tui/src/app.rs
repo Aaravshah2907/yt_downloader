@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::backend::{
     BackupEntry, DeletedItem, DoctorInfo, DownloadRequest, HistoryItem, TaskStatus, TaskSummary,
 };
@@ -166,9 +168,11 @@ pub enum Modal {
     ThemePicker { selected: usize },
     Help,
     Prompt { question: String, input: String },
-    ConfirmDelete { video_id: String, title: String, delete_files: bool },
+    ConfirmDelete { video_ids: Vec<String>, title: String, delete_files: bool },
     ConfirmRestore { backup_path: String, backup_name: String, target_path: String },
+    ConfirmDeleteBackup { path: String, name: String },
     ConfirmMaintenance { op_id: String, label: String, preview: String },
+    DuplicateWarning { url: String, title: String, path: String },
     PlaylistChoice { url: String, start_immediately: bool },
     EditTags { video_id: String, fields: Vec<(String, String)>, focused: usize },
     TextInput { title: String, action: TextInputAction, input: String },
@@ -262,6 +266,8 @@ pub struct AppState {
     pub library_search: String,
     pub searching_library: bool,
     pub library_selected: usize,
+    pub library_marked: HashSet<String>,
+    pub library_inspector: Option<(String, String)>,
 
     pub maintenance_selected: usize,
     pub maintenance_dry_run: bool,
@@ -297,6 +303,8 @@ impl AppState {
             library_search: String::new(),
             searching_library: false,
             library_selected: 0,
+            library_marked: HashSet::new(),
+            library_inspector: None,
             maintenance_selected: 0,
             maintenance_dry_run: true,
             maintenance_output: None,

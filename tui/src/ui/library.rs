@@ -63,9 +63,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
             .iter()
             .map(|h| {
                 let badge = if h.status == "present" { "●" } else { "○" };
+                let mark = if app.library_marked.contains(&h.video_id) { "[*] " } else { "" };
                 let color = if h.status == "present" { t.success } else { t.danger };
                 ListItem::new(Line::from(vec![
                     Span::styled(format!("{badge} "), Style::default().fg(color)),
+                    Span::styled(mark, Style::default().fg(t.warning).add_modifier(Modifier::BOLD)),
                     Span::styled(format!("[{}] ", h.media_kind), Style::default().fg(t.text_muted)),
                     Span::styled(&h.title, Style::default().fg(t.text_primary)),
                 ]))
@@ -78,7 +80,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         let list = List::new(items)
             .block(
                 Block::default()
-                    .title(format!(" Tracked Library ({}) ", filtered.len()))
+                    .title(format!(
+                        " Tracked Library ({} | marked={})  [Space] Mark  [A] Clear ",
+                        filtered.len(),
+                        app.library_marked.len()
+                    ))
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(t.border_focus))
                     .style(Style::default().bg(t.bg_surface)),
@@ -104,15 +110,27 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
             "No deleted entries recorded.".to_string()
         }
     } else if let Some(item) = app.selected_history_item() {
+        let tags_block = app
+            .library_inspector
+            .as_ref()
+            .filter(|(vid, _)| vid == &item.video_id)
+            .map(|(_, info)| format!("\n{info}\n"))
+            .unwrap_or_default();
         format!(
-            "Title:   {}\nID:      {}\nKind:    {}\nStatus:  {}\nDate:    {}\nURL:     {}\nPath:    {}\n\nActions:\n  [r] Redownload (--redownload)\n  [s] Subtitles (--download-subs)\n  [c] Cover Art (--redownload-cover)\n  [e] Edit Tags (multi-field)\n  [o] Reveal in Finder\n  [P] Play / Queue in mpc\n  [d] Delete (--delete)\n  [t] Toggle Deleted History\n  [R] Refresh List",
+            "Title:   {}\nID:      {}\nKind:    {}\nStatus:  {}\nDate:    {}\nURL:     {}\nPath:    {}{}\n\nActions (applies to {}):\n  [r] Redownload (--redownload)\n  [s] Subtitles (--download-subs)\n  [c] Cover Art (--redownload-cover)\n  [e] Edit Tags (multi-field)\n  [o] Reveal in Finder\n  [P] Play / Queue in mpc\n  [d] Delete (--delete)\n  [t] Toggle Deleted History\n  [R] Refresh List",
             item.title,
             item.video_id,
             item.media_kind,
             item.status,
             item.downloaded_at.as_deref().unwrap_or("-"),
             item.webpage_url.as_deref().unwrap_or("-"),
-            item.primary_file.as_deref().unwrap_or("-")
+            item.primary_file.as_deref().unwrap_or("-"),
+            tags_block,
+            if app.library_marked.is_empty() {
+                "selected".to_string()
+            } else {
+                format!("{} marked", app.library_marked.len())
+            }
         )
     } else {
         "No matching entries. Press [R] to refresh.".to_string()

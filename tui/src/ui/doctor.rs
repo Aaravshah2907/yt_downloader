@@ -55,7 +55,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
     let backup_list = List::new(backup_items)
         .block(
             Block::default()
-                .title(format!(" .pyytdl_backups ({})  [b] Restore ", app.backups.len()))
+                .title(format!(" .pyytdl_backups ({})  [b] Restore  [C] Clean(keep 2)  [D] Delete ", app.backups.len()))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(t.border_focus))
                 .style(Style::default().bg(t.bg_surface).fg(t.text_primary)),

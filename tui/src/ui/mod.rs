@@ -153,17 +153,44 @@ Library Tab:
                 .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
             frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), popup);
         }
-        Modal::ConfirmDelete { video_id, title, delete_files } => {
+        Modal::ConfirmDelete { video_ids, title, delete_files } => {
             let popup = centered_rect(58, 30, area);
             frame.render_widget(Clear, popup);
             let text = format!(
-                "Delete '{title}' ({video_id})?\n\nDelete media files from disk: {}  [Space to toggle]\n\n[y / Enter] Confirm Delete  [n / Esc] Cancel",
+                "Delete '{title}' ({} item(s))?\n\nDelete media files from disk: {}  [Space to toggle]\n\n[y / Enter] Confirm Delete  [n / Esc] Cancel",
+                video_ids.len(),
                 if *delete_files { "YES" } else { "NO (history only)" }
             );
             let block = Block::default()
                 .title(" Confirm Delete ")
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(t.danger))
+                .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
+            frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), popup);
+        }
+        Modal::ConfirmDeleteBackup { name, path, .. } => {
+            let popup = centered_rect(64, 28, area);
+            frame.render_widget(Clear, popup);
+            let text = format!(
+                "Permanently delete backup:\n  {name}\n  ({path})\n\n[y / Enter] Delete  [n / Esc] Cancel"
+            );
+            let block = Block::default()
+                .title(" Delete Backup File ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(t.danger))
+                .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
+            frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), popup);
+        }
+        Modal::DuplicateWarning { title, path, .. } => {
+            let popup = centered_rect(64, 30, area);
+            frame.render_widget(Clear, popup);
+            let text = format!(
+                "Already downloaded on disk:\n  {title}\n  {path}\n\n[r / Enter] Download anyway  [Esc] Cancel"
+            );
+            let block = Block::default()
+                .title(" Duplicate Track Detected ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(t.warning))
                 .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
             frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), popup);
         }

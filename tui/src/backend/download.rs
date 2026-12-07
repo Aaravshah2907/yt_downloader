@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 use super::backup::{atomic_write_json, create_timestamped_backup, restore_backups};
 use super::logger::TuiLogger;
 use super::ops::refresh_mpd_database;
+use super::ops::send_alert_notification;
 use super::{DownloadRequest, RedownloadRequest, TaskStatus, TaskSummary};
 
 #[derive(Clone)]
@@ -267,10 +268,12 @@ pub async fn run_download_job(
         if final_status == "complete" {
             st.percent = Some(100.0);
             st.message = Some("Download complete".to_string());
+            send_alert_notification(&format!("ruytdl Downloaded: {}", req.url), req.no_alerts);
         } else if final_status == "cancelled" {
             st.message = Some("Download cancelled".to_string());
         } else {
             st.error = Some("yt-dlp exited with non-zero status".to_string());
+            send_alert_notification(&format!("ruytdl Failed: {}", req.url), req.no_alerts);
         }
     }
 

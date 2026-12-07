@@ -13,7 +13,7 @@ use tokio::sync::Semaphore;
 
 use super::backup::{build_backup_path, BACKUP_DIR_NAME};
 use super::logger::TuiLogger;
-use super::ops::{collect_audio_files, refresh_mpd_database, repair_history};
+use super::ops::{collect_audio_files, refresh_mpd_database, repair_history, send_alert_notification};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -310,6 +310,7 @@ pub async fn optimize_library(
 
     let repair_msg = repair_history(archive_json, false).unwrap_or_else(|e| e.to_string());
     refresh_mpd_database();
+    send_alert_notification(&format!("ruytdl Optimized {} file(s)", converted.len()), false);
     let after_mb = after_bytes as f64 / (1024.0 * 1024.0);
     let msg = format!(
         "Optimized {} file(s) (failed={failed}): {before_mb:.1} MB -> {after_mb:.1} MB. {repair_msg}. Backup: {}",

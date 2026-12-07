@@ -132,6 +132,75 @@ async fn main() -> Result<()> {
     res
 }
 
+fn extract_youtube_id(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if let Some(pos) = trimmed.find("youtu.be/") {
+        let rest = &trimmed[pos + "youtu.be/".len()..];
+        let id = rest.split(&['?', '&', '/'][..]).next().unwrap_or("");
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    if let Some(pos) = trimmed.find("shorts/") {
+        let rest = &trimmed[pos + "shorts/".len()..];
+        let id = rest.split(&['?', '&', '/'][..]).next().unwrap_or("");
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    if let Some((_, query)) = trimmed.split_once('?') {
+        for part in query.split('&') {
+            if let Some(id) = part.strip_prefix("v=") {
+                if !id.is_empty() {
+                    return Some(id.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_duplicate_in_history<'a>(app: &'a AppState, url: &str) -> Option<&'a HistoryItem> {
+    let vid = extract_youtube_id(url)?;
+    app.history
+        .iter()
+        .find(|h| h.video_id == vid && h.status == "present")
+}
+
+fn update_library_inspector(app: &mut AppState) {
+    let Some(item) = app.selected_history_item() else {
+        app.library_inspector = None;
+        return;
+    };
+    let vid = item.video_id.clone();
+    if app
+        .library_inspector
+        .as_ref()
+        .map(|(cached, _)| cached == &vid)
+        .unwrap_or(false)
+    {
+        return;
+    }
+    let summary = if item.media_kind == "audio" {
+        item.primary_file
+            .as_deref()
+            .and_then(|p| backend::ops::probe_track_summary(std::path::Path::new(p)))
+    } else {
+        None
+    };
+    app.library_inspector = summary.map(|s| (vid, s));
+}
+
+fn target_library_ids(app: &AppState) -> Vec<String> {
+    if !app.library_marked.is_empty() {
+        app.library_marked.iter().cloned().collect()
+    } else if let Some(item) = app.selected_history_item() {
+        vec![item.video_id.clone()]
+    } else {
+        Vec::new()
+    }
+}
+
 fn clean_youtube_url(raw: &str) -> (String, bool) {
     let trimmed = raw.trim();
     let Some((base, query)) = trimmed.split_once('?') else {
@@ -255,7 +324,10 @@ async fn run_app(
 
 fn apply_bg_event(app: &mut AppState, ev: BgEvent) {
     match ev {
-        BgEvent::History(Ok(items)) => app.history = items,
+        BgEvent::History(Ok(items)) => {
+            app.history = items;
+            update_library_inspector(app);
+        }
         BgEvent::History(Err(e)) => app.banner = Some(format!("History error: {e}")),
         BgEvent::Deleted(Ok(items)) => app.deleted = items,
         BgEvent::Deleted(Err(e)) => app.banner = Some(format!("Deleted history error: {e}")),
@@ -537,6 +609,14 @@ fn handle_download_key(
                 app.banner = Some("Enter a URL first".to_string());
                 return;
             }
+            if let Some(dup) = find_duplicate_in_history(app, &cleaned) {
+                app.modal = Some(Modal::DuplicateWarning {
+                    url: cleaned,
+                    title: dup.title.clone(),
+                    path: dup.primary_file.clone().unwrap_or_default(),
+                });
+                return;
+            }
             if both && !app.download.playlist && !app.download.channel {
                 app.modal = Some(Modal::PlaylistChoice {
                     url: cleaned,
@@ -565,11 +645,25 @@ fn handle_library_key(
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
             app.library_selected = app.library_selected.saturating_sub(1);
+            update_library_inspector(app);
         }
         KeyCode::Down | KeyCode::Char('j') => {
             if len > 0 {
                 app.library_selected = (app.library_selected + 1).min(len - 1);
             }
+            update_library_inspector(app);
+        }
+        KeyCode::Char(' ') if !app.show_deleted => {
+            if let Some(item) = app.selected_history_item() {
+                let vid = item.video_id.clone();
+                if !app.library_marked.remove(&vid) {
+                    app.library_marked.insert(vid);
+                }
+            }
+        }
+        KeyCode::Char('A') if !app.show_deleted => {
+            app.library_marked.clear();
+            app.banner = Some("Cleared library marks".to_string());
         }
         KeyCode::Char('/') => {
             app.searching_library = true;
@@ -687,10 +781,18 @@ fn handle_library_key(
             }
         }
         KeyCode::Char('d') if !app.show_deleted => {
-            if let Some(item) = app.selected_history_item() {
+            let ids = target_library_ids(app);
+            if !ids.is_empty() {
+                let title = if ids.len() == 1 {
+                    app.selected_history_item()
+                        .map(|i| i.title.clone())
+                        .unwrap_or_else(|| ids[0].clone())
+                } else {
+                    format!("{} marked tracks", ids.len())
+                };
                 app.modal = Some(Modal::ConfirmDelete {
-                    video_id: item.video_id.clone(),
-                    title: item.title.clone(),
+                    video_ids: ids,
+                    title,
                     delete_files: true,
                 });
             }
@@ -803,6 +905,27 @@ fn handle_doctor_key(
                 let _ = t.send(BgEvent::Banner(msg));
             });
         }
+        KeyCode::Char('C') => {
+            let roots = vec![
+                NativeRustBackend::from_default_dirs(Arc::new(TuiLogger::from_default_dir())).audio_dir,
+                NativeRustBackend::from_default_dirs(Arc::new(TuiLogger::from_default_dir())).video_dir,
+            ];
+            let preview = backend::backup::clean_backups(&roots, Some(2), None, true)
+                .unwrap_or_else(|e| format!("Preview error: {e}"));
+            app.modal = Some(Modal::ConfirmMaintenance {
+                op_id: "clean-backups".to_string(),
+                label: "Clean Backups (keep 2)".to_string(),
+                preview,
+            });
+        }
+        KeyCode::Char('D') => {
+            if let Some(bak) = app.backups.get(app.backup_selected) {
+                app.modal = Some(Modal::ConfirmDeleteBackup {
+                    path: bak.path.clone(),
+                    name: bak.name.clone(),
+                });
+            }
+        }
         KeyCode::Char('b') => {
             if let Some(bak) = app.backups.get(app.backup_selected) {
                 let target = backend::backup::infer_original_path(std::path::Path::new(&bak.path))
@@ -875,33 +998,36 @@ fn handle_modal_key(
             _ => app.modal = Some(Modal::Prompt { question, input }),
         },
         Modal::ConfirmDelete {
-            video_id,
+            video_ids,
             title,
             mut delete_files,
         } => match key.code {
             KeyCode::Esc | KeyCode::Char('n') => {}
-            KeyCode::PageUp => {
-            app.maintenance_scroll = app.maintenance_scroll.saturating_sub(5);
-        }
-        KeyCode::PageDown => {
-            app.maintenance_scroll = app.maintenance_scroll.saturating_add(5);
-        }
-        KeyCode::Char(' ') => {
+            KeyCode::Char(' ') => {
                 delete_files = !delete_files;
                 app.modal = Some(Modal::ConfirmDelete {
-                    video_id,
+                    video_ids,
                     title,
                     delete_files,
                 });
             }
             KeyCode::Enter | KeyCode::Char('y') => {
+                app.library_marked.clear();
                 let b = backend.clone();
                 let t = tx.clone();
                 tokio::spawn(async move {
-                    let msg = b
-                        .delete_entry(&video_id, delete_files)
-                        .await
-                        .unwrap_or_else(|e| format!("Delete error: {e}"));
+                    let mut last_msg = String::new();
+                    for vid in &video_ids {
+                        last_msg = b
+                            .delete_entry(vid, delete_files)
+                            .await
+                            .unwrap_or_else(|e| format!("Delete error: {e}"));
+                    }
+                    let msg = if video_ids.len() > 1 {
+                        format!("Deleted {} entries", video_ids.len())
+                    } else {
+                        last_msg
+                    };
                     let _ = t.send(BgEvent::Banner(msg));
                     let _ = t.send(BgEvent::History(b.fetch_history().await));
                     let _ = t.send(BgEvent::Deleted(b.fetch_deleted().await));
@@ -909,11 +1035,37 @@ fn handle_modal_key(
             }
             _ => {
                 app.modal = Some(Modal::ConfirmDelete {
-                    video_id,
+                    video_ids,
                     title,
                     delete_files,
                 })
             }
+        },
+        Modal::ConfirmDeleteBackup { path, name } => match key.code {
+            KeyCode::Esc | KeyCode::Char('n') => {}
+            KeyCode::Enter | KeyCode::Char('y') => {
+                let p = std::path::Path::new(&path);
+                let res = if p.is_dir() {
+                    std::fs::remove_dir_all(p)
+                } else {
+                    std::fs::remove_file(p)
+                };
+                match res {
+                    Ok(()) => {
+                        app.banner = Some(format!("Deleted backup: {name}"));
+                        refresh_all(backend, tx);
+                    }
+                    Err(e) => app.banner = Some(format!("Delete backup failed: {e}")),
+                }
+            }
+            _ => app.modal = Some(Modal::ConfirmDeleteBackup { path, name }),
+        },
+        Modal::DuplicateWarning { url, title, path } => match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Enter | KeyCode::Char('r') => {
+                start_download_now(app, backend, tx);
+            }
+            _ => app.modal = Some(Modal::DuplicateWarning { url, title, path }),
         },
         Modal::ConfirmRestore {
             backup_path,
@@ -943,6 +1095,14 @@ fn handle_modal_key(
         Modal::ConfirmMaintenance { op_id, label, preview } => match key.code {
             KeyCode::Esc | KeyCode::Char('n') => {}
             KeyCode::Enter | KeyCode::Char('y') => {
+                if op_id == "clean-backups" {
+                    let n = NativeRustBackend::from_default_dirs(Arc::new(TuiLogger::from_default_dir()));
+                    let msg = backend::backup::clean_backups(&[n.audio_dir, n.video_dir], Some(2), None, false)
+                        .unwrap_or_else(|e| format!("Clean backups failed: {e}"));
+                    app.banner = Some(msg);
+                    refresh_all(backend, tx);
+                    return;
+                }
                 app.maintenance_output = None;
                 let b = backend.clone();
                 let t = tx.clone();
@@ -1042,8 +1202,8 @@ fn handle_modal_key(
             }
             KeyCode::Enter => match action {
                 TextInputAction::Subtitles {} => {
-                    if let Some(item) = app.selected_history_item() {
-                        let vid = item.video_id.clone();
+                    let ids = target_library_ids(app);
+                    if !ids.is_empty() {
                         let lang = if input.trim().is_empty() {
                             "en".to_string()
                         } else {
@@ -1052,26 +1212,42 @@ fn handle_modal_key(
                         let b = backend.clone();
                         let t = tx.clone();
                         tokio::spawn(async move {
-                            let msg = b
-                                .start_subtitles(&vid, &lang)
-                                .await
-                                .unwrap_or_else(|e| format!("Subtitle error: {e}"));
+                            let mut last = String::new();
+                            for vid in &ids {
+                                last = b
+                                    .start_subtitles(vid, &lang)
+                                    .await
+                                    .unwrap_or_else(|e| format!("Subtitle error: {e}"));
+                            }
+                            let msg = if ids.len() > 1 {
+                                format!("Subtitles ({lang}) finished for {} tracks", ids.len())
+                            } else {
+                                last
+                            };
                             let _ = t.send(BgEvent::Banner(msg));
                         });
                     }
                 }
                 TextInputAction::ArtworkTimestamp => {
-                    if let Some(item) = app.selected_history_item() {
-                        let vid = item.video_id.clone();
+                    let ids = target_library_ids(app);
+                    if !ids.is_empty() {
                         let ts = input.trim().to_string();
                         let b = backend.clone();
                         let t = tx.clone();
                         tokio::spawn(async move {
                             let opt = if ts.is_empty() { None } else { Some(ts.as_str()) };
-                            let msg = b
-                                .start_artwork(&vid, opt)
-                                .await
-                                .unwrap_or_else(|e| format!("Artwork error: {e}"));
+                            let mut last = String::new();
+                            for vid in &ids {
+                                last = b
+                                    .start_artwork(vid, opt)
+                                    .await
+                                    .unwrap_or_else(|e| format!("Artwork error: {e}"));
+                            }
+                            let msg = if ids.len() > 1 {
+                                format!("Artwork updated for {} tracks", ids.len())
+                            } else {
+                                last
+                            };
                             let _ = t.send(BgEvent::Banner(msg));
                         });
                     }
@@ -1631,6 +1807,36 @@ mod tests {
             op_id: "prune".into(),
             label: "Prune History".into(),
             preview: "[dry-run] Would prune 1".into(),
+        });
+        terminal.draw(|f| ui::render(f, &app)).unwrap();
+
+        assert_eq!(extract_youtube_id("https://youtu.be/xyz987?si=1").as_deref(), Some("xyz987"));
+        assert_eq!(extract_youtube_id("https://www.youtube.com/watch?v=abc123&list=PL").as_deref(), Some("abc123"));
+
+        app.history.push(HistoryItem {
+            video_id: "abc123".into(),
+            title: "Existing".into(),
+            media_kind: "audio".into(),
+            status: "present".into(),
+            primary_file: Some("/tmp/existing.opus".into()),
+            downloaded_at: None,
+            webpage_url: None,
+        });
+        assert!(find_duplicate_in_history(&app, "https://www.youtube.com/watch?v=abc123").is_some());
+
+        app.library_marked.insert("abc123".into());
+        assert_eq!(target_library_ids(&app), vec!["abc123".to_string()]);
+
+        app.modal = Some(Modal::DuplicateWarning {
+            url: "https://youtu.be/abc123".into(),
+            title: "Existing".into(),
+            path: "/tmp/existing.opus".into(),
+        });
+        terminal.draw(|f| ui::render(f, &app)).unwrap();
+
+        app.modal = Some(Modal::ConfirmDeleteBackup {
+            path: "/tmp/.pyytdl_backups/a.bak".into(),
+            name: "a.bak".into(),
         });
         terminal.draw(|f| ui::render(f, &app)).unwrap();
 
