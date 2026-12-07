@@ -1,0 +1,511 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+
+use anyhow::{anyhow, Result};
+use clap::Parser;
+use serde_json::json;
+
+use pyytdl_tui::backend::download::{
+    self, delete_entry, download_subtitles, preview_info, refresh_artwork, resolve_entry_id,
+    run_download_job, NativeJobState,
+};
+use pyytdl_tui::backend::logger::TuiLogger;
+use pyytdl_tui::backend::media::{optimize_library, sync_lyrics};
+use pyytdl_tui::backend::native::NativeRustBackend;
+use pyytdl_tui::backend::ops::{backfill_tags, prune_history, repair_history};
+use pyytdl_tui::backend::python::find_python_script;
+use pyytdl_tui::backend::{DownloadRequest, RedownloadRequest};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "ruytdl",
+    about = "Standalone Rust YouTube audio/video downloader & library manager (pyytdl parity)"
+)]
+struct Cli {
+    #[arg(short = 'a', long)]
+    audio: bool,
+    #[arg(short = 'v', long)]
+    video: bool,
+    #[arg(short = 'p', long)]
+    playlist: bool,
+    #[arg(short = 'c', long)]
+    channel: bool,
+    #[arg(short = 'b', long)]
+    batch_file: Option<PathBuf>,
+    #[arg(short = 'o', long)]
+    output_dir: Option<PathBuf>,
+    #[arg(short = 'q', long)]
+    quality: Option<String>,
+    #[arg(long, default_value = "opus")]
+    codec: String,
+    #[arg(long, default_value_t = true, action = clap::ArgAction::SetTrue)]
+    compact: bool,
+    #[arg(long = "no-compact", action = clap::ArgAction::SetFalse)]
+    no_compact: bool,
+    #[arg(long)]
+    po_token: Option<String>,
+    #[arg(long)]
+    auto_po_token: bool,
+    #[arg(long)]
+    no_musicbrainz: bool,
+    #[arg(long)]
+    no_alerts: bool,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    quiet: bool,
+    #[arg(long)]
+    verbose: bool,
+
+    #[arg(short = 'd', long)]
+    delete: bool,
+    #[arg(long)]
+    list_history: bool,
+    #[arg(long)]
+    list_deleted: bool,
+    #[arg(long)]
+    prune_history: bool,
+    #[arg(long = "review-metadata", visible_alias = "fix-metadata")]
+    review_metadata: bool,
+    #[arg(long)]
+    edit_metadata: bool,
+    #[arg(long)]
+    backfill_tags: bool,
+    #[arg(long)]
+    redownload: bool,
+    #[arg(long)]
+    redownload_cover: bool,
+    #[arg(long)]
+    download_subs: bool,
+    #[arg(long)]
+    optimize_library: bool,
+    #[arg(long)]
+    repair_history: bool,
+    #[arg(long)]
+    sync_lyrics: bool,
+    #[arg(long = "doctor", visible_alias = "check")]
+    doctor: bool,
+
+    #[arg(long)]
+    timestamp: Option<String>,
+    #[arg(long, default_value = "en")]
+    subtitle_lang: String,
+    #[arg(long = "id")]
+    target_id: Option<String>,
+    #[arg(long = "url")]
+    target_url: Option<String>,
+    #[arg(long = "path")]
+    target_path: Option<String>,
+    #[arg(long)]
+    prune_min_kb: Option<u64>,
+    #[arg(long = "json")]
+    as_json: bool,
+    #[arg(long)]
+    search_history: Option<String>,
+    #[arg(long)]
+    filter: Option<String>,
+    #[arg(long)]
+    info: bool,
+
+    #[arg(long = "web", visible_alias = "gui")]
+    web_gui: bool,
+    #[arg(long)]
+    tui: bool,
+    #[arg(long)]
+    theme: Option<String>,
+    #[arg(long, default_value_t = 8080)]
+    port: u16,
+    #[arg(long)]
+    no_browser: bool,
+
+    url: Option<String>,
+}
+
+fn find_repo_file(rel: &str) -> Option<PathBuf> {
+    if let Ok(script) = find_python_script(None) {
+        if let Some(dir) = script.parent() {
+            let p = dir.join(rel);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    let manifest_rel = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(rel);
+    if manifest_rel.exists() {
+        return Some(manifest_rel);
+    }
+    None
+}
+
+fn run_python_delegate(args: &[&str]) -> Result<i32> {
+    let script = find_repo_file("Songs.Downloader.Youtube.py")
+        .ok_or_else(|| anyhow!("Could not locate Songs.Downloader.Youtube.py"))?;
+    let status = Command::new("python3").arg(script).args(args).status()?;
+    Ok(status.code().unwrap_or(1))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let logger = Arc::new(TuiLogger::from_default_dir());
+    let native = NativeRustBackend::from_default_dirs(logger.clone());
+
+    if cli.tui {
+        let exe = std::env::current_exe()?;
+        let tui_bin = exe
+            .parent()
+            .map(|p| p.join("pyytdl-tui"))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("pyytdl-tui"));
+        let mut cmd = Command::new(tui_bin);
+        if let Some(theme) = &cli.theme {
+            cmd.args(["--theme", theme]);
+        }
+        let status = cmd.status()?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
+
+    if cli.web_gui {
+        let port_s = cli.port.to_string();
+        let mut args = vec!["--web", "--port", &port_s];
+        if cli.no_browser {
+            args.push("--no-browser");
+        }
+        std::process::exit(run_python_delegate(&args)?);
+    }
+
+    if cli.edit_metadata {
+        let sh = find_repo_file("edit_metadata.sh")
+            .ok_or_else(|| anyhow!("Could not locate edit_metadata.sh"))?;
+        let mut cmd = Command::new("bash");
+        cmd.arg(sh);
+        if cli.dry_run {
+            cmd.arg("--dry-run");
+        }
+        std::process::exit(cmd.status()?.code().unwrap_or(1));
+    }
+
+    if cli.review_metadata {
+        let mut args = vec!["--review-metadata"];
+        if cli.dry_run {
+            args.push("--dry-run");
+        }
+        std::process::exit(run_python_delegate(&args)?);
+    }
+
+    if cli.doctor {
+        let doc = native.fetch_doctor().await?;
+        let baks = native.fetch_backups().await?;
+        if cli.as_json {
+            println!("{}", serde_json::to_string_pretty(&doc)?);
+        } else {
+            println!("System Check (--doctor):");
+            println!("  python3:   {}", doc.python);
+            println!("  yt-dlp:    {}", doc.ytdlp.as_deref().unwrap_or("missing"));
+            println!("  ffmpeg:    {}", doc.ffmpeg.as_deref().unwrap_or("missing"));
+            println!("  ffprobe:   {}", doc.ffprobe.as_deref().unwrap_or("missing"));
+            println!("  audio_dir: {} (writable={})", doc.audio_dir, doc.audio_writable);
+            println!("  video_dir: {} (writable={})", doc.video_dir, doc.video_writable);
+            println!("  backups:   {} file(s) in .pyytdl_backups", baks.len());
+            println!("  logs:      {}, {}", logger.out_path.display(), logger.err_path.display());
+        }
+        return Ok(());
+    }
+
+    if cli.list_history {
+        let items = native.fetch_history().await?;
+        let q = cli.search_history.as_deref().unwrap_or("").to_ascii_lowercase();
+        let filtered: Vec<_> = items
+            .into_iter()
+            .filter(|i| match cli.filter.as_deref() {
+                Some("audio") => i.media_kind == "audio",
+                Some("video") => i.media_kind == "video",
+                Some("present") => i.status == "present",
+                Some("missing") => i.status != "present",
+                _ => true,
+            })
+            .filter(|i| {
+                q.is_empty()
+                    || i.title.to_ascii_lowercase().contains(&q)
+                    || i.video_id.to_ascii_lowercase().contains(&q)
+            })
+            .collect();
+        if cli.as_json {
+            println!("{}", serde_json::to_string_pretty(&filtered)?);
+        } else {
+            for item in &filtered {
+                println!(
+                    "[{}] [{}] {} ({}) -> {}",
+                    item.status,
+                    item.media_kind,
+                    item.title,
+                    item.video_id,
+                    item.primary_file.as_deref().unwrap_or("-")
+                );
+            }
+            println!("Total: {}", filtered.len());
+        }
+        return Ok(());
+    }
+
+    if cli.list_deleted {
+        let items = native.fetch_deleted().await?;
+        if cli.as_json {
+            println!("{}", serde_json::to_string_pretty(&items)?);
+        } else {
+            for item in &items {
+                println!(
+                    "[{}] {} ({}) reason={}",
+                    item.media_kind,
+                    item.title,
+                    item.video_id.as_deref().unwrap_or("-"),
+                    item.reason
+                );
+            }
+            println!("Total deleted: {}", items.len());
+        }
+        return Ok(());
+    }
+
+    if cli.repair_history {
+        println!("{}", repair_history(&native.archive_json, cli.dry_run)?);
+        return Ok(());
+    }
+
+    if cli.prune_history {
+        println!(
+            "{}",
+            prune_history(&native.archive_json, cli.prune_min_kb, cli.dry_run)?
+        );
+        return Ok(());
+    }
+
+    if cli.backfill_tags {
+        println!(
+            "{}",
+            backfill_tags(&native.audio_dir, &native.archive_json, cli.dry_run)?
+        );
+        return Ok(());
+    }
+
+    if cli.sync_lyrics {
+        println!(
+            "{}",
+            sync_lyrics(&native.audio_dir, &native.lyrics_dir, cli.dry_run, logger).await?
+        );
+        return Ok(());
+    }
+
+    if cli.optimize_library {
+        println!(
+            "{}",
+            optimize_library(&native.audio_dir, &native.archive_json, cli.dry_run, logger).await?
+        );
+        return Ok(());
+    }
+
+    if cli.delete {
+        let vid = resolve_entry_id(
+            &native.archive_json,
+            cli.target_id.as_deref(),
+            cli.target_url.as_deref(),
+            cli.target_path.as_deref(),
+        )?;
+        if cli.dry_run {
+            println!("[dry-run] Would delete entry {vid} and its tracked media.");
+            return Ok(());
+        }
+        println!(
+            "{}",
+            delete_entry(&native.archive_json, &native.deleted_json, &vid, true)?
+        );
+        return Ok(());
+    }
+
+    if cli.download_subs {
+        let vid = resolve_entry_id(
+            &native.archive_json,
+            cli.target_id.as_deref(),
+            cli.target_url.as_deref(),
+            cli.target_path.as_deref(),
+        )?;
+        if cli.dry_run {
+            println!(
+                "[dry-run] Would download subtitles ({}) for {vid}.",
+                cli.subtitle_lang
+            );
+            return Ok(());
+        }
+        println!(
+            "{}",
+            download_subtitles(&native.archive_json, &vid, &cli.subtitle_lang, logger).await?
+        );
+        return Ok(());
+    }
+
+    if cli.redownload_cover {
+        let vid = resolve_entry_id(
+            &native.archive_json,
+            cli.target_id.as_deref(),
+            cli.target_url.as_deref(),
+            cli.target_path.as_deref(),
+        )?;
+        if cli.dry_run {
+            println!("[dry-run] Would refresh cover art for {vid}.");
+            return Ok(());
+        }
+        println!(
+            "{}",
+            refresh_artwork(
+                &native.archive_json,
+                &vid,
+                cli.timestamp.as_deref(),
+                logger
+            )
+            .await?
+        );
+        return Ok(());
+    }
+
+    if cli.redownload {
+        let vid = resolve_entry_id(
+            &native.archive_json,
+            cli.target_id.as_deref(),
+            cli.target_url.as_deref(),
+            cli.target_path.as_deref(),
+        )?;
+        let msg = download::redownload_entry(
+            &native.archive_json,
+            RedownloadRequest {
+                video_id: vid,
+                codec: Some(cli.codec),
+                quality: cli.quality,
+                dry_run: cli.dry_run,
+            },
+            native.audio_dir.clone(),
+            native.video_dir.clone(),
+            NativeJobState::default(),
+            logger,
+        )
+        .await?;
+        println!("{msg}");
+        return Ok(());
+    }
+
+    if cli.info {
+        let url = cli
+            .url
+            .as_deref()
+            .ok_or_else(|| anyhow!("Provide a URL for --info"))?;
+        let val = preview_info(url, cli.playlist, &logger).await?;
+        if cli.as_json {
+            println!("{}", serde_json::to_string_pretty(&val)?);
+        } else {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "title": val.get("title"),
+                    "uploader": val.get("uploader"),
+                    "duration": val.get("duration"),
+                    "webpage_url": val.get("webpage_url"),
+                }))?
+            );
+        }
+        return Ok(());
+    }
+
+    let compact = cli.compact && cli.no_compact;
+    let media_type = if cli.video { "video" } else { "audio" };
+    let quality = cli.quality.unwrap_or_else(|| {
+        if media_type == "video" {
+            "1080p".to_string()
+        } else {
+            "320k".to_string()
+        }
+    });
+
+    let urls: Vec<String> = if let Some(batch) = &cli.batch_file {
+        fs::read_to_string(batch)?
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_string)
+            .collect()
+    } else if let Some(u) = cli.url {
+        vec![u]
+    } else {
+        return Err(anyhow!("Provide a URL, --batch-file, or a subcommand (try --help)."));
+    };
+
+    for u in urls {
+        let req = DownloadRequest {
+            url: u,
+            media_type: media_type.to_string(),
+            playlist: cli.playlist,
+            channel: cli.channel,
+            codec: cli.codec.clone(),
+            quality: quality.clone(),
+            compact,
+            output_dir: cli.output_dir.as_ref().map(|p| p.display().to_string()),
+            po_token: cli.po_token.clone(),
+            auto_po_token: cli.auto_po_token,
+            no_musicbrainz: cli.no_musicbrainz,
+            no_alerts: cli.no_alerts || cli.quiet,
+            dry_run: cli.dry_run,
+        };
+        let state = NativeJobState::default();
+        run_download_job(
+            req,
+            native.audio_dir.clone(),
+            native.video_dir.clone(),
+            state.clone(),
+            logger.clone(),
+        )
+        .await;
+        let st = state.status.lock().await;
+        if let Some(out) = st.output.as_deref() {
+            if !cli.quiet {
+                print!("{out}");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ruytdl_parses_all_major_cli_flags_and_subcommands() {
+        let c = Cli::try_parse_from(["ruytdl", "--web", "--port", "9090", "--no-browser"]).unwrap();
+        assert!(c.web_gui);
+        assert_eq!(c.port, 9090);
+        assert!(c.no_browser);
+
+        let c2 = Cli::try_parse_from(["ruytdl", "--tui", "--theme", "cosmere"]).unwrap();
+        assert!(c2.tui);
+        assert_eq!(c2.theme.as_deref(), Some("cosmere"));
+
+        let c3 = Cli::try_parse_from([
+            "ruytdl",
+            "--list-history",
+            "--filter",
+            "audio",
+            "--search-history",
+            "syl",
+            "--json",
+        ])
+        .unwrap();
+        assert!(c3.list_history);
+        assert_eq!(c3.filter.as_deref(), Some("audio"));
+        assert_eq!(c3.search_history.as_deref(), Some("syl"));
+        assert!(c3.as_json);
+
+        let c4 = Cli::try_parse_from(["ruytdl", "--repair-history", "--dry-run"]).unwrap();
+        assert!(c4.repair_history && c4.dry_run);
+    }
+}

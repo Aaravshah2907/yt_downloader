@@ -1,7 +1,4 @@
-mod app;
-mod backend;
-mod theme;
-mod ui;
+use pyytdl_tui::{app, backend, theme, ui};
 
 use std::io;
 use std::path::PathBuf;

@@ -2,7 +2,16 @@
 name = "pyytdl-tui"
 version = "0.1.0"
 edition = "2021"
-description = "Fast Ratatui TUI dashboard for pyytdl with pluggable Python/Rust backend"
+default-run = "pyytdl-tui"
+description = "Fast Ratatui TUI dashboard and ruytdl Rust CLI for pyytdl"
+
+[[bin]]
+name = "pyytdl-tui"
+path = "src/main.rs"
+
+[[bin]]
+name = "ruytdl"
+path = "src/bin/ruytdl.rs"
 
 [dependencies]
 anyhow = "1"

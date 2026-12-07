@@ -107,7 +107,7 @@ pub fn prune_history(archive_json: &Path, min_kb: Option<u64>, dry_run: bool) ->
             archive_json.display()
         ));
     }
-    let min_bytes = min_kb.unwrap_or(50) * 1024;
+    let min_bytes = min_kb.map(|k| k * 1024).unwrap_or(10 * 1024);
     let raw = fs::read_to_string(archive_json)?;
     let mut doc: Value = serde_json::from_str(&raw)?;
     let entries = doc

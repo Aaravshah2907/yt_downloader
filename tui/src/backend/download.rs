@@ -131,6 +131,10 @@ pub fn build_ytdlp_args(
             format!("youtube:po_token={tok}"),
         ]);
     }
+    args.extend([
+        "--print".to_string(),
+        "after_move:PYYTDL_RECORD:%(id)s\t%(title)s\t%(webpage_url)s\t%(filepath)s".to_string(),
+    ]);
     args.push(req.url.clone());
     args
 }
@@ -215,6 +219,21 @@ pub async fn run_download_job(
     if let Some(out_pipe) = stdout {
         let mut lines = BufReader::new(out_pipe).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            if let Some(rec) = line.strip_prefix("PYYTDL_RECORD:") {
+                let parts: Vec<&str> = rec.splitn(4, '\t').collect();
+                if parts.len() == 4 {
+                    let archive_json = audio_dir.join("download_history.json");
+                    let _ = record_downloaded_entry(
+                        &archive_json,
+                        parts[0],
+                        parts[1],
+                        parts[2],
+                        parts[3],
+                        &req.media_type,
+                    );
+                }
+                continue;
+            }
             logger.log_out("yt-dlp", &line);
             let mut st = state.status.lock().await;
             if let Some(pct) = parse_ytdlp_percent(&line) {
@@ -261,6 +280,53 @@ pub async fn run_download_job(
             finished_at: Some(Utc::now().to_rfc3339()),
         },
     );
+}
+
+pub fn resolve_entry_id(
+    archive_json: &Path,
+    id: Option<&str>,
+    url: Option<&str>,
+    path: Option<&str>,
+) -> Result<String> {
+    if let Some(vid) = id.filter(|s| !s.trim().is_empty()) {
+        return Ok(vid.trim().to_string());
+    }
+    if !archive_json.is_file() {
+        return Err(anyhow!("Archive not found: {}", archive_json.display()));
+    }
+    let raw = fs::read_to_string(archive_json)?;
+    let doc: Value = serde_json::from_str(&raw)?;
+    let entries = doc
+        .get("entries")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| anyhow!("Invalid entries object"))?;
+
+    if let Some(u) = url.filter(|s| !s.trim().is_empty()) {
+        let needle = u.trim();
+        for (vid, entry) in entries {
+            if entry.get("webpage_url").and_then(|v| v.as_str()) == Some(needle) {
+                return Ok(vid.clone());
+            }
+        }
+        return Err(anyhow!("No tracked entry matching URL: {needle}"));
+    }
+    if let Some(p) = path.filter(|s| !s.trim().is_empty()) {
+        let target = PathBuf::from(p)
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(p));
+        for (vid, entry) in entries {
+            if let Some(pf) = entry.get("primary_file").and_then(|v| v.as_str()) {
+                let cand = PathBuf::from(pf)
+                    .canonicalize()
+                    .unwrap_or_else(|_| PathBuf::from(pf));
+                if cand == target {
+                    return Ok(vid.clone());
+                }
+            }
+        }
+        return Err(anyhow!("No tracked entry matching path: {p}"));
+    }
+    Err(anyhow!("Provide --id, --url, or --path"))
 }
 
 pub fn delete_entry(
@@ -486,4 +552,41 @@ pub async fn refresh_artwork(
         "Artwork backup created for {} (use Python backend for YouTube thumbnail fetch).",
         media_path.display()
     ))
+}
+
+pub fn record_downloaded_entry(
+    archive_json: &Path,
+    video_id: &str,
+    title: &str,
+    webpage_url: &str,
+    filepath: &str,
+    media_kind: &str,
+) -> Result<()> {
+    let mut doc: Value = if archive_json.is_file() {
+        serde_json::from_str(&fs::read_to_string(archive_json)?)
+            .unwrap_or_else(|_| json!({ "schema_version": 2, "entries": {} }))
+    } else {
+        json!({ "schema_version": 2, "entries": {} })
+    };
+    if doc.get("schema_version").is_none() {
+        doc["schema_version"] = json!(2);
+    }
+    if !doc["entries"].is_object() {
+        doc["entries"] = json!({});
+    }
+    let norm = PathBuf::from(filepath)
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from(filepath))
+        .display()
+        .to_string();
+    doc["entries"][video_id] = json!({
+        "video_id": video_id,
+        "title": title,
+        "media_kind": media_kind,
+        "primary_file": norm,
+        "files": [norm],
+        "webpage_url": webpage_url,
+        "downloaded_at": Utc::now().to_rfc3339(),
+    });
+    atomic_write_json(archive_json, &doc)
 }
