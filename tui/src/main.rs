@@ -65,6 +65,7 @@ enum BgEvent {
     Backups(Result<Vec<BackupEntry>>),
     Status(Result<TaskStatus>),
     InfoPreview(Result<String>),
+    MaintenanceOutput(String),
     Banner(String),
 }
 
@@ -169,6 +170,10 @@ fn apply_bg_event(app: &mut AppState, ev: BgEvent) {
         BgEvent::Status(Err(_)) => {}
         BgEvent::InfoPreview(Ok(txt)) => app.info_preview = Some(txt),
         BgEvent::InfoPreview(Err(e)) => app.info_preview = Some(format!("Info error: {e}")),
+        BgEvent::MaintenanceOutput(msg) => {
+            app.status.output = Some(msg.clone());
+            app.banner = Some(msg);
+        }
         BgEvent::Banner(msg) => app.banner = Some(msg),
     }
 }
@@ -546,7 +551,9 @@ fn handle_maintenance_key(
                     .run_maintenance(op_id, json!({ "dry_run": dry_run }))
                     .await
                     .unwrap_or_else(|e| format!("Maintenance error: {e}"));
-                let _ = t.send(BgEvent::Banner(msg));
+                let _ = t.send(BgEvent::MaintenanceOutput(msg));
+                let _ = t.send(BgEvent::History(b.fetch_history().await));
+                let _ = t.send(BgEvent::Backups(b.fetch_backups().await));
             });
         }
         _ => {}
@@ -885,6 +892,78 @@ mod tests {
         let baks = native.fetch_backups().await.unwrap();
         assert_eq!(baks.len(), 1);
         assert!(baks[0].name.contains("edit-tags.bak."));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn native_backup_and_repair_prune_parity() {
+        use crate::backend::{backup, ops};
+
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_ops_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let opus = base.join("track.opus");
+        std::fs::write(&opus, vec![b'a'; 2048]).unwrap();
+        let tiny = base.join("tiny.mp4");
+        std::fs::write(&tiny, b"x").unwrap();
+
+        let archive = base.join("download_history.json");
+        std::fs::write(
+            &archive,
+            serde_json::json!({
+                "schema_version": 2,
+                "entries": {
+                    "rep1": {
+                        "title": "Converted",
+                        "media_kind": "audio",
+                        "primary_file": base.join("track.mp3").display().to_string(),
+                        "files": [base.join("track.mp3").display().to_string()]
+                    },
+                    "tiny1": {
+                        "title": "Tiny",
+                        "media_kind": "video",
+                        "primary_file": tiny.display().to_string()
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Repair converts stale track.mp3 -> track.opus and creates repair-history backup
+        let rep_msg = ops::repair_history(&archive, false).unwrap();
+        assert!(rep_msg.contains("Repaired 2"));
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+        assert_eq!(
+            doc["entries"]["rep1"]["primary_file"].as_str(),
+            Some(opus.to_string_lossy().as_ref())
+        );
+
+        // Prune removes tiny1 and creates prune-history backups in .pyytdl_backups
+        let prune_msg = ops::prune_history(&archive, Some(1), false).unwrap();
+        assert!(prune_msg.contains("deleted_files=1"));
+        assert!(!tiny.exists());
+
+        let bak_names: Vec<String> = std::fs::read_dir(base.join(backup::BACKUP_DIR_NAME))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(bak_names
+            .iter()
+            .any(|n| n.starts_with("download_history.json.repair-history.bak.")));
+        assert!(bak_names
+            .iter()
+            .any(|n| n.starts_with("tiny.mp4.prune-history.bak.")));
 
         let _ = std::fs::remove_dir_all(&base);
     }

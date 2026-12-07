@@ -1,0 +1,439 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, Context, Result};
+use lofty::config::WriteOptions;
+use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::prelude::{Accessor, ItemKey};
+use lofty::tag::{Tag, TagType};
+use serde_json::{Map, Value};
+
+use super::backup::{
+    atomic_write_json, create_timestamped_backup, restore_backups, BACKUP_DIR_NAME,
+};
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(raw)
+}
+
+fn find_sibling_opus(stored: &str) -> Option<String> {
+    let p = expand_tilde(stored);
+    let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+    if ext != "mp3" && ext != "m4a" {
+        return None;
+    }
+    if p.is_file() {
+        return None;
+    }
+    let opus = p.with_extension("opus");
+    if opus.is_file() {
+        Some(opus.display().to_string())
+    } else {
+        None
+    }
+}
+
+pub fn repair_history(archive_json: &Path, dry_run: bool) -> Result<String> {
+    if !archive_json.is_file() {
+        return Ok(format!(
+            "History archive not found: {}",
+            archive_json.display()
+        ));
+    }
+    let raw = fs::read_to_string(archive_json)?;
+    let mut doc: Value = serde_json::from_str(&raw)?;
+    let entries = doc
+        .get_mut("entries")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| anyhow!("Invalid entries object in {}", archive_json.display()))?;
+
+    let mut changes = 0usize;
+    for (_vid, entry) in entries.iter_mut() {
+        let Some(obj) = entry.as_object_mut() else {
+            continue;
+        };
+        if let Some(pf) = obj.get("primary_file").and_then(|v| v.as_str()) {
+            if let Some(opus) = find_sibling_opus(pf) {
+                obj.insert("primary_file".to_string(), Value::String(opus));
+                changes += 1;
+            }
+        }
+        if let Some(files) = obj.get_mut("files").and_then(|v| v.as_array_mut()) {
+            for item in files.iter_mut() {
+                if let Some(s) = item.as_str() {
+                    if let Some(opus) = find_sibling_opus(s) {
+                        *item = Value::String(opus);
+                        changes += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    if dry_run {
+        return Ok(format!(
+            "[dry-run] Would repair {changes} stale history path reference(s)."
+        ));
+    }
+    if changes == 0 {
+        return Ok("No stale history paths with matching Opus files were found.".to_string());
+    }
+
+    let backup = create_timestamped_backup(archive_json, Some("repair-history"))?;
+    if let Err(err) = atomic_write_json(archive_json, &doc) {
+        if let Some(bak) = backup {
+            restore_backups(&[(archive_json.to_path_buf(), bak)]);
+        }
+        return Err(err);
+    }
+    Ok(format!(
+        "Repaired {changes} history path reference(s). Backup: {}",
+        backup
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "none".to_string())
+    ))
+}
+
+pub fn prune_history(archive_json: &Path, min_kb: Option<u64>, dry_run: bool) -> Result<String> {
+    if !archive_json.is_file() {
+        return Ok(format!(
+            "History archive not found: {}",
+            archive_json.display()
+        ));
+    }
+    let min_bytes = min_kb.unwrap_or(50) * 1024;
+    let raw = fs::read_to_string(archive_json)?;
+    let mut doc: Value = serde_json::from_str(&raw)?;
+    let entries = doc
+        .get_mut("entries")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| anyhow!("Invalid entries object in {}", archive_json.display()))?;
+
+    let mut missing_ids = Vec::new();
+    let mut tiny_targets: Vec<(String, PathBuf)> = Vec::new();
+
+    for (vid, entry) in entries.iter() {
+        let Some(pf) = entry.get("primary_file").and_then(|v| v.as_str()) else {
+            missing_ids.push(vid.clone());
+            continue;
+        };
+        let path = expand_tilde(pf);
+        match fs::metadata(&path) {
+            Err(_) => missing_ids.push(vid.clone()),
+            Ok(meta) if meta.len() < min_bytes => tiny_targets.push((vid.clone(), path)),
+            Ok(_) => {}
+        }
+    }
+
+    if dry_run {
+        return Ok(format!(
+            "[dry-run] Would prune {} missing and {} tiny (<{} B) entries.",
+            missing_ids.len(),
+            tiny_targets.len(),
+            min_bytes
+        ));
+    }
+
+    if missing_ids.is_empty() && tiny_targets.is_empty() {
+        return Ok(format!(
+            "No missing or tiny (<{min_bytes} B) entries to prune."
+        ));
+    }
+
+    let mut backups = Vec::new();
+    if let Some(bak) = create_timestamped_backup(archive_json, Some("prune-history"))? {
+        backups.push((archive_json.to_path_buf(), bak));
+    }
+    for (_vid, path) in &tiny_targets {
+        if let Some(bak) = create_timestamped_backup(path, Some("prune-history"))? {
+            backups.push((path.clone(), bak));
+        }
+    }
+
+    let mut deleted_files = 0usize;
+    for (vid, path) in &tiny_targets {
+        if let Err(err) = fs::remove_file(path) {
+            restore_backups(&backups);
+            return Err(anyhow!(
+                "Failed to remove tiny file {} ({vid}): {err}",
+                path.display()
+            ));
+        }
+        deleted_files += 1;
+        entries.remove(vid);
+    }
+    for vid in &missing_ids {
+        entries.remove(vid);
+    }
+
+    let remaining = entries.len();
+    if let Err(err) = atomic_write_json(archive_json, &doc) {
+        restore_backups(&backups);
+        return Err(err);
+    }
+
+    Ok(format!(
+        "Pruned history: removed={}, deleted_files={}, remaining={remaining} (backups in .pyytdl_backups).",
+        missing_ids.len() + tiny_targets.len(),
+        deleted_files,
+    ))
+}
+
+pub fn write_audio_tags(path: &Path, updates: &Map<String, Value>) -> Result<()> {
+    let mut tagged = lofty::read_from_path(path)
+        .with_context(|| format!("Failed to read audio tags from {}", path.display()))?;
+    if tagged.primary_tag().is_none() {
+        let tag_type = match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "opus" | "ogg" => TagType::VorbisComments,
+            "m4a" | "mp4" => TagType::Mp4Ilst,
+            _ => TagType::Id3v2,
+        };
+        tagged.insert_tag(Tag::new(tag_type));
+    }
+    let tag = tagged
+        .primary_tag_mut()
+        .ok_or_else(|| anyhow!("No writable tag container for {}", path.display()))?;
+
+    for (key, val) in updates {
+        let Some(text) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        match key.as_str() {
+            "title" => tag.set_title(text.to_string()),
+            "artist" => tag.set_artist(text.to_string()),
+            "album" => tag.set_album(text.to_string()),
+            "genre" => tag.set_genre(text.to_string()),
+            "comment" => tag.set_comment(text.to_string()),
+            "album_artist" => {
+                tag.insert_text(ItemKey::AlbumArtist, text.to_string());
+            }
+            "composer" => {
+                tag.insert_text(ItemKey::Composer, text.to_string());
+            }
+            _ => {}
+        }
+    }
+
+    tagged
+        .save_to_path(path, WriteOptions::default())
+        .with_context(|| format!("Failed to save tags to {}", path.display()))?;
+    Ok(())
+}
+
+pub fn edit_entry_tags(
+    archive_json: &Path,
+    video_id: &str,
+    tags: &Map<String, Value>,
+    dry_run: bool,
+) -> Result<String> {
+    if !archive_json.is_file() {
+        return Err(anyhow!(
+            "History archive not found: {}",
+            archive_json.display()
+        ));
+    }
+    let raw = fs::read_to_string(archive_json)?;
+    let doc: Value = serde_json::from_str(&raw)?;
+    let entry = doc
+        .get("entries")
+        .and_then(|v| v.get(video_id))
+        .ok_or_else(|| anyhow!("Unknown video_id: {video_id}"))?;
+    let primary = entry
+        .get("primary_file")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("Missing primary_file for {video_id}"))?;
+    let path = expand_tilde(primary);
+    if !path.is_file() {
+        return Err(anyhow!("Audio file missing: {}", path.display()));
+    }
+    if dry_run {
+        return Ok(format!(
+            "[dry-run] Would update {} with {} tag(s).",
+            path.display(),
+            tags.len()
+        ));
+    }
+
+    let backup = create_timestamped_backup(&path, Some("edit-tags"))?
+        .ok_or_else(|| anyhow!("Could not create backup for {}", path.display()))?;
+    if let Err(err) = write_audio_tags(&path, tags) {
+        restore_backups(&[(path.clone(), backup)]);
+        return Err(err);
+    }
+    Ok(format!(
+        "Updated tags for {}. Backup retained: {}",
+        path.display(),
+        backup.display()
+    ))
+}
+
+fn infer_genre(rel_path: &str, existing_genre: Option<&str>, album: Option<&str>) -> String {
+    if let Some(g) = existing_genre.map(str::trim).filter(|s| !s.is_empty()) {
+        return g.to_string();
+    }
+    let low = rel_path.to_ascii_lowercase();
+    let alb = album.unwrap_or("").to_ascii_lowercase();
+    if low.contains("acoustic covers") || alb == "cover song" {
+        return "Acoustic Cover".to_string();
+    }
+    if [
+        "cosmere",
+        "kaladin",
+        "stormlight",
+        "mistborn",
+        "hedwig",
+        "imperial march",
+        "daredevil",
+        "test drive",
+    ]
+    .iter()
+    .any(|k| low.contains(k) || alb.contains(k))
+    {
+        return "Soundtrack".to_string();
+    }
+    if ["shangri-la", "zoltraak", "slime", "lumos"]
+        .iter()
+        .any(|k| low.contains(k))
+    {
+        return "Anime".to_string();
+    }
+    if [
+        "one direction",
+        "midnight memories",
+        "girl of your dreams",
+        "rasputin",
+        "never gonna give you up",
+    ]
+    .iter()
+    .any(|k| low.contains(k) || alb.contains(k))
+    {
+        return "Pop".to_string();
+    }
+    "Music".to_string()
+}
+
+pub fn backfill_tags(audio_dir: &Path, archive_json: &Path, dry_run: bool) -> Result<String> {
+    if !audio_dir.is_dir() {
+        return Ok(format!("Audio directory not found: {}", audio_dir.display()));
+    }
+
+    let mut url_by_file: HashMap<PathBuf, String> = HashMap::new();
+    if archive_json.is_file() {
+        if let Ok(raw) = fs::read_to_string(archive_json) {
+            if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
+                if let Some(entries) = doc.get("entries").and_then(|v| v.as_object()) {
+                    for entry in entries.values() {
+                        let Some(url) = entry.get("webpage_url").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        if let Some(pf) = entry.get("primary_file").and_then(|v| v.as_str()) {
+                            url_by_file.insert(expand_tilde(pf), url.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    collect_audio_files(audio_dir, &mut files);
+    files.sort();
+
+    let mut updated = 0usize;
+    let mut skipped = 0usize;
+
+    for fp in files {
+        let Ok(tagged) = lofty::read_from_path(&fp) else {
+            skipped += 1;
+            continue;
+        };
+        let tag = tagged.primary_tag();
+        let existing_genre = tag.and_then(|t| t.genre()).map(|s| s.to_string());
+        let existing_comment = tag.and_then(|t| t.comment()).map(|s| s.to_string());
+        let album = tag.and_then(|t| t.album()).map(|s| s.to_string());
+
+        let rel = fp
+            .strip_prefix(audio_dir)
+            .unwrap_or(&fp)
+            .to_string_lossy()
+            .to_string();
+        let mut updates = Map::new();
+        if existing_genre
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            updates.insert(
+                "genre".to_string(),
+                Value::String(infer_genre(
+                    &rel,
+                    existing_genre.as_deref(),
+                    album.as_deref(),
+                )),
+            );
+        }
+        if existing_comment
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            if let Some(url) = url_by_file.get(&fp) {
+                updates.insert("comment".to_string(), Value::String(url.clone()));
+            }
+        }
+        if updates.is_empty() {
+            skipped += 1;
+            continue;
+        }
+        if dry_run {
+            updated += 1;
+            continue;
+        }
+        let backup = create_timestamped_backup(&fp, Some("backfill-tags"))?;
+        if let Err(err) = write_audio_tags(&fp, &updates) {
+            if let Some(bak) = backup {
+                restore_backups(&[(fp.clone(), bak)]);
+            }
+            return Err(err);
+        }
+        updated += 1;
+    }
+
+    let prefix = if dry_run { "[dry-run] " } else { "" };
+    Ok(format!(
+        "{prefix}Backfill complete: updated={updated}, skipped={skipped}."
+    ))
+}
+
+fn collect_audio_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.file_name().and_then(|n| n.to_str()) == Some(BACKUP_DIR_NAME) {
+                continue;
+            }
+            collect_audio_files(&path, out);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if matches!(ext.to_ascii_lowercase().as_str(), "mp3" | "m4a" | "opus") {
+                out.push(path);
+            }
+        }
+    }
+}

@@ -5,9 +5,9 @@ use anyhow::Result;
 use serde::Deserialize;
 use tokio::fs;
 
+use super::backup::BACKUP_DIR_NAME;
+use super::ops;
 use super::{BackupEntry, DeletedItem, DoctorInfo, HistoryItem};
-
-const BACKUP_DIR_NAME: &str = ".pyytdl_backups";
 
 #[derive(Debug, Clone)]
 pub struct NativeRustBackend {
@@ -176,6 +176,33 @@ impl NativeRustBackend {
         })
         .await?;
         Ok(out)
+    }
+
+    pub async fn run_repair(&self, dry_run: bool) -> Result<String> {
+        let archive = self.archive_json.clone();
+        tokio::task::spawn_blocking(move || ops::repair_history(&archive, dry_run)).await?
+    }
+
+    pub async fn run_prune(&self, min_kb: Option<u64>, dry_run: bool) -> Result<String> {
+        let archive = self.archive_json.clone();
+        tokio::task::spawn_blocking(move || ops::prune_history(&archive, min_kb, dry_run)).await?
+    }
+
+    pub async fn run_backfill(&self, dry_run: bool) -> Result<String> {
+        let audio_dir = self.audio_dir.clone();
+        let archive = self.archive_json.clone();
+        tokio::task::spawn_blocking(move || ops::backfill_tags(&audio_dir, &archive, dry_run)).await?
+    }
+
+    pub async fn run_edit(
+        &self,
+        video_id: String,
+        tags: serde_json::Map<String, serde_json::Value>,
+        dry_run: bool,
+    ) -> Result<String> {
+        let archive = self.archive_json.clone();
+        tokio::task::spawn_blocking(move || ops::edit_entry_tags(&archive, &video_id, &tags, dry_run))
+            .await?
     }
 }
 

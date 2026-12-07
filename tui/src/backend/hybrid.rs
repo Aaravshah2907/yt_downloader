@@ -79,7 +79,32 @@ impl BackendClient for HybridBackend {
     }
 
     async fn run_maintenance(&self, operation: &str, payload: Value) -> Result<String> {
-        self.python.run_maintenance(operation, payload).await
+        let dry_run = payload
+            .get("dry_run")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        match operation {
+            "repair" => self.native.run_repair(dry_run).await,
+            "prune" => {
+                let min_kb = payload.get("prune_min_kb").and_then(|v| v.as_u64());
+                self.native.run_prune(min_kb, dry_run).await
+            }
+            "backfill" => self.native.run_backfill(dry_run).await,
+            "edit" => {
+                let video_id = payload
+                    .get("video_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let tags = payload
+                    .get("tags")
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                self.native.run_edit(video_id, tags, dry_run).await
+            }
+            _ => self.python.run_maintenance(operation, payload).await,
+        }
     }
 
     async fn answer_prompt(&self, answer: &str) -> Result<()> {
