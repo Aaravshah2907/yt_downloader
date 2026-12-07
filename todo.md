@@ -9,7 +9,7 @@
   - Persist `YT_AUDIO_FORMAT`, `YT_AUDIO_QUALITY`, `YT_VIDEO_FORMAT`, and `YT_VIDEO_QUALITY` in `~/.config/pyytdl/env` so `ruytdl` CLI, Web GUI, and TUI share the same defaults.
 - [ ] **1.2 Shared `env` preferences & unified precedence (`CLI > config.json > env > defaults`)**
   - Add `YT_COOKIES_FROM_BROWSER`, `YT_COOKIES_FILE`, `YT_PO_TOKEN`, `YT_AUTO_PO_TOKEN`, `YT_BACKUP_KEEP`, `YT_NO_ALERTS`, and `YT_AUTO_SYNC_LYRICS` to `~/.config/pyytdl/env` and `CONFIG_FIELDS`.
-  - Wire `ruytdl` CLI, Web GUI, and TUI to load shared defaults from `~/.config/pyytdl/env` with deterministic precedence (`CLI flags > config.json > env > built-in defaults`).
+  - Ensure `ruytdl` CLI (all download, maintenance, backup, doctor, and web subcommands) uses prefs from `config.json` and `~/.config/pyytdl/env` whenever flags are omitted — including output/library/lyrics/playlist locations, audio/video format & quality, compact mode, cookies/PO token, `--keep N`, dry-run/no-alerts, backend, and theme — following `CLI flags > config.json > env > built-in defaults`.
 - [ ] **1.3 TUI user preferences (`~/.config/pyytdl-tui/config.json`)**
   - Add `auto_paste_clipboard` (toggle clipboard auto-fill on launch), `show_cover_art` (persist `[a]` cover-art preview state), `library_sort` (`newest`/`title`/`artist`), and `default_hard_delete` to `TuiConfig`, `AppState`, and `CONFIG_FIELDS`.
 - [ ] **1.4 Settings UX, directory validation & hot-reload**
