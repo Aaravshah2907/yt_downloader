@@ -58,6 +58,8 @@ struct Cli {
     #[arg(long)]
     dry_run: bool,
     #[arg(long)]
+    force: bool,
+    #[arg(long)]
     quiet: bool,
     #[arg(long)]
     verbose: bool,
@@ -385,7 +387,14 @@ async fn main() -> Result<()> {
     if cli.backfill_covers {
         println!(
             "{}",
-            backfill_covers(&native.audio_dir, &native.archive_json, cli.dry_run, logger).await?
+            backfill_covers(
+                &native.audio_dir,
+                &native.archive_json,
+                cli.dry_run,
+                cli.force,
+                logger
+            )
+            .await?
         );
         return Ok(());
     }

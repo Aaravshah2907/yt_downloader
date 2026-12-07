@@ -1941,8 +1941,10 @@ mod tests {
                 let summary = ops::probe_track_summary(&opus_path).unwrap();
                 assert!(summary.contains("Cover:   Embedded"), "{summary}");
 
-                let bf = download::backfill_covers(&base, &archive, true, logger.clone()).await.unwrap();
+                let bf = download::backfill_covers(&base, &archive, true, false, logger.clone()).await.unwrap();
                 assert!(bf.contains("Would fetch & embed cover art for 0 of 1"));
+                let bf_force = download::backfill_covers(&base, &archive, true, true, logger.clone()).await.unwrap();
+                assert!(bf_force.contains("Would fetch & embed cover art for 1 of 1"));
 
                 let rd = download::redownload_all(
                     &archive,

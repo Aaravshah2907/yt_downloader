@@ -667,6 +667,7 @@ pub async fn backfill_covers(
     audio_dir: &Path,
     archive_json: &Path,
     dry_run: bool,
+    force: bool,
     logger: Arc<TuiLogger>,
 ) -> Result<String> {
     if !audio_dir.is_dir() {
@@ -700,7 +701,7 @@ pub async fn backfill_covers(
     let mut missing = Vec::new();
     let total_audio = all_files.len();
     for p in all_files {
-        if super::ops::extract_cover_art_bytes(&p, "audio").is_none() {
+        if force || super::ops::extract_cover_art_bytes(&p, "audio").is_none() {
             let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
             let mut url = url_by_file.get(&canon).cloned();
             if url.is_none() {

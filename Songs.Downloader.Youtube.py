@@ -3845,6 +3845,7 @@ def parse_args(args=None):
     parser.add_argument('--no-musicbrainz', action='store_true', help='Skip online MusicBrainz lookup and use local regex metadata rules only')
     parser.add_argument('--no-alerts', dest='no_alerts', action='store_true', help='Suppress alert notifications on completion/failure (also suppressed by --quiet)')
     parser.add_argument('--dry-run', action='store_true', help='Preview supported downloads, maintenance, metadata, conversion, and deletion operations without applying changes')
+    parser.add_argument('--force', action='store_true', help='Force overwrite (e.g. re-download all cover art with --backfill-covers)')
     verbosity_group = parser.add_mutually_exclusive_group()
     verbosity_group.add_argument('--quiet', action='store_true', help='Reduce console output to errors only')
     verbosity_group.add_argument('--verbose', action='store_true', help='Enable detailed verbose yt-dlp logging output')
@@ -4405,6 +4406,8 @@ def main(argv=None):
         cmd = [script_file] + ([target] if target else [])
         if getattr(args, 'dry_run', False):
             cmd.append('--dry-run')
+        if getattr(args, 'force', False):
+            cmd.append('--force')
         res = subprocess.run(cmd)
         return res.returncode
     if getattr(args, 'backfill_tags', False):
@@ -4412,6 +4415,8 @@ def main(argv=None):
         cmd = [sys.executable, script_file]
         if getattr(args, 'dry_run', False):
             cmd.append('--dry-run')
+        if getattr(args, 'force', False):
+            cmd.append('--force')
         res = subprocess.run(cmd)
         return res.returncode
     if getattr(args, 'backfill_covers', False) or getattr(args, 'redownload_all', False) or getattr(args, 'track_untracked', False):
@@ -4426,6 +4431,8 @@ def main(argv=None):
         cmd = [ruytdl_bin, flag]
         if getattr(args, 'dry_run', False):
             cmd.append('--dry-run')
+        if getattr(args, 'force', False):
+            cmd.append('--force')
         return subprocess.run(cmd).returncode
     if getattr(args, 'redownload', False):
         opts = {}
@@ -4511,6 +4518,8 @@ def main(argv=None):
         cmd = [sys.executable, script_file, '--to-opus']
         if getattr(args, 'dry_run', False):
             cmd.append('--dry-run')
+        if getattr(args, 'force', False):
+            cmd.append('--force')
         res = subprocess.run(cmd)
         if res.returncode == 0 and not getattr(args, 'dry_run', False):
             ensure_history_paths_repaired()
@@ -4520,6 +4529,8 @@ def main(argv=None):
         cmd = [sys.executable, script_file, '--repair-history']
         if getattr(args, 'dry_run', False):
             cmd.append('--dry-run')
+        if getattr(args, 'force', False):
+            cmd.append('--force')
         res = subprocess.run(cmd)
         if res.returncode == 0 and not getattr(args, 'dry_run', False):
             ensure_history_paths_repaired()
@@ -4529,6 +4540,8 @@ def main(argv=None):
         cmd = [sys.executable, script_file]
         if getattr(args, 'dry_run', False):
             cmd.append('--dry-run')
+        if getattr(args, 'force', False):
+            cmd.append('--force')
         res = subprocess.run(cmd)
         return res.returncode
     if getattr(args, 'doctor', False):
