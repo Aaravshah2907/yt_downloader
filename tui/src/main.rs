@@ -170,25 +170,41 @@ fn find_duplicate_in_history<'a>(app: &'a AppState, url: &str) -> Option<&'a His
 fn update_library_inspector(app: &mut AppState) {
     let Some(item) = app.selected_history_item() else {
         app.library_inspector = None;
+        app.cover_art_cache = None;
         return;
     };
     let vid = item.video_id.clone();
-    if app
+    let pf = item.primary_file.clone();
+    let kind = item.media_kind.clone();
+
+    if !app
         .library_inspector
         .as_ref()
         .map(|(cached, _)| cached == &vid)
         .unwrap_or(false)
     {
-        return;
+        let summary = if kind == "audio" {
+            pf.as_deref()
+                .and_then(|p| backend::ops::probe_track_summary(std::path::Path::new(p)))
+        } else {
+            None
+        };
+        app.library_inspector = summary.map(|s| (vid.clone(), s));
     }
-    let summary = if item.media_kind == "audio" {
-        item.primary_file
+
+    if app.show_cover_art
+        && !app
+            .cover_art_cache
+            .as_ref()
+            .map(|(cached, _)| cached == &vid)
+            .unwrap_or(false)
+    {
+        let lines = pf
             .as_deref()
-            .and_then(|p| backend::ops::probe_track_summary(std::path::Path::new(p)))
-    } else {
-        None
-    };
-    app.library_inspector = summary.map(|s| (vid, s));
+            .and_then(|p| backend::ops::extract_cover_art_bytes(std::path::Path::new(p), &kind))
+            .and_then(|bytes| backend::ops::render_halfblock_art(&bytes, 44, 22));
+        app.cover_art_cache = lines.map(|l| (vid, l));
+    }
 }
 
 fn target_library_ids(app: &AppState) -> Vec<String> {
@@ -664,6 +680,10 @@ fn handle_library_key(
         KeyCode::Char('A') if !app.show_deleted => {
             app.library_marked.clear();
             app.banner = Some("Cleared library marks".to_string());
+        }
+        KeyCode::Char('a') if !app.show_deleted => {
+            app.show_cover_art = !app.show_cover_art;
+            update_library_inspector(app);
         }
         KeyCode::Char('/') => {
             app.searching_library = true;
@@ -1838,6 +1858,20 @@ mod tests {
             path: "/tmp/.pyytdl_backups/a.bak".into(),
             name: "a.bak".into(),
         });
+        terminal.draw(|f| ui::render(f, &app)).unwrap();
+
+        // Cover art half-block rendering test
+        app.modal = None;
+        app.tab = Tab::Library;
+        app.show_cover_art = true;
+        let mut png_buf = std::io::Cursor::new(Vec::new());
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([0, 229, 255]));
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut png_buf, image::ImageFormat::Png)
+            .unwrap();
+        let art_lines = backend::ops::render_halfblock_art(&png_buf.into_inner(), 20, 10).unwrap();
+        assert_eq!(art_lines.len(), 10);
+        app.cover_art_cache = Some(("abc123".into(), art_lines));
         terminal.draw(|f| ui::render(f, &app)).unwrap();
 
         let _ = std::fs::remove_dir_all(&base);

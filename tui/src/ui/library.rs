@@ -94,7 +94,36 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         frame.render_stateful_widget(list, left_chunks[1], &mut state);
     }
 
-    // Right: Details & Actions
+    // Right: Details & Actions (or Cover Art Preview when [a] toggled)
+    if app.show_cover_art && !app.show_deleted {
+        if let Some(item) = app.selected_history_item() {
+            if let Some((_, lines)) = app
+                .cover_art_cache
+                .as_ref()
+                .filter(|(vid, _)| vid == &item.video_id)
+            {
+                let art_block = Block::default()
+                    .title(format!(" Cover Art: {}  [a] Track Info ", item.title))
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(t.border_focus))
+                    .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
+                frame.render_widget(Paragraph::new(lines.clone()).block(art_block), cols[1]);
+                return;
+            }
+        }
+        let empty_art = "No embedded cover art or poster found.\n\nPress [c] to fetch cover art, or [a] to return to Track Info.";
+        let art_block = Block::default()
+            .title(" Cover Art  [a] Track Info ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(t.border))
+            .style(Style::default().bg(t.bg_surface).fg(t.text_muted));
+        frame.render_widget(
+            Paragraph::new(empty_art).wrap(Wrap { trim: false }).block(art_block),
+            cols[1],
+        );
+        return;
+    }
+
     let detail_text = if app.show_deleted {
         if let Some(d) = app.deleted.get(app.library_selected) {
             format!(
@@ -117,7 +146,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
             .map(|(_, info)| format!("\n{info}\n"))
             .unwrap_or_default();
         format!(
-            "Title:   {}\nID:      {}\nKind:    {}\nStatus:  {}\nDate:    {}\nURL:     {}\nPath:    {}{}\n\nActions (applies to {}):\n  [r] Redownload (--redownload)\n  [s] Subtitles (--download-subs)\n  [c] Cover Art (--redownload-cover)\n  [e] Edit Tags (multi-field)\n  [o] Reveal in Finder\n  [P] Play / Queue in mpc\n  [d] Delete (--delete)\n  [t] Toggle Deleted History\n  [R] Refresh List",
+            "Title:   {}\nID:      {}\nKind:    {}\nStatus:  {}\nDate:    {}\nURL:     {}\nPath:    {}{}\n\nActions (applies to {}):\n  [a] Toggle Cover Art\n  [r] Redownload (--redownload)\n  [s] Subtitles (--download-subs)\n  [c] Cover Art (--redownload-cover)\n  [e] Edit Tags (multi-field)\n  [o] Reveal in Finder\n  [P] Play / Queue in mpc\n  [d] Delete (--delete)\n  [t] Toggle Deleted History\n  [R] Refresh List",
             item.title,
             item.video_id,
             item.media_kind,
@@ -137,7 +166,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
     };
 
     let detail_block = Block::default()
-        .title(" Entry Details & Actions ")
+        .title(" Entry Details & Actions  [a] Cover Art ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.border))
         .style(Style::default().bg(t.bg_surface).fg(t.text_primary));

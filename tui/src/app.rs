@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use ratatui::text::Line;
+
 use crate::backend::{
     BackupEntry, DeletedItem, DoctorInfo, DownloadRequest, HistoryItem, TaskStatus, TaskSummary,
 };
@@ -268,6 +270,8 @@ pub struct AppState {
     pub library_selected: usize,
     pub library_marked: HashSet<String>,
     pub library_inspector: Option<(String, String)>,
+    pub show_cover_art: bool,
+    pub cover_art_cache: Option<(String, Vec<Line<'static>>)>,
 
     pub maintenance_selected: usize,
     pub maintenance_dry_run: bool,
@@ -305,6 +309,8 @@ impl AppState {
             library_selected: 0,
             library_marked: HashSet::new(),
             library_inspector: None,
+            show_cover_art: false,
+            cover_art_cache: None,
             maintenance_selected: 0,
             maintenance_dry_run: true,
             maintenance_output: None,
