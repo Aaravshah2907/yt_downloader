@@ -97,6 +97,15 @@ impl LibraryFilter {
             Self::Missing => "missing",
         }
     }
+
+    pub fn from_label(label: &str) -> Self {
+        match label.trim().to_ascii_lowercase().as_str() {
+            "audio" => Self::Audio,
+            "video" => Self::Video,
+            "missing" => Self::Missing,
+            _ => Self::All,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

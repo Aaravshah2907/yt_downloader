@@ -51,8 +51,8 @@ struct Cli {
     theme: Option<String>,
 
     /// Backend mode: rust (standalone), hybrid (Rust + Python fallback), or python (full Python API)
-    #[arg(long, default_value = "hybrid")]
-    backend: String,
+    #[arg(long)]
+    backend: Option<String>,
 }
 
 enum BgEvent {
@@ -84,8 +84,13 @@ async fn main() -> Result<()> {
         logger.err_path.display().to_string(),
     );
 
+    let backend_mode = cli
+        .backend
+        .clone()
+        .unwrap_or_else(|| saved_cfg.default_backend.clone());
+
     let mut python_child: Option<Arc<PythonBackend>> = None;
-    let backend: Arc<dyn BackendClient> = if cli.backend.eq_ignore_ascii_case("rust") {
+    let backend: Arc<dyn BackendClient> = if backend_mode.eq_ignore_ascii_case("rust") {
         Arc::new(NativeRustBackend::from_default_dirs(logger.clone()))
     } else {
         let py = if let Some(url) = &cli.url {
@@ -95,7 +100,7 @@ async fn main() -> Result<()> {
             Arc::new(PythonBackend::spawn(&script, &cli.python, logger.clone()).await?)
         };
         python_child = Some(py.clone());
-        if cli.backend.eq_ignore_ascii_case("python") {
+        if backend_mode.eq_ignore_ascii_case("python") {
             py
         } else {
             Arc::new(HybridBackend::new(
@@ -111,7 +116,7 @@ async fn main() -> Result<()> {
     execute!(stdout, EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let res = run_app(&mut terminal, backend, theme_id, saved_cfg.maintenance_dry_run, log_paths, cfg_path).await;
+    let res = run_app(&mut terminal, backend, theme_id, &saved_cfg, &backend_mode, log_paths, cfg_path).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -140,12 +145,13 @@ async fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     backend: Arc<dyn BackendClient>,
     theme_id: ThemeId,
-    initial_dry_run: bool,
+    saved_cfg: &config::TuiConfig,
+    backend_mode: &str,
     log_paths: (String, String),
     cfg_path: PathBuf,
 ) -> Result<()> {
     let mut app = AppState::new(theme_id, backend.backend_label().to_string());
-    app.maintenance_dry_run = initial_dry_run;
+    saved_cfg.apply_to_app(&mut app);
     app.log_paths = log_paths.clone();
     app.log_tail = read_log_tail(&log_paths.0, &log_paths.1);
     let (tx, mut rx) = mpsc::unbounded_channel::<BgEvent>();
@@ -177,17 +183,11 @@ async fn run_app(
             }
             Some(Ok(Event::Key(key))) = events.next() => {
                 if key.kind == KeyEventKind::Press {
-                    let prev_theme = app.theme.id;
-                    let prev_dry = app.maintenance_dry_run;
+                    let before = config::TuiConfig::from_app(&app, backend_mode);
                     handle_key(&mut app, key, &backend, &tx);
-                    if app.theme.id != prev_theme || app.maintenance_dry_run != prev_dry {
-                        config::save_config(
-                            &cfg_path,
-                            &config::TuiConfig {
-                                theme: app.theme.id,
-                                maintenance_dry_run: app.maintenance_dry_run,
-                            },
-                        );
+                    let after = config::TuiConfig::from_app(&app, backend_mode);
+                    if after != before {
+                        config::save_config(&cfg_path, &after);
                     }
                 }
             }
@@ -1268,11 +1268,28 @@ mod tests {
         let cfg = config::TuiConfig {
             theme: ThemeId::Cosmere,
             maintenance_dry_run: false,
+            default_backend: "rust".into(),
+            download_media_type: "video".into(),
+            download_codec: "mp3".into(),
+            download_quality: "720p".into(),
+            download_compact: false,
+            download_output_dir: "/tmp/out".into(),
+            download_auto_po_token: true,
+            download_no_musicbrainz: true,
+            download_dry_run: true,
+            library_filter: "audio".into(),
         };
         config::save_config(&cfg_file, &cfg);
         let loaded = config::load_config(&cfg_file);
-        assert_eq!(loaded.theme, ThemeId::Cosmere);
-        assert!(!loaded.maintenance_dry_run);
+        assert_eq!(loaded, cfg);
+
+        // Legacy 2-field config upgrades cleanly with defaults
+        let legacy_file = base.join("legacy.json");
+        std::fs::write(&legacy_file, r#"{"theme":"nord","maintenance_dry_run":false}"#).unwrap();
+        let legacy = config::load_config(&legacy_file);
+        assert_eq!(legacy.theme, ThemeId::Nord);
+        assert_eq!(legacy.default_backend, "hybrid");
+        assert_eq!(legacy.download_codec, "opus");
 
         let song = base.join("track.opus");
         std::fs::write(&song, b"original").unwrap();
