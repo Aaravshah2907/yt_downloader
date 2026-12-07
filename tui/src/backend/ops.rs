@@ -185,6 +185,33 @@ pub fn prune_history(archive_json: &Path, min_kb: Option<u64>, dry_run: bool) ->
     ))
 }
 
+pub fn render_cli_progress(label: &str, current: usize, total: usize, detail: &str) {
+    use std::io::{IsTerminal, Write};
+    if total == 0 {
+        return;
+    }
+    let width = 24usize;
+    let ratio = (current as f64 / total as f64).clamp(0.0, 1.0);
+    let filled = (width as f64 * ratio).round() as usize;
+    let bar = format!(
+        "{}{}",
+        "█".repeat(filled),
+        "░".repeat(width.saturating_sub(filled))
+    );
+    let pct = (ratio * 100.0).round() as usize;
+    let short: String = detail.chars().take(32).collect();
+    let line = format!("{label}: [{bar}] {current}/{total} ({pct:3}%) | {short}");
+    if std::io::stdout().is_terminal() {
+        print!("\r\x1b[K{line}");
+        let _ = std::io::stdout().flush();
+        if current >= total {
+            println!();
+        }
+    } else {
+        println!("{line}");
+    }
+}
+
 pub fn send_alert_notification(message: &str, no_alerts: bool) {
     if no_alerts || std::env::var("YTDL_NO_ALERTS").as_deref() == Ok("1") {
         return;
@@ -483,8 +510,16 @@ pub fn backfill_tags(audio_dir: &Path, archive_json: &Path, dry_run: bool) -> Re
 
     let mut updated = 0usize;
     let mut skipped = 0usize;
+    let total = files.len();
 
-    for fp in files {
+    for (idx, fp) in files.into_iter().enumerate() {
+        let name = fp
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !dry_run {
+            render_cli_progress("Backfill Tags", idx + 1, total, &name);
+        }
         let Ok(tagged) = lofty::read_from_path(&fp) else {
             skipped += 1;
             continue;

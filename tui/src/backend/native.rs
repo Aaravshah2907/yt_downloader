@@ -354,7 +354,13 @@ impl BackendClient for NativeRustBackend {
             "optimize" => self.run_optimize(dry_run, self.logger.clone()).await,
             "review" => review::review_metadata(&self.audio_dir, dry_run, false).await,
             "backfill-covers" => {
-                download::backfill_covers(&self.archive_json, dry_run, self.logger.clone()).await
+                download::backfill_covers(
+                    &self.audio_dir,
+                    &self.archive_json,
+                    dry_run,
+                    self.logger.clone(),
+                )
+                .await
             }
             "redownload-all" => {
                 download::redownload_all(

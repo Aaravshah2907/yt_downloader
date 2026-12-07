@@ -383,7 +383,7 @@ async fn main() -> Result<()> {
     if cli.backfill_covers {
         println!(
             "{}",
-            backfill_covers(&native.archive_json, cli.dry_run, logger).await?
+            backfill_covers(&native.audio_dir, &native.archive_json, cli.dry_run, logger).await?
         );
         return Ok(());
     }

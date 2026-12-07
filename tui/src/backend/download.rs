@@ -661,47 +661,78 @@ pub fn embed_cover_art_bytes(audio_path: &Path, bytes: Vec<u8>) -> Result<()> {
 }
 
 pub async fn backfill_covers(
+    audio_dir: &Path,
     archive_json: &Path,
     dry_run: bool,
     logger: Arc<TuiLogger>,
 ) -> Result<String> {
-    if !archive_json.is_file() {
-        return Ok(format!("Archive not found: {}", archive_json.display()));
+    if !audio_dir.is_dir() {
+        return Ok(format!("Audio directory not found: {}", audio_dir.display()));
     }
-    let raw = fs::read_to_string(archive_json)?;
-    let doc: Value = serde_json::from_str(&raw)?;
-    let Some(entries) = doc.get("entries").and_then(|v| v.as_object()) else {
-        return Ok("No entries found in download_history.json.".to_string());
-    };
+
+    let mut url_by_file: std::collections::HashMap<PathBuf, String> =
+        std::collections::HashMap::new();
+    if archive_json.is_file() {
+        if let Ok(raw) = fs::read_to_string(archive_json) {
+            if let Ok(doc) = serde_json::from_str::<Value>(&raw) {
+                if let Some(entries) = doc.get("entries").and_then(|v| v.as_object()) {
+                    for entry in entries.values() {
+                        let Some(url) = entry.get("webpage_url").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        if let Some(pf) = entry.get("primary_file").and_then(|v| v.as_str()) {
+                            let p = PathBuf::from(pf);
+                            url_by_file.insert(p.canonicalize().unwrap_or(p), url.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut all_files = Vec::new();
+    super::ops::collect_audio_files(audio_dir, &mut all_files);
+    all_files.sort();
 
     let mut missing = Vec::new();
-    let mut total_audio = 0usize;
-    for (vid, entry) in entries {
-        if entry.get("media_kind").and_then(|v| v.as_str()) != Some("audio") {
-            continue;
-        }
-        let Some(pf) = entry.get("primary_file").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let p = PathBuf::from(pf);
-        if !p.is_file() {
-            continue;
-        }
-        total_audio += 1;
-        if super::ops::extract_cover_art_bytes(&p, "audio").is_none()
-            && entry
-                .get("webpage_url")
-                .and_then(|v| v.as_str())
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false)
-        {
-            missing.push(vid.clone());
+    let total_audio = all_files.len();
+    for p in all_files {
+        if super::ops::extract_cover_art_bytes(&p, "audio").is_none() {
+            let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
+            let mut url = url_by_file.get(&canon).cloned();
+            if url.is_none() {
+                if let Ok(tagged) = lofty::read_from_path(&p) {
+                    use lofty::prelude::Accessor;
+                    if let Some(tag) = tagged.primary_tag() {
+                        if let Some(c) = tag.comment() {
+                            if c.starts_with("http://") || c.starts_with("https://") {
+                                url = Some(c.to_string());
+                            }
+                        }
+                        if url.is_none() {
+                            let title = tag.title().unwrap_or_default().to_string();
+                            let artist = tag.artist().unwrap_or_default().to_string();
+                            if !title.is_empty() {
+                                url = Some(format!("ytsearch1:{artist} {title}"));
+                            }
+                        }
+                    }
+                }
+            }
+            let target = url.unwrap_or_else(|| {
+                let stem = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                format!("ytsearch1:{stem}")
+            });
+            missing.push((p, target));
         }
     }
 
     if dry_run {
         return Ok(format!(
-            "[dry-run] Would fetch & embed cover art for {} of {} tracked audio track(s).",
+            "[dry-run] Would fetch & embed cover art for {} of {} audio file(s) on disk.",
             missing.len(),
             total_audio
         ));
@@ -709,11 +740,17 @@ pub async fn backfill_covers(
 
     let mut updated = 0usize;
     let mut failed = 0usize;
-    for vid in &missing {
-        match refresh_artwork(archive_json, vid, None, logger.clone()).await {
+    let total_missing = missing.len();
+    for (idx, (path, target_url)) in missing.into_iter().enumerate() {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        super::ops::render_cli_progress("Backfill Covers", idx + 1, total_missing, &name);
+        match fetch_and_embed_cover_for_file(&path, &target_url, logger.clone()).await {
             Ok(_) => updated += 1,
             Err(e) => {
-                logger.log_err("backfill-covers", &format!("{vid}: {e}"));
+                logger.log_err("backfill-covers", &format!("{}: {e}", path.display()));
                 failed += 1;
             }
         }
@@ -726,8 +763,71 @@ pub async fn backfill_covers(
 
     Ok(format!(
         "Cover art backfill complete: updated={updated}, failed={failed}, already_had={}.",
-        total_audio.saturating_sub(missing.len())
+        total_audio.saturating_sub(total_missing)
     ))
+}
+
+async fn fetch_and_embed_cover_for_file(
+    media_path: &Path,
+    target_url: &str,
+    logger: Arc<TuiLogger>,
+) -> Result<()> {
+    let _ = create_timestamped_backup(media_path, Some("backfill-covers"))?;
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "pyytdl_bf_{}_{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    fs::create_dir_all(&tmp_dir)?;
+    let cover_jpg = tmp_dir.join("cover.jpg");
+
+    let res: Result<()> = async {
+        let out = Command::new("yt-dlp")
+            .args(["--skip-download", "--write-thumbnail", "--no-warnings", "-o"])
+            .arg(tmp_dir.join("thumb.%(ext)s"))
+            .arg(target_url)
+            .output()
+            .await?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).to_string();
+            logger.log_err("backfill-covers", &err);
+            return Err(anyhow!("yt-dlp thumbnail fetch failed: {err}"));
+        }
+        let raw_thumb = fs::read_dir(&tmp_dir)?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.starts_with("thumb."))
+                        .unwrap_or(false)
+            })
+            .ok_or_else(|| anyhow!("yt-dlp did not produce a thumbnail file"))?;
+        let crop = Command::new("ffmpeg")
+            .args(["-y", "-i"])
+            .arg(&raw_thumb)
+            .args([
+                "-vf",
+                "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'",
+                "-q:v",
+                "2",
+            ])
+            .arg(&cover_jpg)
+            .output()
+            .await?;
+        if !crop.status.success() {
+            let err = String::from_utf8_lossy(&crop.stderr).to_string();
+            return Err(anyhow!("ffmpeg crop failed: {err}"));
+        }
+        let bytes = fs::read(&cover_jpg)?;
+        embed_cover_art_bytes(media_path, bytes)?;
+        Ok(())
+    }
+    .await;
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+    res
 }
 
 pub async fn redownload_all(
