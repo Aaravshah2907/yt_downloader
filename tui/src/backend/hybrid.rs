@@ -78,7 +78,7 @@ impl BackendClient for HybridBackend {
     }
 
     async fn start_artwork(&self, video_id: &str, timestamp: Option<&str>) -> Result<String> {
-        self.python.start_artwork(video_id, timestamp).await
+        self.native.start_artwork(video_id, timestamp).await
     }
 
     async fn delete_entry(&self, video_id: &str, delete_files: bool) -> Result<String> {

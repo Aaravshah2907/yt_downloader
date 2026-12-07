@@ -560,6 +560,8 @@ pub async fn refresh_artwork(
     let url = entry
         .get("webpage_url")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string);
     let media_kind = entry
         .get("media_kind")
@@ -591,7 +593,7 @@ pub async fn refresh_artwork(
                 return Err(anyhow!("ffmpeg frame capture failed: {err}"));
             }
         } else {
-            let src_url = url.ok_or_else(|| anyhow!("No webpage_url recorded for {video_id}"))?;
+            let src_url = resolve_cover_target_url(&media_path, url);
             let out = Command::new("yt-dlp")
                 .args(["--skip-download", "--write-thumbnail", "--no-warnings", "-o"])
                 .arg(tmp_dir.join("thumb.%(ext)s"))
@@ -663,6 +665,33 @@ pub fn embed_cover_art_bytes(audio_path: &Path, bytes: Vec<u8>) -> Result<()> {
     Ok(())
 }
 
+fn resolve_cover_target_url(p: &Path, stored_url: Option<String>) -> String {
+    if let Some(u) = stored_url.filter(|s| !s.trim().is_empty()) {
+        return u;
+    }
+    let clean = |s: &str| s.replace('_', " ").replace('⧸', " ").replace('｜', " ");
+    if let Ok(tagged) = lofty::read_from_path(p) {
+        use lofty::prelude::Accessor;
+        if let Some(tag) = tagged.primary_tag() {
+            if let Some(c) = tag.comment() {
+                if c.starts_with("http://") || c.starts_with("https://") {
+                    return c.to_string();
+                }
+            }
+            let title = tag.title().unwrap_or_default().to_string();
+            let artist = tag.artist().unwrap_or_default().to_string();
+            if !title.trim().is_empty() {
+                return format!("ytsearch1:{} {}", clean(&artist), clean(&title));
+            }
+        }
+    }
+    let stem = p
+        .file_stem()
+        .map(|s| clean(&s.to_string_lossy()))
+        .unwrap_or_default();
+    format!("ytsearch1:{stem}")
+}
+
 pub async fn backfill_covers(
     audio_dir: &Path,
     archive_json: &Path,
@@ -703,33 +732,7 @@ pub async fn backfill_covers(
     for p in all_files {
         if force || super::ops::extract_cover_art_bytes(&p, "audio").is_none() {
             let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
-            let mut url = url_by_file.get(&canon).cloned();
-            if url.is_none() {
-                if let Ok(tagged) = lofty::read_from_path(&p) {
-                    use lofty::prelude::Accessor;
-                    if let Some(tag) = tagged.primary_tag() {
-                        if let Some(c) = tag.comment() {
-                            if c.starts_with("http://") || c.starts_with("https://") {
-                                url = Some(c.to_string());
-                            }
-                        }
-                        if url.is_none() {
-                            let title = tag.title().unwrap_or_default().to_string();
-                            let artist = tag.artist().unwrap_or_default().to_string();
-                            if !title.is_empty() {
-                                url = Some(format!("ytsearch1:{artist} {title}"));
-                            }
-                        }
-                    }
-                }
-            }
-            let target = url.unwrap_or_else(|| {
-                let stem = p
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                format!("ytsearch1:{stem}")
-            });
+            let target = resolve_cover_target_url(&p, url_by_file.get(&canon).cloned());
             missing.push((p, target));
         }
     }

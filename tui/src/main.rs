@@ -1256,6 +1256,8 @@ fn handle_modal_key(
                 TextInputAction::ArtworkTimestamp => {
                     let ids = target_library_ids(app);
                     if !ids.is_empty() {
+                        app.cover_art_state = None;
+                        app.library_inspector = None;
                         let ts = input.trim().to_string();
                         let b = backend.clone();
                         let t = tx.clone();
@@ -1274,6 +1276,8 @@ fn handle_modal_key(
                                 last
                             };
                             let _ = t.send(BgEvent::Banner(msg));
+                            let _ = t.send(BgEvent::History(b.fetch_history().await));
+                            let _ = t.send(BgEvent::Backups(b.fetch_backups().await));
                         });
                     }
                 }
