@@ -353,6 +353,22 @@ impl BackendClient for NativeRustBackend {
             "lyrics" => self.run_sync_lyrics(dry_run, self.logger.clone()).await,
             "optimize" => self.run_optimize(dry_run, self.logger.clone()).await,
             "review" => review::review_metadata(&self.audio_dir, dry_run, false).await,
+            "backfill-covers" => {
+                download::backfill_covers(&self.archive_json, dry_run, self.logger.clone()).await
+            }
+            "redownload-all" => {
+                download::redownload_all(
+                    &self.archive_json,
+                    self.audio_dir.clone(),
+                    self.video_dir.clone(),
+                    None,
+                    None,
+                    dry_run,
+                    self.jobs.clone(),
+                    self.logger.clone(),
+                )
+                .await
+            }
             "edit" => {
                 let video_id = payload
                     .get("video_id")

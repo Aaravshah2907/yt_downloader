@@ -611,7 +611,8 @@ pub async fn refresh_artwork(
             .map(|_| format!("Updated video poster at {}", poster.display()))
             .map_err(anyhow::Error::from)
     } else {
-        embed_cover_art_lofty(&media_path, &cover_jpg)
+        let bytes = fs::read(&cover_jpg)?;
+        embed_cover_art_bytes(&media_path, bytes)
             .map(|_| format!("Embedded cover art into {}", media_path.display()))
     };
 
@@ -619,8 +620,7 @@ pub async fn refresh_artwork(
     apply_res
 }
 
-fn embed_cover_art_lofty(audio_path: &Path, cover_jpg: &Path) -> Result<()> {
-    let bytes = fs::read(cover_jpg)?;
+pub fn embed_cover_art_bytes(audio_path: &Path, bytes: Vec<u8>) -> Result<()> {
     let pic = Picture::new_unchecked(
         PictureType::CoverFront,
         Some(MimeType::Jpeg),
@@ -635,6 +635,161 @@ fn embed_cover_art_lofty(audio_path: &Path, cover_jpg: &Path) -> Result<()> {
     }
     tagged.save_to_path(audio_path, WriteOptions::default())?;
     Ok(())
+}
+
+pub async fn backfill_covers(
+    archive_json: &Path,
+    dry_run: bool,
+    logger: Arc<TuiLogger>,
+) -> Result<String> {
+    if !archive_json.is_file() {
+        return Ok(format!("Archive not found: {}", archive_json.display()));
+    }
+    let raw = fs::read_to_string(archive_json)?;
+    let doc: Value = serde_json::from_str(&raw)?;
+    let Some(entries) = doc.get("entries").and_then(|v| v.as_object()) else {
+        return Ok("No entries found in download_history.json.".to_string());
+    };
+
+    let mut missing = Vec::new();
+    let mut total_audio = 0usize;
+    for (vid, entry) in entries {
+        if entry.get("media_kind").and_then(|v| v.as_str()) != Some("audio") {
+            continue;
+        }
+        let Some(pf) = entry.get("primary_file").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let p = PathBuf::from(pf);
+        if !p.is_file() {
+            continue;
+        }
+        total_audio += 1;
+        if super::ops::extract_cover_art_bytes(&p, "audio").is_none()
+            && entry
+                .get("webpage_url")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+        {
+            missing.push(vid.clone());
+        }
+    }
+
+    if dry_run {
+        return Ok(format!(
+            "[dry-run] Would fetch & embed cover art for {} of {} tracked audio track(s).",
+            missing.len(),
+            total_audio
+        ));
+    }
+
+    let mut updated = 0usize;
+    let mut failed = 0usize;
+    for vid in &missing {
+        match refresh_artwork(archive_json, vid, None, logger.clone()).await {
+            Ok(_) => updated += 1,
+            Err(e) => {
+                logger.log_err("backfill-covers", &format!("{vid}: {e}"));
+                failed += 1;
+            }
+        }
+    }
+
+    if updated > 0 {
+        refresh_mpd_database();
+        send_alert_notification(&format!("ruytdl Cover Art Backfilled: {updated} track(s)"), false);
+    }
+
+    Ok(format!(
+        "Cover art backfill complete: updated={updated}, failed={failed}, already_had={}.",
+        total_audio.saturating_sub(missing.len())
+    ))
+}
+
+pub async fn redownload_all(
+    archive_json: &Path,
+    audio_dir: PathBuf,
+    video_dir: PathBuf,
+    codec: Option<String>,
+    quality: Option<String>,
+    dry_run: bool,
+    state: NativeJobState,
+    logger: Arc<TuiLogger>,
+) -> Result<String> {
+    if !archive_json.is_file() {
+        return Ok(format!("Archive not found: {}", archive_json.display()));
+    }
+    let raw = fs::read_to_string(archive_json)?;
+    let doc: Value = serde_json::from_str(&raw)?;
+    let Some(entries) = doc.get("entries").and_then(|v| v.as_object()) else {
+        return Ok("No entries found in download_history.json.".to_string());
+    };
+
+    let targets: Vec<(String, String, String, Option<String>)> = entries
+        .iter()
+        .filter_map(|(vid, entry)| {
+            let url = entry.get("webpage_url").and_then(|v| v.as_str())?.trim().to_string();
+            if url.is_empty() {
+                return None;
+            }
+            let kind = entry
+                .get("media_kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("audio")
+                .to_string();
+            let pf = entry
+                .get("primary_file")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            Some((vid.clone(), url, kind, pf))
+        })
+        .collect();
+
+    if dry_run {
+        return Ok(format!(
+            "[dry-run] Would redownload {} tracked entry(s) (with backups in .pyytdl_backups).",
+            targets.len()
+        ));
+    }
+
+    let total = targets.len();
+    let mut ok_count = 0usize;
+    for (vid, url, kind, pf) in targets {
+        if let Some(p) = &pf {
+            let _ = create_timestamped_backup(Path::new(p), Some("redownload-all"));
+        }
+        let req = DownloadRequest {
+            url,
+            media_type: kind.clone(),
+            playlist: false,
+            channel: false,
+            codec: codec.clone().unwrap_or_else(|| "opus".to_string()),
+            quality: quality.clone().unwrap_or_else(|| {
+                if kind == "video" { "1080p" } else { "320k" }.to_string()
+            }),
+            compact: true,
+            output_dir: pf
+                .as_deref()
+                .and_then(|p| Path::new(p).parent())
+                .map(|d| d.display().to_string()),
+            po_token: None,
+            auto_po_token: false,
+            no_musicbrainz: false,
+            no_alerts: true,
+            dry_run: false,
+        };
+        run_download_job(req, audio_dir.clone(), video_dir.clone(), state.clone(), logger.clone()).await;
+        if state.status.lock().await.status.as_deref() == Some("complete") {
+            ok_count += 1;
+        } else {
+            logger.log_err("redownload-all", &format!("Failed redownload for {vid}"));
+        }
+    }
+
+    refresh_mpd_database();
+    send_alert_notification(&format!("ruytdl Rebuilt Library: {ok_count}/{total}"), false);
+    Ok(format!("Redownloaded {ok_count}/{total} tracked entry(s)."))
 }
 
 pub fn record_downloaded_entry(

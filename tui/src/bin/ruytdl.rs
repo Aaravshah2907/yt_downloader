@@ -9,8 +9,8 @@ use serde_json::json;
 
 use pyytdl_tui::backend::backup::clean_backups;
 use pyytdl_tui::backend::download::{
-    self, delete_entry, download_subtitles, preview_info, refresh_artwork, resolve_entry_id,
-    run_download_job, NativeJobState,
+    self, backfill_covers, delete_entry, download_subtitles, preview_info, redownload_all,
+    refresh_artwork, resolve_entry_id, run_download_job, NativeJobState,
 };
 use pyytdl_tui::backend::logger::TuiLogger;
 use pyytdl_tui::backend::media::{optimize_library, sync_lyrics};
@@ -80,6 +80,10 @@ struct Cli {
     redownload: bool,
     #[arg(long)]
     redownload_cover: bool,
+    #[arg(long)]
+    backfill_covers: bool,
+    #[arg(long)]
+    redownload_all: bool,
     #[arg(long)]
     download_subs: bool,
     #[arg(long)]
@@ -370,6 +374,32 @@ async fn main() -> Result<()> {
                 &vid,
                 cli.timestamp.as_deref(),
                 logger
+            )
+            .await?
+        );
+        return Ok(());
+    }
+
+    if cli.backfill_covers {
+        println!(
+            "{}",
+            backfill_covers(&native.archive_json, cli.dry_run, logger).await?
+        );
+        return Ok(());
+    }
+
+    if cli.redownload_all {
+        println!(
+            "{}",
+            redownload_all(
+                &native.archive_json,
+                native.audio_dir.clone(),
+                native.video_dir.clone(),
+                Some(cli.codec),
+                cli.quality,
+                cli.dry_run,
+                NativeJobState::default(),
+                logger,
             )
             .await?
         );

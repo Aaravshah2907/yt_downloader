@@ -230,14 +230,26 @@ pub fn probe_track_summary(path: &Path) -> Option<String> {
     let artist = tag.and_then(|t| t.artist()).unwrap_or_default();
     let album = tag.and_then(|t| t.album()).unwrap_or_default();
     let genre = tag.and_then(|t| t.genre()).unwrap_or_default();
+    let cover_info = match tag.and_then(|t| t.pictures().first()) {
+        Some(pic) => {
+            let kb = (pic.data().len() as f64) / 1024.0;
+            let mime = pic
+                .mime_type()
+                .map(|m| m.as_str())
+                .unwrap_or("image");
+            format!("Embedded ({kb:.1} KB, {mime})")
+        }
+        None => "None".to_string(),
+    };
     Some(format!(
-        "Artist:  {}\nAlbum:   {}\nGenre:   {}\nLength:  {:02}:{:02} ({} kbps)",
+        "Artist:  {}\nAlbum:   {}\nGenre:   {}\nLength:  {:02}:{:02} ({} kbps)\nCover:   {}",
         if artist.is_empty() { "-" } else { &artist },
         if album.is_empty() { "-" } else { &album },
         if genre.is_empty() { "-" } else { &genre },
         secs / 60,
         secs % 60,
-        bitrate
+        bitrate,
+        cover_info
     ))
 }
 

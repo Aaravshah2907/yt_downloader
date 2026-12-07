@@ -859,7 +859,7 @@ fn handle_maintenance_key(
             let op_label = op.label;
             let b = backend.clone();
             let t = tx.clone();
-            if !dry_run && matches!(op_id, "prune" | "repair" | "optimize") {
+            if !dry_run && matches!(op_id, "prune" | "repair" | "optimize" | "backfill-covers" | "redownload-all") {
                 tokio::spawn(async move {
                     let preview = b
                         .run_maintenance(op_id, json!({ "dry_run": true }))
@@ -1873,6 +1873,125 @@ mod tests {
         assert_eq!(art_lines.len(), 10);
         app.cover_art_cache = Some(("abc123".into(), art_lines));
         terminal.draw(|f| ui::render(f, &app)).unwrap();
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn mp3_to_opus_preserves_embedded_cover_art_and_dry_runs_work() {
+        use crate::backend::{download, media, ops};
+
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_mp3_opus_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let cover_png = base.join("cover.png");
+        let img = image::RgbImage::from_pixel(32, 32, image::Rgb([0, 229, 255]));
+        image::DynamicImage::ImageRgb8(img)
+            .save(&cover_png)
+            .unwrap();
+
+        std::env::set_var("YTDL_NO_ALERTS", "1");
+        let mp3_path = base.join("sample.mp3");
+        let mk_mp3 = std::process::Command::new("ffmpeg")
+            .args(["-y", "-f", "lavfi", "-t", "1", "-i", "anullsrc=r=44100:cl=mono", "-i"])
+            .arg(&cover_png)
+            .args(["-map", "0:a", "-map", "1:v", "-c:a", "libmp3lame", "-c:v", "mjpeg", "-disposition:v:0", "attached_pic", "-shortest"])
+            .arg(&mp3_path)
+            .output();
+
+        if let Ok(res) = mk_mp3 {
+            if res.status.success() && mp3_path.is_file() {
+                let _ = std::fs::remove_file(&cover_png);
+                let archive = base.join("download_history.json");
+                std::fs::write(
+                    &archive,
+                    serde_json::json!({
+                        "schema_version": 2,
+                        "entries": {
+                            "v1": {
+                                "title": "Sample",
+                                "media_kind": "audio",
+                                "primary_file": mp3_path.display().to_string(),
+                                "webpage_url": "https://youtu.be/dQw4w9WgXcQ"
+                            }
+                        }
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+
+                let logger = Arc::new(TuiLogger::in_dir(base.join("logs")));
+                let opt_msg = media::optimize_library(&base, &archive, false, logger.clone())
+                    .await
+                    .unwrap();
+                assert!(opt_msg.contains("Optimized 1 file(s)"), "{opt_msg}");
+
+                let opus_path = base.join("sample.opus");
+                assert!(opus_path.is_file());
+                assert!(
+                    ops::extract_cover_art_bytes(&opus_path, "audio").is_some(),
+                    "Converted Opus file lost embedded cover art!"
+                );
+                let summary = ops::probe_track_summary(&opus_path).unwrap();
+                assert!(summary.contains("Cover:   Embedded"), "{summary}");
+
+                let bf = download::backfill_covers(&archive, true, logger.clone()).await.unwrap();
+                assert!(bf.contains("Would fetch & embed cover art for 0 of 1"));
+
+                let rd = download::redownload_all(
+                    &archive,
+                    base.clone(),
+                    base.clone(),
+                    None,
+                    None,
+                    true,
+                    Default::default(),
+                    logger.clone(),
+                )
+                .await
+                .unwrap();
+                assert!(rd.contains("Would redownload 1 tracked entry(s)"));
+
+                // Test refresh_artwork (--redownload-cover) on a video file with --timestamp 00:00
+                let mp4_path = base.join("clip.mp4");
+                let mk_mp4 = std::process::Command::new("ffmpeg")
+                    .args(["-y", "-f", "lavfi", "-t", "1", "-i", "color=c=cyan:s=32x32:r=1", "-c:v", "libx264"])
+                    .arg(&mp4_path)
+                    .output();
+                if let Ok(mres) = mk_mp4 {
+                    if mres.status.success() && mp4_path.is_file() {
+                        let vid_archive = base.join("vid_history.json");
+                        std::fs::write(
+                            &vid_archive,
+                            serde_json::json!({
+                                "schema_version": 2,
+                                "entries": {
+                                    "vid_art": {
+                                        "title": "Clip",
+                                        "media_kind": "video",
+                                        "primary_file": mp4_path.display().to_string(),
+                                        "webpage_url": "https://youtu.be/dQw4w9WgXcQ"
+                                    }
+                                }
+                            })
+                            .to_string(),
+                        )
+                        .unwrap();
+                        let art_msg = download::refresh_artwork(&vid_archive, "vid_art", Some("00:00"), logger)
+                            .await
+                            .unwrap();
+                        assert!(art_msg.contains("Updated video poster"), "{art_msg}");
+                        assert!(base.join("clip.jpg").is_file());
+                    }
+                }
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&base);
     }

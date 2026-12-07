@@ -158,6 +158,18 @@ pub const MAINTENANCE_OPS: &[MaintenanceOp] = &[
         description: "Retry MusicBrainz lookups on unresolved tracks.",
     },
     MaintenanceOp {
+        id: "backfill-covers",
+        label: "Backfill Covers",
+        cli_flag: "--backfill-covers",
+        description: "Fetch & embed YouTube cover art for all tracked audio files missing artwork.",
+    },
+    MaintenanceOp {
+        id: "redownload-all",
+        label: "Redownload Library",
+        cli_flag: "--redownload-all",
+        description: "Rebuild every tracked entry from download_history.json (backups retained).",
+    },
+    MaintenanceOp {
         id: "batch",
         label: "Batch Download",
         cli_flag: "--batch-file",
