@@ -55,7 +55,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
     let backup_list = List::new(backup_items)
         .block(
             Block::default()
-                .title(format!(" .pyytdl_backups ({}) ", app.backups.len()))
+                .title(format!(" .pyytdl_backups ({})  [b] Restore ", app.backups.len()))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(t.border_focus))
                 .style(Style::default().bg(t.bg_surface).fg(t.text_primary)),
@@ -64,13 +64,18 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         .highlight_symbol("▶ ");
     frame.render_stateful_widget(backup_list, bottom[0], &mut b_state);
 
-    // Recent Tasks
+    // Recent Tasks + Log Tail
+    let right = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
+        .split(bottom[1]);
+
     let task_lines: String = if app.task_history.is_empty() {
         "No recent GUI/TUI tasks yet.".to_string()
     } else {
         app.task_history
             .iter()
-            .take(15)
+            .take(10)
             .map(|tk| {
                 format!(
                     "[{}] {} ({})",
@@ -87,5 +92,17 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.border))
         .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
-    frame.render_widget(Paragraph::new(task_lines).wrap(Wrap { trim: false }).block(task_block), bottom[1]);
+    frame.render_widget(Paragraph::new(task_lines).wrap(Wrap { trim: false }).block(task_block), right[0]);
+
+    let log_text = if app.log_tail.is_empty() {
+        "No log lines yet.".to_string()
+    } else {
+        app.log_tail.clone()
+    };
+    let log_block = Block::default()
+        .title(" Live Logs (tui.out.log / tui.err.log) ")
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.border))
+        .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
+    frame.render_widget(Paragraph::new(log_text).wrap(Wrap { trim: false }).block(log_block), right[1]);
 }

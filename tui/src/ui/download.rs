@@ -105,12 +105,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
     };
 
     let output_block = Block::default()
-        .title(" Output / Info Preview ")
+        .title(" Output / Info Preview  [PgUp/PgDn] Scroll ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.border))
         .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
     frame.render_widget(
-        Paragraph::new(log_text).wrap(Wrap { trim: false }).block(output_block),
+        Paragraph::new(log_text)
+            .wrap(Wrap { trim: false })
+            .scroll((app.download_scroll, 0))
+            .block(output_block),
         right[1],
     );
 }

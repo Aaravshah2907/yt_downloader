@@ -95,6 +95,46 @@ pub fn restore_backups(pairs: &[(PathBuf, PathBuf)]) {
     }
 }
 
+/// Derive original file path from `<dir>/.pyytdl_backups/<filename>.<op>.bak.<ts>`
+pub fn infer_original_path(backup_path: &Path) -> Option<PathBuf> {
+    let bak_dir = backup_path.parent()?;
+    if bak_dir.file_name()?.to_str()? != BACKUP_DIR_NAME {
+        return None;
+    }
+    let orig_dir = bak_dir.parent()?;
+    let fname = backup_path.file_name()?.to_str()?;
+    for marker in [".bak.", ".corrupted."] {
+        if let Some(pos) = fname.rfind(marker) {
+            let before_marker = &fname[..pos];
+            // Strip optional `.<operation>` suffix before `.bak.`
+            let orig_name = match before_marker.rfind('.') {
+                Some(dot) => &before_marker[..dot],
+                None => before_marker,
+            };
+            if !orig_name.is_empty() {
+                return Some(orig_dir.join(orig_name));
+            }
+        }
+    }
+    None
+}
+
+pub fn restore_single_backup(backup_path: &Path) -> Result<PathBuf> {
+    if !backup_path.is_file() {
+        anyhow::bail!("Backup file does not exist: {}", backup_path.display());
+    }
+    let target = infer_original_path(backup_path)
+        .ok_or_else(|| anyhow::anyhow!("Cannot infer original path from {}", backup_path.display()))?;
+    fs::copy(backup_path, &target).with_context(|| {
+        format!(
+            "Failed to restore {} -> {}",
+            backup_path.display(),
+            target.display()
+        )
+    })?;
+    Ok(target)
+}
+
 pub fn atomic_write_json(path: &Path, value: &Value) -> Result<()> {
     let parent = path
         .parent()

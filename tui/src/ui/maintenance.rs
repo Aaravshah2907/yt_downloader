@@ -57,12 +57,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
     );
 
     let detail_block = Block::default()
-        .title(" Task Details & Output ")
+        .title(" Task Details & Output  [PgUp/PgDn] Scroll ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.border))
         .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
     frame.render_widget(
-        Paragraph::new(body).wrap(Wrap { trim: false }).block(detail_block),
+        Paragraph::new(body)
+            .wrap(Wrap { trim: false })
+            .scroll((app.maintenance_scroll, 0))
+            .block(detail_block),
         cols[1],
     );
 }

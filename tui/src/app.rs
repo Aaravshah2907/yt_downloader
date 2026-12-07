@@ -158,15 +158,16 @@ pub enum Modal {
     Help,
     Prompt { question: String, input: String },
     ConfirmDelete { video_id: String, title: String, delete_files: bool },
+    ConfirmRestore { backup_path: String, backup_name: String, target_path: String },
+    EditTags { video_id: String, fields: Vec<(String, String)>, focused: usize },
     TextInput { title: String, action: TextInputAction, input: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextInputAction {
-    Subtitles { },
+    Subtitles {},
     ArtworkTimestamp,
     BatchUrls,
-    EditTitle,
 }
 
 pub struct DownloadForm {
@@ -241,6 +242,7 @@ pub struct AppState {
 
     pub download: DownloadForm,
     pub info_preview: Option<String>,
+    pub download_scroll: u16,
 
     pub history: Vec<HistoryItem>,
     pub deleted: Vec<DeletedItem>,
@@ -253,12 +255,14 @@ pub struct AppState {
     pub maintenance_selected: usize,
     pub maintenance_dry_run: bool,
     pub maintenance_output: Option<String>,
+    pub maintenance_scroll: u16,
 
     pub doctor: Option<DoctorInfo>,
     pub task_history: Vec<TaskSummary>,
     pub backups: Vec<BackupEntry>,
     pub backup_selected: usize,
     pub log_paths: (String, String),
+    pub log_tail: String,
 
     pub status: TaskStatus,
     pub banner: Option<String>,
@@ -274,6 +278,7 @@ impl AppState {
             should_quit: false,
             download: DownloadForm::default(),
             info_preview: None,
+            download_scroll: 0,
             history: Vec::new(),
             deleted: Vec::new(),
             show_deleted: false,
@@ -284,11 +289,13 @@ impl AppState {
             maintenance_selected: 0,
             maintenance_dry_run: true,
             maintenance_output: None,
+            maintenance_scroll: 0,
             doctor: None,
             task_history: Vec::new(),
             backups: Vec::new(),
             backup_selected: 0,
             log_paths: (String::new(), String::new()),
+            log_tail: String::new(),
             status: TaskStatus::default(),
             banner: None,
             modal: None,

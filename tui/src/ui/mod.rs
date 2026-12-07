@@ -167,6 +167,53 @@ Library Tab:
                 .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
             frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), popup);
         }
+        Modal::ConfirmRestore { backup_name, target_path, .. } => {
+            let popup = centered_rect(64, 30, area);
+            frame.render_widget(Clear, popup);
+            let text = format!(
+                "Restore backup:\n  {backup_name}\n\nOverwrite target:\n  {target_path}\n\n[y / Enter] Confirm Restore  [n / Esc] Cancel"
+            );
+            let block = Block::default()
+                .title(" Confirm Backup Restore ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(t.warning))
+                .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
+            frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), popup);
+        }
+        Modal::EditTags { fields, focused, .. } => {
+            let popup = centered_rect(66, 52, area);
+            frame.render_widget(Clear, popup);
+            let lines: Vec<Line> = fields
+                .iter()
+                .enumerate()
+                .map(|(i, (k, v))| {
+                    let active = i == *focused;
+                    let prefix = if active { "▶ " } else { "  " };
+                    let cursor = if active { "_" } else { "" };
+                    let k_style = if active {
+                        Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(t.text_muted)
+                    };
+                    let v_style = if active {
+                        Style::default().fg(t.text_primary).bg(t.bg_highlight)
+                    } else {
+                        Style::default().fg(t.text_primary)
+                    };
+                    Line::from(vec![
+                        Span::styled(prefix, k_style),
+                        Span::styled(format!("{k:<14} "), k_style),
+                        Span::styled(format!("{v}{cursor}"), v_style),
+                    ])
+                })
+                .collect();
+            let block = Block::default()
+                .title(" Edit Audio Tags  [↑/↓] Field  [Enter] Save  [Esc] Cancel ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(t.accent))
+                .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
+            frame.render_widget(Paragraph::new(lines).block(block), popup);
+        }
         Modal::TextInput { title, input, .. } => {
             let popup = centered_rect(60, 26, area);
             frame.render_widget(Clear, popup);

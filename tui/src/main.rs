@@ -1,4 +1,4 @@
-use pyytdl_tui::{app, backend, theme, ui};
+use pyytdl_tui::{app, backend, config, theme, ui};
 
 use std::io;
 use std::path::PathBuf;
@@ -46,9 +46,9 @@ struct Cli {
     #[arg(long, default_value = "python3")]
     python: String,
 
-    /// Initial theme (sylphrena, cosmere, ansi16, tokyo-night, catppuccin-mocha, solarized-dark, etc.)
-    #[arg(long, default_value = "sylphrena")]
-    theme: String,
+    /// Initial theme (overrides saved ~/.config/pyytdl-tui/config.json if specified)
+    #[arg(long)]
+    theme: Option<String>,
 
     /// Backend mode: rust (standalone), hybrid (Rust + Python fallback), or python (full Python API)
     #[arg(long, default_value = "hybrid")]
@@ -70,7 +70,13 @@ enum BgEvent {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let theme_id = ThemeId::from_name(&cli.theme).unwrap_or(ThemeId::Sylphrena);
+    let cfg_path = config::default_config_path();
+    let saved_cfg = config::load_config(&cfg_path);
+    let theme_id = cli
+        .theme
+        .as_deref()
+        .and_then(ThemeId::from_name)
+        .unwrap_or(saved_cfg.theme);
 
     let logger = Arc::new(TuiLogger::from_default_dir());
     let log_paths = (
@@ -105,7 +111,7 @@ async fn main() -> Result<()> {
     execute!(stdout, EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let res = run_app(&mut terminal, backend, theme_id, log_paths).await;
+    let res = run_app(&mut terminal, backend, theme_id, saved_cfg.maintenance_dry_run, log_paths, cfg_path).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -117,14 +123,31 @@ async fn main() -> Result<()> {
     res
 }
 
+fn read_log_tail(out_path: &str, err_path: &str) -> String {
+    let mut lines = Vec::new();
+    for (tag, path) in [("OUT", out_path), ("ERR", err_path)] {
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            let tail: Vec<&str> = raw.lines().rev().take(8).collect();
+            for line in tail.into_iter().rev() {
+                lines.push(format!("[{tag}] {line}"));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
 async fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     backend: Arc<dyn BackendClient>,
     theme_id: ThemeId,
+    initial_dry_run: bool,
     log_paths: (String, String),
+    cfg_path: PathBuf,
 ) -> Result<()> {
     let mut app = AppState::new(theme_id, backend.backend_label().to_string());
-    app.log_paths = log_paths;
+    app.maintenance_dry_run = initial_dry_run;
+    app.log_paths = log_paths.clone();
+    app.log_tail = read_log_tail(&log_paths.0, &log_paths.1);
     let (tx, mut rx) = mpsc::unbounded_channel::<BgEvent>();
 
     refresh_all(&backend, &tx);
@@ -145,13 +168,27 @@ async fn run_app(
                 tokio::spawn(async move {
                     let _ = t.send(BgEvent::Status(b.fetch_status().await));
                 });
+                if app.tab == Tab::Doctor {
+                    app.log_tail = read_log_tail(&app.log_paths.0, &app.log_paths.1);
+                }
             }
             Some(ev) = rx.recv() => {
                 apply_bg_event(&mut app, ev);
             }
             Some(Ok(Event::Key(key))) = events.next() => {
                 if key.kind == KeyEventKind::Press {
+                    let prev_theme = app.theme.id;
+                    let prev_dry = app.maintenance_dry_run;
                     handle_key(&mut app, key, &backend, &tx);
+                    if app.theme.id != prev_theme || app.maintenance_dry_run != prev_dry {
+                        config::save_config(
+                            &cfg_path,
+                            &config::TuiConfig {
+                                theme: app.theme.id,
+                                maintenance_dry_run: app.maintenance_dry_run,
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -393,6 +430,12 @@ fn handle_download_key(
             }
             DownloadField::DryRun => app.download.dry_run = !app.download.dry_run,
         },
+        KeyCode::PageUp => {
+            app.download_scroll = app.download_scroll.saturating_sub(5);
+        }
+        KeyCode::PageDown => {
+            app.download_scroll = app.download_scroll.saturating_add(5);
+        }
         KeyCode::Char('i') => {
             let url = app.download.url.trim().to_string();
             if url.is_empty() {
@@ -508,10 +551,34 @@ fn handle_library_key(
         KeyCode::Char('e') if !app.show_deleted => {
             if let Some(item) = app.selected_history_item() {
                 if item.media_kind == "audio" {
-                    app.modal = Some(Modal::TextInput {
-                        title: "Edit Audio Title Tag".to_string(),
-                        action: TextInputAction::EditTitle,
-                        input: item.title.clone(),
+                    let mut fields = vec![
+                        ("title".to_string(), item.title.clone()),
+                        ("artist".to_string(), String::new()),
+                        ("album".to_string(), String::new()),
+                        ("album_artist".to_string(), String::new()),
+                        ("composer".to_string(), String::new()),
+                        ("genre".to_string(), String::new()),
+                        ("comment".to_string(), String::new()),
+                    ];
+                    if let Some(pf) = &item.primary_file {
+                        if let Ok(tagged) = lofty::read_from_path(pf) {
+                            use lofty::file::TaggedFileExt;
+                            use lofty::prelude::{Accessor, ItemKey};
+                            if let Some(tag) = tagged.primary_tag() {
+                                if let Some(v) = tag.title() { fields[0].1 = v.to_string(); }
+                                if let Some(v) = tag.artist() { fields[1].1 = v.to_string(); }
+                                if let Some(v) = tag.album() { fields[2].1 = v.to_string(); }
+                                if let Some(v) = tag.get_string(&ItemKey::AlbumArtist) { fields[3].1 = v.to_string(); }
+                                if let Some(v) = tag.get_string(&ItemKey::Composer) { fields[4].1 = v.to_string(); }
+                                if let Some(v) = tag.genre() { fields[5].1 = v.to_string(); }
+                                if let Some(v) = tag.comment() { fields[6].1 = v.to_string(); }
+                            }
+                        }
+                    }
+                    app.modal = Some(Modal::EditTags {
+                        video_id: item.video_id.clone(),
+                        fields,
+                        focused: 0,
                     });
                 } else {
                     app.banner = Some("Tag editing is only available for audio entries".to_string());
@@ -543,6 +610,12 @@ fn handle_maintenance_key(
         }
         KeyCode::Down | KeyCode::Char('j') => {
             app.maintenance_selected = (app.maintenance_selected + 1).min(MAINTENANCE_OPS.len() - 1);
+        }
+        KeyCode::PageUp => {
+            app.maintenance_scroll = app.maintenance_scroll.saturating_sub(5);
+        }
+        KeyCode::PageDown => {
+            app.maintenance_scroll = app.maintenance_scroll.saturating_add(5);
         }
         KeyCode::Char(' ') => {
             app.maintenance_dry_run = !app.maintenance_dry_run;
@@ -593,7 +666,20 @@ fn handle_doctor_key(
         }
         KeyCode::Char('R') => {
             refresh_all(backend, tx);
-            app.banner = Some("Refreshed doctor diagnostics & .pyytdl_backups".to_string());
+            app.log_tail = read_log_tail(&app.log_paths.0, &app.log_paths.1);
+            app.banner = Some("Refreshed doctor diagnostics, logs & .pyytdl_backups".to_string());
+        }
+        KeyCode::Char('b') => {
+            if let Some(bak) = app.backups.get(app.backup_selected) {
+                let target = backend::backup::infer_original_path(std::path::Path::new(&bak.path))
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "(unknown target)".to_string());
+                app.modal = Some(Modal::ConfirmRestore {
+                    backup_path: bak.path.clone(),
+                    backup_name: bak.name.clone(),
+                    target_path: target,
+                });
+            }
         }
         _ => {}
     }
@@ -660,7 +746,13 @@ fn handle_modal_key(
             mut delete_files,
         } => match key.code {
             KeyCode::Esc | KeyCode::Char('n') => {}
-            KeyCode::Char(' ') => {
+            KeyCode::PageUp => {
+            app.maintenance_scroll = app.maintenance_scroll.saturating_sub(5);
+        }
+        KeyCode::PageDown => {
+            app.maintenance_scroll = app.maintenance_scroll.saturating_add(5);
+        }
+        KeyCode::Char(' ') => {
                 delete_files = !delete_files;
                 app.modal = Some(Modal::ConfirmDelete {
                     video_id,
@@ -688,6 +780,81 @@ fn handle_modal_key(
                     delete_files,
                 })
             }
+        },
+        Modal::ConfirmRestore {
+            backup_path,
+            backup_name,
+            target_path,
+        } => match key.code {
+            KeyCode::Esc | KeyCode::Char('n') => {}
+            KeyCode::Enter | KeyCode::Char('y') => {
+                match backend::backup::restore_single_backup(std::path::Path::new(&backup_path)) {
+                    Ok(restored) => {
+                        app.banner = Some(format!("Restored backup to {}", restored.display()));
+                        refresh_all(backend, tx);
+                    }
+                    Err(err) => {
+                        app.banner = Some(format!("Restore failed: {err}"));
+                    }
+                }
+            }
+            _ => {
+                app.modal = Some(Modal::ConfirmRestore {
+                    backup_path,
+                    backup_name,
+                    target_path,
+                });
+            }
+        },
+        Modal::EditTags {
+            video_id,
+            mut fields,
+            mut focused,
+        } => match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Up => {
+                focused = focused.saturating_sub(1);
+                app.modal = Some(Modal::EditTags { video_id, fields, focused });
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                focused = (focused + 1) % fields.len();
+                app.modal = Some(Modal::EditTags { video_id, fields, focused });
+            }
+            KeyCode::Backspace => {
+                fields[focused].1.pop();
+                app.modal = Some(Modal::EditTags { video_id, fields, focused });
+            }
+            KeyCode::Char(c) => {
+                fields[focused].1.push(c);
+                app.modal = Some(Modal::EditTags { video_id, fields, focused });
+            }
+            KeyCode::Enter => {
+                let mut tags = serde_json::Map::new();
+                for (k, v) in fields {
+                    let trimmed = v.trim();
+                    if !trimmed.is_empty() {
+                        tags.insert(k, serde_json::Value::String(trimmed.to_string()));
+                    }
+                }
+                let b = backend.clone();
+                let t = tx.clone();
+                tokio::spawn(async move {
+                    let msg = b
+                        .run_maintenance(
+                            "edit",
+                            json!({
+                                "dry_run": false,
+                                "video_id": video_id,
+                                "tags": tags
+                            }),
+                        )
+                        .await
+                        .unwrap_or_else(|e| format!("Edit error: {e}"));
+                    let _ = t.send(BgEvent::Banner(msg));
+                    let _ = t.send(BgEvent::History(b.fetch_history().await));
+                });
+            }
+            _ => app.modal = Some(Modal::EditTags { video_id, fields, focused }),
         },
         Modal::TextInput {
             title,
@@ -731,28 +898,6 @@ fn handle_modal_key(
                                 .start_artwork(&vid, opt)
                                 .await
                                 .unwrap_or_else(|e| format!("Artwork error: {e}"));
-                            let _ = t.send(BgEvent::Banner(msg));
-                        });
-                    }
-                }
-                TextInputAction::EditTitle => {
-                    if let Some(item) = app.selected_history_item() {
-                        let vid = item.video_id.clone();
-                        let new_title = input.trim().to_string();
-                        let b = backend.clone();
-                        let t = tx.clone();
-                        tokio::spawn(async move {
-                            let msg = b
-                                .run_maintenance(
-                                    "edit",
-                                    json!({
-                                        "dry_run": false,
-                                        "video_id": vid,
-                                        "tags": { "title": new_title }
-                                    }),
-                                )
-                                .await
-                                .unwrap_or_else(|e| format!("Edit error: {e}"));
                             let _ = t.send(BgEvent::Banner(msg));
                         });
                     }
@@ -1101,6 +1246,59 @@ mod tests {
         assert!(msg.contains("files_removed=1"));
         assert!(!track.exists());
         assert!(deleted.is_file());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn config_persistence_and_backup_restore_work() {
+        use crate::backend::backup;
+
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_ux_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let cfg_file = base.join("config.json");
+        let cfg = config::TuiConfig {
+            theme: ThemeId::Cosmere,
+            maintenance_dry_run: false,
+        };
+        config::save_config(&cfg_file, &cfg);
+        let loaded = config::load_config(&cfg_file);
+        assert_eq!(loaded.theme, ThemeId::Cosmere);
+        assert!(!loaded.maintenance_dry_run);
+
+        let song = base.join("track.opus");
+        std::fs::write(&song, b"original").unwrap();
+        let bak = backup::create_timestamped_backup(&song, Some("edit-tags"))
+            .unwrap()
+            .unwrap();
+        std::fs::write(&song, b"corrupted").unwrap();
+        let restored = backup::restore_single_backup(&bak).unwrap();
+        assert_eq!(restored, song);
+        assert_eq!(std::fs::read(&song).unwrap(), b"original");
+
+        let mut app = AppState::new(ThemeId::Cosmere, "rust".into());
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        app.modal = Some(Modal::EditTags {
+            video_id: "v1".into(),
+            fields: vec![("title".into(), "Test".into())],
+            focused: 0,
+        });
+        terminal.draw(|f| ui::render(f, &app)).unwrap();
+        app.modal = Some(Modal::ConfirmRestore {
+            backup_path: bak.display().to_string(),
+            backup_name: "track.opus.edit-tags.bak".into(),
+            target_path: song.display().to_string(),
+        });
+        terminal.draw(|f| ui::render(f, &app)).unwrap();
 
         let _ = std::fs::remove_dir_all(&base);
     }
