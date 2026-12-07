@@ -2060,7 +2060,7 @@ def download_youtube(url, media_type, options=None):
             audio_quality = '128'
         if audio_codec not in AUDIO_CODECS:
             audio_codec = 'opus' if compact_mode else 'mp3'
-        cover_filter = "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'" if compact_mode else "crop='min(iw,ih)':'min(iw,ih)'"
+        cover_filter = "scale=600:600:force_original_aspect_ratio=decrease,pad=600:600:(ow-iw)/2:(oh-ih)/2:black" if compact_mode else "pad=max(iw\\,ih):max(iw\\,ih):(ow-iw)/2:(oh-ih)/2:black"
         if media_type == MEDIA_TYPE_CHANNEL_AUDIO:
             outtmpl = os.path.join(path_audio, '%(channel)s/%(title)s.%(ext)s')
             noplaylist = False
@@ -4139,7 +4139,7 @@ def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=inp
     is_video = infer_entry_media_kind(entry) == 'video'
     update_progress_state(status='processing', title=entry.get('title'), percent=None,
                           message='Refreshing video poster' if is_video else 'Refreshing embedded audio cover')
-    image_filter = 'scale=min(1280\\,iw):-2' if is_video else "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'"
+    image_filter = 'scale=min(1280\\,iw):-2' if is_video else "scale=600:600:force_original_aspect_ratio=decrease,pad=600:600:(ow-iw)/2:(oh-ih)/2:black"
 
     with tempfile.TemporaryDirectory(prefix='yt_cover_') as tmp:
         cover_jpg = os.path.join(tmp, 'cover.jpg')

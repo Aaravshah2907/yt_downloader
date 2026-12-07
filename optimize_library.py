@@ -199,7 +199,7 @@ def preserve_mp3_cover_to_opus(mp3_path, opus_path):
         r = subprocess.run(
             [
                 "ffmpeg", "-y", "-i", mp3_path, "-an", "-vframes", "1",
-                "-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'",
+                "-vf", "scale=600:600:force_original_aspect_ratio=decrease,pad=600:600:(ow-iw)/2:(oh-ih)/2:black",
                 "-q:v", "3", cover_jpg,
             ],
             capture_output=True, text=True,
@@ -342,7 +342,7 @@ def main():
         tmp = f"{fp}.opttmp{ext}"
         cmd = [
             "ffmpeg", "-y", "-i", fp, "-c:a", "copy", "-c:v", "mjpeg",
-            "-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'",
+            "-vf", "scale=600:600:force_original_aspect_ratio=decrease,pad=600:600:(ow-iw)/2:(oh-ih)/2:black",
             "-q:v", "4", "-map_metadata", "0", tmp,
         ]
         r = subprocess.run(cmd, capture_output=True, text=True)

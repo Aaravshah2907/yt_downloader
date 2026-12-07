@@ -38,6 +38,9 @@ impl Default for NativeJobState {
     }
 }
 
+const SQUARE_PAD_FILTER: &str =
+    "scale=600:600:force_original_aspect_ratio=decrease,pad=600:600:(ow-iw)/2:(oh-ih)/2:black";
+
 pub fn parse_ytdlp_percent(line: &str) -> Option<f64> {
     let idx = line.find('%')?;
     let prefix = line[..idx].trim_end();
@@ -578,7 +581,7 @@ pub async fn refresh_artwork(
             let out = Command::new("ffmpeg")
                 .args(["-y", "-ss", ts, "-i"])
                 .arg(&media_path)
-                .args(["-vframes", "1", "-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'", "-q:v", "2"])
+                .args(["-vframes", "1", "-vf", SQUARE_PAD_FILTER, "-q:v", "2"])
                 .arg(&cover_jpg)
                 .output()
                 .await?;
@@ -608,7 +611,7 @@ pub async fn refresh_artwork(
             let crop = Command::new("ffmpeg")
                 .args(["-y", "-i"])
                 .arg(&raw_thumb)
-                .args(["-vf", "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'", "-q:v", "2"])
+                .args(["-vf", SQUARE_PAD_FILTER, "-q:v", "2"])
                 .arg(&cover_jpg)
                 .output()
                 .await?;
@@ -807,12 +810,7 @@ async fn fetch_and_embed_cover_for_file(
         let crop = Command::new("ffmpeg")
             .args(["-y", "-i"])
             .arg(&raw_thumb)
-            .args([
-                "-vf",
-                "crop='min(iw,ih)':'min(iw,ih)',scale='min(600,iw)':'min(600,ih)'",
-                "-q:v",
-                "2",
-            ])
+            .args(["-vf", SQUARE_PAD_FILTER, "-q:v", "2"])
             .arg(&cover_jpg)
             .output()
             .await?;

@@ -291,19 +291,20 @@ pub async fn optimize_library(
                 let _ = fs::remove_file(&dst);
                 return Ok(None);
             }
-            // Preserve embedded cover art (square-cropped <=600x600 JPEG) into the converted Opus file.
+            // Preserve embedded cover art (padded to square <=600x600 JPEG) into the converted Opus file.
             if let Some(art_bytes) = extract_cover_art_bytes(&src, "audio") {
                 if let Ok(img) = image::load_from_memory(&art_bytes) {
-                    let (w, h) = (img.width(), img.height());
-                    let side = w.min(h);
-                    let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
-                    let scaled = if side > 600 {
-                        cropped.resize_exact(600, 600, image::imageops::FilterType::Triangle)
-                    } else {
-                        cropped
-                    };
+                    let target = img.width().max(img.height()).min(600).max(1);
+                    let fitted = img.resize(target, target, image::imageops::FilterType::Triangle).to_rgb8();
+                    let mut canvas = image::RgbImage::from_pixel(target, target, image::Rgb([0, 0, 0]));
+                    let x_off = (target - fitted.width()) / 2;
+                    let y_off = (target - fitted.height()) / 2;
+                    image::imageops::overlay(&mut canvas, &fitted, x_off as i64, y_off as i64);
                     let mut jpg_out = std::io::Cursor::new(Vec::new());
-                    if scaled.write_to(&mut jpg_out, image::ImageFormat::Jpeg).is_ok() {
+                    if image::DynamicImage::ImageRgb8(canvas)
+                        .write_to(&mut jpg_out, image::ImageFormat::Jpeg)
+                        .is_ok()
+                    {
                         if let Err(err) = embed_cover_art_bytes(&dst, jpg_out.into_inner()) {
                             logger.log_err("optimize-library", &format!("Cover embed warning for {}: {err}", dst.display()));
                         }
