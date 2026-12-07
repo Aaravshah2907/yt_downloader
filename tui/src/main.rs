@@ -171,7 +171,7 @@ fn apply_bg_event(app: &mut AppState, ev: BgEvent) {
         BgEvent::InfoPreview(Ok(txt)) => app.info_preview = Some(txt),
         BgEvent::InfoPreview(Err(e)) => app.info_preview = Some(format!("Info error: {e}")),
         BgEvent::MaintenanceOutput(msg) => {
-            app.status.output = Some(msg.clone());
+            app.maintenance_output = Some(msg.clone());
             app.banner = Some(msg);
         }
         BgEvent::Banner(msg) => app.banner = Some(msg),
@@ -542,6 +542,7 @@ fn handle_maintenance_key(
                 });
                 return;
             }
+            app.maintenance_output = None;
             let dry_run = app.maintenance_dry_run;
             let op_id = op.id;
             let b = backend.clone();
@@ -742,6 +743,7 @@ fn handle_modal_key(
                     }
                 }
                 TextInputAction::BatchUrls => {
+                    app.maintenance_output = None;
                     let urls: Vec<String> = input
                         .split(',')
                         .map(|s| s.trim().to_string())

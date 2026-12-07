@@ -41,9 +41,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
 
     let selected_op = &MAINTENANCE_OPS[app.maintenance_selected.min(MAINTENANCE_OPS.len() - 1)];
     let live_out = app
-        .status
-        .output
+        .maintenance_output
         .as_deref()
+        .or(app.status.output.as_deref())
         .or(app.status.message.as_deref())
         .unwrap_or("No maintenance output yet.");
 

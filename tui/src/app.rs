@@ -252,6 +252,7 @@ pub struct AppState {
 
     pub maintenance_selected: usize,
     pub maintenance_dry_run: bool,
+    pub maintenance_output: Option<String>,
 
     pub doctor: Option<DoctorInfo>,
     pub task_history: Vec<TaskSummary>,
@@ -281,6 +282,7 @@ impl AppState {
             library_selected: 0,
             maintenance_selected: 0,
             maintenance_dry_run: true,
+            maintenance_output: None,
             doctor: None,
             task_history: Vec::new(),
             backups: Vec::new(),
