@@ -2,22 +2,30 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
+use async_trait::async_trait;
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::fs;
 
 use super::backup::BACKUP_DIR_NAME;
+use super::download::{self, NativeJobState};
 use super::logger::TuiLogger;
 use super::{media, ops};
-use super::{BackupEntry, DeletedItem, DoctorInfo, HistoryItem};
+use super::{
+    BackendClient, BackupEntry, DeletedItem, DoctorInfo, DownloadRequest, HistoryItem,
+    RedownloadRequest, TaskStatus, TaskSummary,
+};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NativeRustBackend {
     pub audio_dir: PathBuf,
     pub video_dir: PathBuf,
     pub archive_json: PathBuf,
     pub deleted_json: PathBuf,
     pub lyrics_dir: PathBuf,
+    pub jobs: NativeJobState,
+    pub logger: Arc<TuiLogger>,
 }
 
 #[derive(Deserialize)]
@@ -50,7 +58,7 @@ struct RawDeletedRecord {
 }
 
 impl NativeRustBackend {
-    pub fn from_default_dirs() -> Self {
+    pub fn from_default_dirs(logger: Arc<TuiLogger>) -> Self {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
@@ -67,6 +75,8 @@ impl NativeRustBackend {
             archive_json,
             deleted_json,
             lyrics_dir,
+            jobs: NativeJobState::default(),
+            logger,
         }
     }
 
@@ -216,6 +226,168 @@ impl NativeRustBackend {
 
     pub async fn run_optimize(&self, dry_run: bool, logger: Arc<TuiLogger>) -> Result<String> {
         media::optimize_library(&self.audio_dir, &self.archive_json, dry_run, logger).await
+    }
+}
+
+#[async_trait]
+impl BackendClient for NativeRustBackend {
+    async fn fetch_history(&self) -> Result<Vec<HistoryItem>> {
+        self.fetch_history().await
+    }
+
+    async fn fetch_deleted(&self) -> Result<Vec<DeletedItem>> {
+        self.fetch_deleted().await
+    }
+
+    async fn fetch_doctor(&self) -> Result<DoctorInfo> {
+        self.fetch_doctor().await
+    }
+
+    async fn fetch_status(&self) -> Result<TaskStatus> {
+        Ok(self.jobs.status.lock().await.clone())
+    }
+
+    async fn fetch_task_history(&self) -> Result<Vec<TaskSummary>> {
+        Ok(self.jobs.history.lock().await.clone())
+    }
+
+    async fn fetch_backups(&self) -> Result<Vec<BackupEntry>> {
+        self.fetch_backups().await
+    }
+
+    async fn preview_info(&self, url: &str, playlist: bool) -> Result<Value> {
+        download::preview_info(url, playlist, &self.logger).await
+    }
+
+    async fn start_download(&self, req: DownloadRequest) -> Result<String> {
+        let audio_dir = self.audio_dir.clone();
+        let video_dir = self.video_dir.clone();
+        let jobs = self.jobs.clone();
+        let logger = self.logger.clone();
+        tokio::spawn(async move {
+            download::run_download_job(req, audio_dir, video_dir, jobs, logger).await;
+        });
+        Ok("Native Rust download started".to_string())
+    }
+
+    async fn start_redownload(&self, req: RedownloadRequest) -> Result<String> {
+        download::redownload_entry(
+            &self.archive_json,
+            req,
+            self.audio_dir.clone(),
+            self.video_dir.clone(),
+            self.jobs.clone(),
+            self.logger.clone(),
+        )
+        .await
+    }
+
+    async fn start_subtitles(&self, video_id: &str, language: &str) -> Result<String> {
+        download::download_subtitles(&self.archive_json, video_id, language, self.logger.clone())
+            .await
+    }
+
+    async fn start_artwork(&self, video_id: &str, timestamp: Option<&str>) -> Result<String> {
+        download::refresh_artwork(&self.archive_json, video_id, timestamp, self.logger.clone())
+            .await
+    }
+
+    async fn delete_entry(&self, video_id: &str, delete_files: bool) -> Result<String> {
+        let archive = self.archive_json.clone();
+        let deleted = self.deleted_json.clone();
+        let vid = video_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            download::delete_entry(&archive, &deleted, &vid, delete_files)
+        })
+        .await?
+    }
+
+    async fn run_maintenance(&self, operation: &str, payload: Value) -> Result<String> {
+        let dry_run = payload
+            .get("dry_run")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        match operation {
+            "repair" => self.run_repair(dry_run).await,
+            "prune" => {
+                let min_kb = payload.get("prune_min_kb").and_then(|v| v.as_u64());
+                self.run_prune(min_kb, dry_run).await
+            }
+            "backfill" => self.run_backfill(dry_run).await,
+            "lyrics" => self.run_sync_lyrics(dry_run, self.logger.clone()).await,
+            "optimize" => self.run_optimize(dry_run, self.logger.clone()).await,
+            "edit" => {
+                let video_id = payload
+                    .get("video_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let tags = payload
+                    .get("tags")
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                self.run_edit(video_id, tags, dry_run).await
+            }
+            "batch" => {
+                let urls = payload
+                    .get("urls")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let count = urls.len();
+                for item in urls {
+                    if let Some(u) = item.as_str() {
+                        let req = DownloadRequest {
+                            url: u.to_string(),
+                            media_type: "audio".to_string(),
+                            playlist: false,
+                            channel: false,
+                            codec: "opus".to_string(),
+                            quality: "320k".to_string(),
+                            compact: true,
+                            output_dir: None,
+                            po_token: None,
+                            auto_po_token: false,
+                            no_musicbrainz: false,
+                            no_alerts: false,
+                            dry_run,
+                        };
+                        download::run_download_job(
+                            req,
+                            self.audio_dir.clone(),
+                            self.video_dir.clone(),
+                            self.jobs.clone(),
+                            self.logger.clone(),
+                        )
+                        .await;
+                    }
+                }
+                Ok(format!("Native batch processed {count} URL(s)."))
+            }
+            other => Err(anyhow!(
+                "Operation '{other}' requires --backend hybrid or --backend python"
+            )),
+        }
+    }
+
+    async fn answer_prompt(&self, _answer: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn cancel_active(&self) -> Result<()> {
+        *self.jobs.cancelled.lock().await = true;
+        if let Some(pid) = *self.jobs.active_pid.lock().await {
+            let _ = tokio::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status()
+                .await;
+        }
+        Ok(())
+    }
+
+    fn backend_label(&self) -> &str {
+        "rust (standalone)"
     }
 }
 

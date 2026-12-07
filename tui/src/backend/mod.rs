@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod download;
 pub mod hybrid;
 pub mod logger;
 pub mod media;

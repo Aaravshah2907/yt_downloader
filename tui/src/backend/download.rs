@@ -1,0 +1,489 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+
+use anyhow::{anyhow, Context, Result};
+use chrono::Utc;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::Mutex;
+
+use super::backup::{atomic_write_json, create_timestamped_backup, restore_backups};
+use super::logger::TuiLogger;
+use super::{DownloadRequest, RedownloadRequest, TaskStatus, TaskSummary};
+
+#[derive(Clone)]
+pub struct NativeJobState {
+    pub status: Arc<Mutex<TaskStatus>>,
+    pub history: Arc<Mutex<Vec<TaskSummary>>>,
+    pub active_pid: Arc<Mutex<Option<u32>>>,
+    pub cancelled: Arc<Mutex<bool>>,
+}
+
+impl Default for NativeJobState {
+    fn default() -> Self {
+        Self {
+            status: Arc::new(Mutex::new(TaskStatus::default())),
+            history: Arc::new(Mutex::new(Vec::new())),
+            active_pid: Arc::new(Mutex::new(None)),
+            cancelled: Arc::new(Mutex::new(false)),
+        }
+    }
+}
+
+pub fn parse_ytdlp_percent(line: &str) -> Option<f64> {
+    let idx = line.find('%')?;
+    let prefix = line[..idx].trim_end();
+    let token = prefix.split_whitespace().last()?;
+    token.parse::<f64>().ok().filter(|v| (0.0..=100.0).contains(v))
+}
+
+pub async fn preview_info(url: &str, playlist: bool, logger: &TuiLogger) -> Result<Value> {
+    let mut cmd = Command::new("yt-dlp");
+    cmd.args(["--dump-single-json", "--skip-download", "--no-warnings"]);
+    if playlist {
+        cmd.arg("--flat-playlist");
+    } else {
+        cmd.arg("--no-playlist");
+    }
+    cmd.arg(url);
+
+    logger.log_out("yt-dlp:info", &format!("Fetching info for {url}"));
+    let out = cmd.output().await.context("Failed to execute yt-dlp")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        logger.log_err("yt-dlp:info", &err);
+        return Err(anyhow!("yt-dlp --dump-single-json failed: {err}"));
+    }
+    let parsed: Value = serde_json::from_slice(&out.stdout)
+        .context("Invalid JSON returned by yt-dlp --dump-single-json")?;
+    Ok(parsed)
+}
+
+pub fn build_ytdlp_args(
+    req: &DownloadRequest,
+    audio_dir: &Path,
+    video_dir: &Path,
+) -> Vec<String> {
+    let mut args = vec![
+        "--newline".to_string(),
+        "--no-warnings".to_string(),
+        "--ignore-config".to_string(),
+    ];
+    if !req.playlist && !req.channel {
+        args.push("--no-playlist".to_string());
+    }
+    let base_dir = req
+        .output_dir
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            if req.media_type == "video" {
+                video_dir.to_path_buf()
+            } else {
+                audio_dir.to_path_buf()
+            }
+        });
+    let tmpl = if req.playlist || req.channel {
+        base_dir
+            .join("%(playlist_title,uploader)s/%(playlist_index|)s%(title)s.%(ext)s")
+            .display()
+            .to_string()
+    } else {
+        base_dir.join("%(title)s.%(ext)s").display().to_string()
+    };
+    args.extend(["-o".to_string(), tmpl]);
+
+    if req.media_type == "video" {
+        let height = req.quality.trim_end_matches('p');
+        let fmt = if height.chars().all(|c| c.is_ascii_digit()) && !height.is_empty() {
+            format!("bestvideo[height<={height}]+bestaudio/best[height<={height}]/best")
+        } else {
+            "bestvideo+bestaudio/best".to_string()
+        };
+        args.extend([
+            "-f".to_string(),
+            fmt,
+            "--merge-output-format".to_string(),
+            "mp4".to_string(),
+            "--write-subs".to_string(),
+            "--sub-langs".to_string(),
+            "en".to_string(),
+        ]);
+    } else {
+        let q = req.quality.trim_end_matches('k');
+        let codec = if req.codec.is_empty() { "opus" } else { &req.codec };
+        args.extend([
+            "-x".to_string(),
+            "--audio-format".to_string(),
+            codec.to_string(),
+            "--audio-quality".to_string(),
+            if q.is_empty() { "0" } else { q }.to_string(),
+            "--embed-thumbnail".to_string(),
+            "--embed-metadata".to_string(),
+        ]);
+    }
+    if let Some(tok) = &req.po_token {
+        args.extend([
+            "--extractor-args".to_string(),
+            format!("youtube:po_token={tok}"),
+        ]);
+    }
+    args.push(req.url.clone());
+    args
+}
+
+pub async fn run_download_job(
+    req: DownloadRequest,
+    audio_dir: PathBuf,
+    video_dir: PathBuf,
+    state: NativeJobState,
+    logger: Arc<TuiLogger>,
+) {
+    let task_id = format!("rust-dl-{}", Utc::now().timestamp());
+    let started_at = Utc::now().to_rfc3339();
+    {
+        let mut st = state.status.lock().await;
+        *st = TaskStatus {
+            active: true,
+            status: Some("downloading".to_string()),
+            title: Some(req.url.clone()),
+            percent: Some(0.0),
+            message: Some("Starting yt-dlp...".to_string()),
+            can_cancel: Some(true),
+            output: Some(String::new()),
+            ..Default::default()
+        };
+        *state.cancelled.lock().await = false;
+    }
+
+    if req.dry_run {
+        let args = build_ytdlp_args(&req, &audio_dir, &video_dir);
+        let msg = format!("[dry-run] Would run: yt-dlp {}", args.join(" "));
+        logger.log_out("yt-dlp:dry-run", &msg);
+        let mut st = state.status.lock().await;
+        st.active = false;
+        st.percent = Some(100.0);
+        st.status = Some("complete".to_string());
+        st.message = Some("Dry-run complete".to_string());
+        st.output = Some(msg);
+        return;
+    }
+
+    let args = build_ytdlp_args(&req, &audio_dir, &video_dir);
+    logger.log_out("yt-dlp:start", &format!("yt-dlp {}", args.join(" ")));
+
+    let mut cmd = Command::new("yt-dlp");
+    cmd.args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            logger.log_err("yt-dlp", &format!("Spawn failed: {e}"));
+            let mut st = state.status.lock().await;
+            st.active = false;
+            st.status = Some("error".to_string());
+            st.error = Some(format!("Failed to spawn yt-dlp: {e}"));
+            return;
+        }
+    };
+
+    *state.active_pid.lock().await = child.id();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    if let Some(err_pipe) = stderr {
+        let log_err = logger.clone();
+        let st_err = state.status.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(err_pipe).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                log_err.log_err("yt-dlp", &line);
+                let mut st = st_err.lock().await;
+                let buf = st.output.get_or_insert_with(String::new);
+                buf.push_str(&line);
+                buf.push('\n');
+            }
+        });
+    }
+
+    if let Some(out_pipe) = stdout {
+        let mut lines = BufReader::new(out_pipe).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            logger.log_out("yt-dlp", &line);
+            let mut st = state.status.lock().await;
+            if let Some(pct) = parse_ytdlp_percent(&line) {
+                st.percent = Some(pct);
+            }
+            st.message = Some(line.clone());
+            let buf = st.output.get_or_insert_with(String::new);
+            buf.push_str(&line);
+            buf.push('\n');
+        }
+    }
+
+    let exit = child.wait().await;
+    *state.active_pid.lock().await = None;
+    let was_cancelled = *state.cancelled.lock().await;
+
+    let final_status = match exit {
+        Ok(s) if s.success() && !was_cancelled => "complete",
+        _ if was_cancelled => "cancelled",
+        _ => "error",
+    };
+
+    {
+        let mut st = state.status.lock().await;
+        st.active = false;
+        st.status = Some(final_status.to_string());
+        if final_status == "complete" {
+            st.percent = Some(100.0);
+            st.message = Some("Download complete".to_string());
+        } else if final_status == "cancelled" {
+            st.message = Some("Download cancelled".to_string());
+        } else {
+            st.error = Some("yt-dlp exited with non-zero status".to_string());
+        }
+    }
+
+    state.history.lock().await.insert(
+        0,
+        TaskSummary {
+            id: task_id,
+            operation: Some("download".to_string()),
+            status: Some(final_status.to_string()),
+            started_at: Some(started_at),
+            finished_at: Some(Utc::now().to_rfc3339()),
+        },
+    );
+}
+
+pub fn delete_entry(
+    archive_json: &Path,
+    deleted_json: &Path,
+    video_id: &str,
+    delete_files: bool,
+) -> Result<String> {
+    if !archive_json.is_file() {
+        return Err(anyhow!("Archive not found: {}", archive_json.display()));
+    }
+    let raw = fs::read_to_string(archive_json)?;
+    let mut doc: Value = serde_json::from_str(&raw)?;
+    let entries = doc
+        .get_mut("entries")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| anyhow!("Invalid entries object"))?;
+    let entry = entries
+        .remove(video_id)
+        .ok_or_else(|| anyhow!("Unknown video_id: {video_id}"))?;
+
+    let mut backups = Vec::new();
+    if let Some(bak) = create_timestamped_backup(archive_json, Some("delete"))? {
+        backups.push((archive_json.to_path_buf(), bak));
+    }
+    if deleted_json.is_file() {
+        if let Some(bak) = create_timestamped_backup(deleted_json, Some("delete"))? {
+            backups.push((deleted_json.to_path_buf(), bak));
+        }
+    }
+
+    let mut deleted_doc: Value = if deleted_json.is_file() {
+        serde_json::from_str(&fs::read_to_string(deleted_json)?)
+            .unwrap_or_else(|_| json!({ "entries": [] }))
+    } else {
+        json!({ "entries": [] })
+    };
+    if let Some(arr) = deleted_doc.get_mut("entries").and_then(|v| v.as_array_mut()) {
+        arr.push(json!({
+            "video_id": video_id,
+            "deleted_at": Utc::now().to_rfc3339(),
+            "reason": "tui_delete",
+            "entry": entry,
+            "files_deleted": [],
+            "shared_files": []
+        }));
+    }
+
+    if let Err(err) = atomic_write_json(deleted_json, &deleted_doc)
+        .and_then(|_| atomic_write_json(archive_json, &doc))
+    {
+        restore_backups(&backups);
+        return Err(err);
+    }
+
+    let mut files_removed = 0usize;
+    if delete_files {
+        if let Some(pf) = entry.get("primary_file").and_then(|v| v.as_str()) {
+            let p = PathBuf::from(pf);
+            if p.is_file() && fs::remove_file(&p).is_ok() {
+                files_removed += 1;
+            }
+        }
+    }
+
+    Ok(format!(
+        "Removed {video_id} from history (files_removed={files_removed})."
+    ))
+}
+
+pub async fn redownload_entry(
+    archive_json: &Path,
+    req: RedownloadRequest,
+    audio_dir: PathBuf,
+    video_dir: PathBuf,
+    state: NativeJobState,
+    logger: Arc<TuiLogger>,
+) -> Result<String> {
+    let raw = fs::read_to_string(archive_json)?;
+    let doc: Value = serde_json::from_str(&raw)?;
+    let entry = doc
+        .get("entries")
+        .and_then(|v| v.get(&req.video_id))
+        .ok_or_else(|| anyhow!("Unknown video_id: {}", req.video_id))?;
+    let url = entry
+        .get("webpage_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("No webpage_url recorded for {}", req.video_id))?
+        .to_string();
+    let media_kind = entry
+        .get("media_kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("audio")
+        .to_string();
+
+    if let Some(pf) = entry.get("primary_file").and_then(|v| v.as_str()) {
+        let _ = create_timestamped_backup(Path::new(pf), Some("redownload"))?;
+    }
+
+    let dl_req = DownloadRequest {
+        url,
+        media_type: media_kind.clone(),
+        playlist: false,
+        channel: false,
+        codec: req.codec.unwrap_or_else(|| "opus".to_string()),
+        quality: req
+            .quality
+            .unwrap_or_else(|| if media_kind == "video" { "1080p" } else { "320k" }.to_string()),
+        compact: true,
+        output_dir: None,
+        po_token: None,
+        auto_po_token: false,
+        no_musicbrainz: false,
+        no_alerts: false,
+        dry_run: req.dry_run,
+    };
+
+    tokio::spawn(async move {
+        run_download_job(dl_req, audio_dir, video_dir, state, logger).await;
+    });
+    Ok(format!("Redownload started for {}", req.video_id))
+}
+
+pub async fn download_subtitles(
+    archive_json: &Path,
+    video_id: &str,
+    language: &str,
+    logger: Arc<TuiLogger>,
+) -> Result<String> {
+    let raw = fs::read_to_string(archive_json)?;
+    let doc: Value = serde_json::from_str(&raw)?;
+    let entry = doc
+        .get("entries")
+        .and_then(|v| v.get(video_id))
+        .ok_or_else(|| anyhow!("Unknown video_id: {video_id}"))?;
+    let url = entry
+        .get("webpage_url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("No webpage_url for {video_id}"))?;
+    let pf = entry
+        .get("primary_file")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("No primary_file for {video_id}"))?;
+    let media_path = PathBuf::from(pf);
+    let sub_dir = media_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("Subtitles");
+    fs::create_dir_all(&sub_dir)?;
+
+    let stem = media_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| video_id.to_string());
+    if let Ok(rd) = fs::read_dir(&sub_dir) {
+        for f in rd.flatten() {
+            let name = f.file_name().to_string_lossy().to_string();
+            if name.starts_with(&format!("{stem}.")) {
+                let _ = create_timestamped_backup(&f.path(), Some("download-subs"))?;
+            }
+        }
+    }
+
+    let out = Command::new("yt-dlp")
+        .args([
+            "--skip-download",
+            "--write-subs",
+            "--write-auto-subs",
+            "--sub-langs",
+            language,
+            "-o",
+        ])
+        .arg(sub_dir.join(format!("{stem}.%(ext)s")))
+        .arg(url)
+        .output()
+        .await?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        logger.log_err("subtitles", &err);
+        return Err(anyhow!("Subtitle download failed: {err}"));
+    }
+    Ok(format!("Subtitles ({language}) saved in {}", sub_dir.display()))
+}
+
+pub async fn refresh_artwork(
+    archive_json: &Path,
+    video_id: &str,
+    timestamp: Option<&str>,
+    logger: Arc<TuiLogger>,
+) -> Result<String> {
+    let raw = fs::read_to_string(archive_json)?;
+    let doc: Value = serde_json::from_str(&raw)?;
+    let entry = doc
+        .get("entries")
+        .and_then(|v| v.get(video_id))
+        .ok_or_else(|| anyhow!("Unknown video_id: {video_id}"))?;
+    let pf = entry
+        .get("primary_file")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("No primary_file for {video_id}"))?;
+    let media_path = PathBuf::from(pf);
+    let _ = create_timestamped_backup(&media_path, Some("redownload-cover"))?;
+
+    if let Some(ts) = timestamp.filter(|s| !s.trim().is_empty()) {
+        let poster = media_path.with_extension("jpg");
+        let _ = create_timestamped_backup(&poster, Some("redownload-cover"))?;
+        let out = Command::new("ffmpeg")
+            .args(["-y", "-ss", ts, "-i"])
+            .arg(&media_path)
+            .args(["-vframes", "1", "-q:v", "2"])
+            .arg(&poster)
+            .output()
+            .await?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).to_string();
+            logger.log_err("artwork", &err);
+            return Err(anyhow!("ffmpeg frame capture failed: {err}"));
+        }
+        return Ok(format!("Updated poster at {} from {ts}", poster.display()));
+    }
+
+    Ok(format!(
+        "Artwork backup created for {} (use Python backend for YouTube thumbnail fetch).",
+        media_path.display()
+    ))
+}

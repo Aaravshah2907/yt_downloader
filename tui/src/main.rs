@@ -53,7 +53,7 @@ struct Cli {
     #[arg(long, default_value = "sylphrena")]
     theme: String,
 
-    /// Backend mode: hybrid (native Rust reads + Python writes/downloads) or python (full Python API)
+    /// Backend mode: rust (standalone), hybrid (Rust + Python fallback), or python (full Python API)
     #[arg(long, default_value = "hybrid")]
     backend: String,
 }
@@ -81,20 +81,26 @@ async fn main() -> Result<()> {
         logger.err_path.display().to_string(),
     );
 
-    let python_backend = if let Some(url) = &cli.url {
-        Arc::new(PythonBackend::connect(url, logger.clone())?)
+    let mut python_child: Option<Arc<PythonBackend>> = None;
+    let backend: Arc<dyn BackendClient> = if cli.backend.eq_ignore_ascii_case("rust") {
+        Arc::new(NativeRustBackend::from_default_dirs(logger.clone()))
     } else {
-        let script = find_python_script(cli.script.as_deref())?;
-        Arc::new(PythonBackend::spawn(&script, &cli.python, logger.clone()).await?)
-    };
-    let backend: Arc<dyn BackendClient> = if cli.backend.eq_ignore_ascii_case("python") {
-        python_backend.clone()
-    } else {
-        Arc::new(HybridBackend::new(
-            NativeRustBackend::from_default_dirs(),
-            python_backend.clone(),
-            logger.clone(),
-        ))
+        let py = if let Some(url) = &cli.url {
+            Arc::new(PythonBackend::connect(url, logger.clone())?)
+        } else {
+            let script = find_python_script(cli.script.as_deref())?;
+            Arc::new(PythonBackend::spawn(&script, &cli.python, logger.clone()).await?)
+        };
+        python_child = Some(py.clone());
+        if cli.backend.eq_ignore_ascii_case("python") {
+            py
+        } else {
+            Arc::new(HybridBackend::new(
+                NativeRustBackend::from_default_dirs(logger.clone()),
+                py,
+                logger.clone(),
+            ))
+        }
     };
 
     enable_raw_mode()?;
@@ -107,7 +113,9 @@ async fn main() -> Result<()> {
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
-    python_backend.shutdown().await;
+    if let Some(py) = python_child {
+        py.shutdown().await;
+    }
 
     res
 }
@@ -793,6 +801,7 @@ fn handle_modal_key(
 mod tests {
     use super::*;
     use crate::app::LibraryFilter;
+    use crate::backend::DownloadRequest;
     use crate::theme::Theme;
     use ratatui::backend::TestBackend;
 
@@ -891,6 +900,8 @@ mod tests {
             archive_json: base.join("download_history.json"),
             deleted_json: base.join("deleted_history.json"),
             lyrics_dir: base.join("lyrics"),
+            jobs: Default::default(),
+            logger: Arc::new(TuiLogger::in_dir(base.join("logs"))),
         };
 
         let hist = native.fetch_history().await.unwrap();
@@ -1023,6 +1034,76 @@ mod tests {
         .await
         .unwrap();
         assert!(opt_msg.contains("[dry-run] Would convert 1 MP3/M4A file(s)"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn native_download_args_percent_and_delete_work() {
+        use crate::backend::download;
+
+        assert_eq!(
+            download::parse_ytdlp_percent("[download]  42.5% of   10.00MiB at  2.00MiB/s"),
+            Some(42.5)
+        );
+        let req = DownloadRequest {
+            url: "https://youtu.be/abc".into(),
+            media_type: "audio".into(),
+            playlist: false,
+            channel: false,
+            codec: "opus".into(),
+            quality: "320k".into(),
+            compact: true,
+            output_dir: None,
+            po_token: None,
+            auto_po_token: false,
+            no_musicbrainz: false,
+            no_alerts: false,
+            dry_run: true,
+        };
+        let args = download::build_ytdlp_args(&req, std::path::Path::new("/a"), std::path::Path::new("/v"));
+        assert!(args.contains(&"opus".to_string()));
+        assert!(args.contains(&"https://youtu.be/abc".to_string()));
+
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_p5_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let track = base.join("del.opus");
+        std::fs::write(&track, b"opus").unwrap();
+        let archive = base.join("download_history.json");
+        let deleted = base.join("deleted_history.json");
+        std::fs::write(
+            &archive,
+            serde_json::json!({
+                "schema_version": 2,
+                "entries": {
+                    "d1": { "title": "ToDelete", "media_kind": "audio", "primary_file": track.display().to_string() }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let native = NativeRustBackend {
+            audio_dir: base.clone(),
+            video_dir: base.join("videos"),
+            archive_json: archive.clone(),
+            deleted_json: deleted.clone(),
+            lyrics_dir: base.join("lyrics"),
+            jobs: Default::default(),
+            logger: Arc::new(TuiLogger::in_dir(base.join("logs"))),
+        };
+        let client: &dyn BackendClient = &native;
+        let msg = client.delete_entry("d1", true).await.unwrap();
+        assert!(msg.contains("files_removed=1"));
+        assert!(!track.exists());
+        assert!(deleted.is_file());
 
         let _ = std::fs::remove_dir_all(&base);
     }
