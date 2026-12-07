@@ -18,7 +18,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         .map(|op| {
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{:<18} ", op.label), Style::default().fg(t.text_primary)),
-                Span::styled(op.cli_flag, Style::default().fg(t.text_muted)),
+                Span::styled(op.cli_flag, Style::default().fg(t.secondary)),
             ]))
         })
         .collect();

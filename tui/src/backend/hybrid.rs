@@ -1,0 +1,96 @@
+use std::sync::Arc;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use serde_json::Value;
+
+use super::native::NativeRustBackend;
+use super::python::PythonBackend;
+use super::{
+    BackendClient, BackupEntry, DeletedItem, DoctorInfo, DownloadRequest, HistoryItem,
+    RedownloadRequest, TaskStatus, TaskSummary,
+};
+
+pub struct HybridBackend {
+    native: NativeRustBackend,
+    python: Arc<PythonBackend>,
+    label: String,
+}
+
+impl HybridBackend {
+    pub fn new(native: NativeRustBackend, python: Arc<PythonBackend>) -> Self {
+        let label = format!("hybrid (rust+{})", python.backend_label());
+        Self {
+            native,
+            python,
+            label,
+        }
+    }
+}
+
+#[async_trait]
+impl BackendClient for HybridBackend {
+    async fn fetch_history(&self) -> Result<Vec<HistoryItem>> {
+        self.native.fetch_history().await
+    }
+
+    async fn fetch_deleted(&self) -> Result<Vec<DeletedItem>> {
+        self.native.fetch_deleted().await
+    }
+
+    async fn fetch_doctor(&self) -> Result<DoctorInfo> {
+        self.native.fetch_doctor().await
+    }
+
+    async fn fetch_backups(&self) -> Result<Vec<BackupEntry>> {
+        self.native.fetch_backups().await
+    }
+
+    async fn fetch_status(&self) -> Result<TaskStatus> {
+        self.python.fetch_status().await
+    }
+
+    async fn fetch_task_history(&self) -> Result<Vec<TaskSummary>> {
+        self.python.fetch_task_history().await
+    }
+
+    async fn preview_info(&self, url: &str, playlist: bool) -> Result<Value> {
+        self.python.preview_info(url, playlist).await
+    }
+
+    async fn start_download(&self, req: DownloadRequest) -> Result<String> {
+        self.python.start_download(req).await
+    }
+
+    async fn start_redownload(&self, req: RedownloadRequest) -> Result<String> {
+        self.python.start_redownload(req).await
+    }
+
+    async fn start_subtitles(&self, video_id: &str, language: &str) -> Result<String> {
+        self.python.start_subtitles(video_id, language).await
+    }
+
+    async fn start_artwork(&self, video_id: &str, timestamp: Option<&str>) -> Result<String> {
+        self.python.start_artwork(video_id, timestamp).await
+    }
+
+    async fn delete_entry(&self, video_id: &str, delete_files: bool) -> Result<String> {
+        self.python.delete_entry(video_id, delete_files).await
+    }
+
+    async fn run_maintenance(&self, operation: &str, payload: Value) -> Result<String> {
+        self.python.run_maintenance(operation, payload).await
+    }
+
+    async fn answer_prompt(&self, answer: &str) -> Result<()> {
+        self.python.answer_prompt(answer).await
+    }
+
+    async fn cancel_active(&self) -> Result<()> {
+        self.python.cancel_active().await
+    }
+
+    fn backend_label(&self) -> &str {
+        &self.label
+    }
+}

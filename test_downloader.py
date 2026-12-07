@@ -2515,5 +2515,11 @@ class DownloaderTests(unittest.TestCase):
             with open(sample, 'rb') as f:
                 self.assertEqual(f.read(), b'v1')
 
+    def test_main_routes_to_tui_with_theme(self):
+        with patch.object(SCRIPT, 'launch_tui', return_value=0) as mock_tui:
+            rc = SCRIPT.main(['--tui', '--theme', 'cosmere'])
+        self.assertEqual(rc, 0)
+        mock_tui.assert_called_once_with(theme='cosmere')
+
 if __name__ == "__main__":
     unittest.main()

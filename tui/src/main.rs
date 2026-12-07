@@ -24,6 +24,8 @@ use tokio::sync::mpsc;
 use app::{
     AppState, DownloadField, Modal, Tab, TextInputAction, MAINTENANCE_OPS,
 };
+use backend::hybrid::HybridBackend;
+use backend::native::NativeRustBackend;
 use backend::python::{find_python_script, PythonBackend};
 use backend::{
     BackendClient, BackupEntry, DeletedItem, DoctorInfo, HistoryItem, RedownloadRequest,
@@ -49,6 +51,10 @@ struct Cli {
     /// Initial theme (sylphrena, cosmere, ansi16, tokyo-night, catppuccin-mocha, solarized-dark, etc.)
     #[arg(long, default_value = "sylphrena")]
     theme: String,
+
+    /// Backend mode: hybrid (native Rust reads + Python writes/downloads) or python (full Python API)
+    #[arg(long, default_value = "hybrid")]
+    backend: String,
 }
 
 enum BgEvent {
@@ -73,7 +79,14 @@ async fn main() -> Result<()> {
         let script = find_python_script(cli.script.as_deref())?;
         Arc::new(PythonBackend::spawn(&script, &cli.python).await?)
     };
-    let backend: Arc<dyn BackendClient> = python_backend.clone();
+    let backend: Arc<dyn BackendClient> = if cli.backend.eq_ignore_ascii_case("python") {
+        python_backend.clone()
+    } else {
+        Arc::new(HybridBackend::new(
+            NativeRustBackend::from_default_dirs(),
+            python_backend.clone(),
+        ))
+    };
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -803,5 +816,76 @@ mod tests {
         }
         app.modal = Some(Modal::ThemePicker { selected: 0 });
         terminal.draw(|f| ui::render(f, &app)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_rust_backend_reads_history_deleted_and_backups() {
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(base.join(".pyytdl_backups")).unwrap();
+        let track = base.join("song.opus");
+        std::fs::write(&track, b"opus").unwrap();
+        std::fs::write(
+            base.join(".pyytdl_backups/song.opus.edit-tags.bak.2026-12-07--17-15-00"),
+            b"bak",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("download_history.json"),
+            serde_json::json!({
+                "schema_version": 2,
+                "entries": {
+                    "v1": {
+                        "title": "Syl Song",
+                        "media_kind": "audio",
+                        "primary_file": track.display().to_string(),
+                        "downloaded_at": "2026-12-07T10:00:00Z"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("deleted_history.json"),
+            serde_json::json!({
+                "entries": [{
+                    "video_id": "v0",
+                    "deleted_at": "2026-12-06T10:00:00Z",
+                    "reason": "manual",
+                    "entry": { "title": "Old Track", "media_kind": "audio" }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let native = NativeRustBackend {
+            audio_dir: base.clone(),
+            video_dir: base.join("videos"),
+            archive_json: base.join("download_history.json"),
+            deleted_json: base.join("deleted_history.json"),
+        };
+
+        let hist = native.fetch_history().await.unwrap();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].status, "present");
+        assert_eq!(hist[0].title, "Syl Song");
+
+        let del = native.fetch_deleted().await.unwrap();
+        assert_eq!(del.len(), 1);
+        assert_eq!(del[0].video_id.as_deref(), Some("v0"));
+
+        let baks = native.fetch_backups().await.unwrap();
+        assert_eq!(baks.len(), 1);
+        assert!(baks[0].name.contains("edit-tags.bak."));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

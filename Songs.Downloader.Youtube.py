@@ -3725,6 +3725,29 @@ class WebUIHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(404)
         self.end_headers()
 
+def launch_tui(theme=None):
+    """Launch the Rust Ratatui dashboard, preferring a compiled binary over cargo run."""
+    script_path = os.path.abspath(__file__)
+    repo_dir = os.path.dirname(script_path)
+    candidates = [
+        os.path.join(repo_dir, 'tui', 'target', 'release', 'pyytdl-tui'),
+        os.path.join(repo_dir, 'tui', 'target', 'debug', 'pyytdl-tui'),
+    ]
+    binary = next((p for p in candidates if os.path.isfile(p)), None) or shutil.which('pyytdl-tui')
+    extra_args = ['--script', script_path, '--python', sys.executable]
+    if theme:
+        extra_args.extend(['--theme', str(theme)])
+    if binary:
+        cmd = [binary, *extra_args]
+    else:
+        manifest = os.path.join(repo_dir, 'tui', 'Cargo.toml')
+        if not os.path.isfile(manifest) or not shutil.which('cargo'):
+            print('Error: pyytdl-tui binary not found and cargo is unavailable.', file=sys.stderr)
+            return 1
+        cmd = ['cargo', 'run', '--quiet', '--manifest-path', manifest, '--', *extra_args]
+    return subprocess.run(cmd).returncode
+
+
 def start_web_server(port=8080, open_browser=True):
     addr = ('127.0.0.1', port)
     try:
@@ -3833,6 +3856,8 @@ def parse_args(args=None):
     parser.add_argument('--filter', dest='filter_kind', choices=['audio', 'video', 'present', 'missing'], help='Filter history by media kind or disk presence')
     parser.add_argument('--info', action='store_true', help='Preview metadata for the given video or playlist URL without downloading')
     parser.add_argument('--web', '--gui', dest='web_gui', action='store_true', help='Launch the interactive web interface GUI in your browser')
+    parser.add_argument('--tui', dest='tui', action='store_true', help='Launch the interactive Rust TUI dashboard')
+    parser.add_argument('--theme', help='Theme name for --tui (e.g. sylphrena, cosmere, ansi16, tokyo-night, catppuccin-mocha)')
     parser.add_argument('--port', type=int, default=8080, help='Port to run the web interface on (default: 8080)')
     parser.add_argument('--no-browser', action='store_true', help='Do not automatically open the browser when launching the web interface')
     parser.add_argument('url', nargs='?', help='YouTube video or playlist URL to download')
@@ -4475,6 +4500,8 @@ def main(argv=None):
     if getattr(args, 'doctor', False):
         ok = run_doctor()
         return 0 if ok else 1
+    if getattr(args, 'tui', False):
+        return launch_tui(theme=getattr(args, 'theme', None))
     if getattr(args, 'web_gui', False):
         port = getattr(args, 'port', 8080)
         open_browser = not getattr(args, 'no_browser', False)
