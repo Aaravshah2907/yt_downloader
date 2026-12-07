@@ -19,10 +19,12 @@ from backup_utils import (
     BACKUP_DIR_NAME,
     build_backup_path,
     create_timestamped_backup,
+    load_shared_env,
     prune_backup_dirs,
 )
 
-MUSIC_DIR = os.path.expanduser("~/Documents/Personal/Yt-Music")
+load_shared_env()
+MUSIC_DIR = os.path.expanduser(os.environ.get("YT_DOWNLOAD_DIR") or "~/Documents/Personal/Yt-Music")
 
 
 def canonical_path(path):

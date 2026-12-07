@@ -1,42 +1,42 @@
 # TODO
 
-## Onboarding, Config & Installation
+## Milestone 1: Config & Installer Foundation
 
-- [ ] **Unified path configuration (`~/.config/pyytdl/env` & `config.json`)**
-  - Store `audio_dir`, `video_dir`, `lyrics_dir`, and `mpd_playlist_dir` in the config file and read them from there across all Rust (`ruytdl`, `ruytdl-tui`) and Python (`Songs.Downloader.Youtube.py`, `optimize_library.py`, `sync_lyrics.py`, `generate_playlists.py`) scripts instead of hardcoded `~/Documents/Personal/...` paths.
-- [ ] **Single-command installer (`install.sh`) + `cargo install --path tui`**
-  - Create one `./install.sh` command that:
-    1. Prompts for `audio_dir`, `video_dir`, and `lyrics_dir` (with sensible defaults) and writes `~/.config/pyytdl/env`.
-    2. Runs `cargo install --path tui` (installing `ruytdl` and `pyytdl-tui` onto `~/.cargo/bin`) and checks `yt-dlp` / `ffmpeg` / `ffprobe` dependencies.
-    3. Optionally configures shell aliases (`ruytdl`, `ruytdl-tui`, `pyytdl`).
+- [x] **1.1 Unified path config across all Python & Rust tools**
+  - Read `YT_DOWNLOAD_DIR`, `YT_VIDEO_DIR`, `MPD_LYRICS_DIR`, and `MPD_PLAYLIST_DIR` from `~/.config/pyytdl/env` (or `PYYTDL_ENV_FILE`) in `Songs.Downloader.Youtube.py`, `optimize_library.py`, `sync_lyrics.py`, `generate_playlists.py`, and `NativeRustBackend`.
+- [ ] **1.2 Single-command installer (`install.sh` + `cargo install --path tui`)**
+  - Prompt for `audio_dir`, `video_dir`, `lyrics_dir`, and `mpd_playlist_dir` (with defaults) and write `~/.config/pyytdl/env`.
+  - Run `cargo install --path tui` (installing `ruytdl` & `pyytdl-tui`), verify `yt-dlp`/`ffmpeg`/`ffprobe`, and print/configure shell aliases.
 
-## Cross-Platform & TUI Features
+## Milestone 2: `[5] About` Page (`ruytdl-tui`)
 
-- [ ] **Cross-platform OS adapters**
-  - Replace macOS-only `pbpaste`, `open -R`, and `osascript` with cross-platform Rust crates (`arboard` for clipboard, `open` / `opener` for file reveal) so Linux and Windows users get the same UX.
-- [ ] **Audio preview / playback inside TUI**
-  - Play/pause audio previews directly from `[2] Library` (via `ffplay` or `rodio`) without requiring `mpc`/`mpd`.
-- [ ] **SponsorBlock integration (`--sponsorblock` & existing-file strip)**
-  - Add `--sponsorblock` toggle on downloads (`yt-dlp --sponsorblock-remove music_offtopic,intro,outro,sponsor`) to strip non-music segments automatically.
-  - Add `--strip-sponsorblock --id <id> | --path <file>` to strip non-music segments from an *already-downloaded* file (querying the SponsorBlock API by video ID + cutting/concatenating with `ffmpeg`, retaining a `.pyytdl_backups` backup).
-- [ ] **Concurrent download queue**
-  - Download multiple URLs in parallel (bounded worker pool via `tokio::sync::Semaphore`) for `--batch-file`, `--redownload-all`, and TUI batch downloads instead of strictly sequentially.
+- [ ] **2.1 Tab wiring (`Tab::About`)**
+  - Add `Tab::About` (`5 About`) to `Tab::ALL` (`tui/src/app.rs`), bind `KeyCode::Char('5')`, update footer to `[1-5] Tabs`, and update `handle_mouse()` tab-click ranges.
+- [ ] **2.2 About UI view & tests (`tui/src/ui/about.rs`)**
+  - Display version, backend mode, theme, config/env/log paths, live library + `.pyytdl_backups` stats, theme color swatches, and a scrollable CLI/TUI cheat-sheet, plus a `TestBackend` render test.
 
-## Planned Feature: `[5] About` Page (`ruytdl-tui` & Web UI)
+## Milestone 3: SponsorBlock Integration
 
-- [ ] **Add `[5] About` tab (`tui/src/ui/about.rs`)**
-  - **1. App & Environment Overview**
-    - Display `pyytdl-tui` / `ruytdl` version (`env!("CARGO_PKG_VERSION")`), active backend mode (`rust` / `hybrid` / `python`), active theme name, config path (`~/.config/pyytdl-tui/config.json`), shared env path (`~/.config/pyytdl/env`), and log paths (`tui.out.log` / `tui.err.log`).
-  - **2. Live Library & Backup Stats**
-    - Summarize tracked entries from `app.history` (total, audio vs video, present vs missing), deleted audit count (`app.deleted.len()`), and `.pyytdl_backups` count + total disk size (`app.backups`).
-  - **3. Active Theme Palette Preview**
-    - Render color swatches for the current theme's `accent`, `secondary`, `success`, `warning`, `danger`, `text_primary`, and `text_muted` tokens.
-  - **4. Scrollable CLI & TUI Cheat-Sheet**
-    - List all `ruytdl` CLI flags/subcommands (`--tui`, `--web`, `--clean-backups`, `--review-metadata`, `--optimize-library`, `--sync-lyrics`, `--backfill-tags`, `--backfill-covers`, `--track-untracked`, `--redownload-all`, `--repair-history`, `--prune-history`, `--doctor`) and TUI keybindings (`[1-5]`, `[a]` Cover Art, `[o]` Finder, `[P]` mpc, `[Space]` Mark, `[T]` Theme, `[C]`/`[D]`/`[b]` Backups, `[u]` Update `yt-dlp`), scrollable with `↑`/`↓`/`PgUp`/`PgDn` and mouse wheel.
-  - **5. Wiring & Tests**
-    - Add `Tab::About` to `Tab::ALL` (`tui/src/app.rs`), bind `KeyCode::Char('5')`, update footer hint to `[1-5] Tabs`, adjust `handle_mouse()` tab-click ranges (`tui/src/main.rs`), and add a `TestBackend` render test.
+- [ ] **3.1 Download-time `--sponsorblock` flag**
+  - Add `--sponsorblock` to `ruytdl` CLI, `DownloadForm` in TUI, and `build_ytdlp_args_ex()` (`--sponsorblock-remove music_offtopic,intro,outro,sponsor`).
+- [ ] **3.2 Existing-file `--strip-sponsorblock`**
+  - Add `ruytdl --strip-sponsorblock --id <id> | --path <file> [--dry-run]` to query the SponsorBlock API and cut/concat non-music segments via `ffmpeg` (retaining `.strip-sponsorblock.bak.` in `.pyytdl_backups`).
+
+## Milestone 4: In-TUI Audio Preview & Concurrent Queue
+
+- [ ] **4.1 In-TUI audio preview (`[p]` in Library)**
+  - Play/stop audio previews directly from `[2] Library` via `ffplay -nodisp -autoexit` without requiring `mpc`/`mpd`.
+- [ ] **4.2 Concurrent download worker pool**
+  - Add bounded parallel downloads (`tokio::sync::Semaphore`) for `--batch-file`, `--redownload-all`, and TUI batch downloads.
+
+## Milestone 5: Cross-Platform Portability
+
+- [ ] **5.1 Cross-platform clipboard & file reveal**
+  - Replace macOS-only `pbpaste` and `open -R` with `arboard` and `opener` crates.
+- [ ] **5.2 Cross-platform notification fallback**
+  - Keep `~/.config/shell/functions.sh` `alert` primary, with portable fallback on Linux/Windows.
 
 ## Maybe / Backlog
 
-- [ ] **Modularize `Songs.Downloader.Youtube.py` into a `pyytdl/` package**
-  - Split the 4.6k-line script into `history.py`, `metadata.py`, `downloader.py`, `web.py`, and `cli.py`. Low priority since the Python version is in maintenance-only mode in favor of `ruytdl` / `ruytdl-tui`.
+- [ ] **B.1 Modularize `Songs.Downloader.Youtube.py` into a `pyytdl/` package**
+  - Split the 4.6k-line script into `history.py`, `metadata.py`, `downloader.py`, `web.py`, and `cli.py` (low priority).

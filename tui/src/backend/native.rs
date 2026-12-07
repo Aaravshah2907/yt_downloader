@@ -24,6 +24,7 @@ pub struct NativeRustBackend {
     pub archive_json: PathBuf,
     pub deleted_json: PathBuf,
     pub lyrics_dir: PathBuf,
+    pub mpd_playlist_dir: PathBuf,
     pub jobs: NativeJobState,
     pub logger: Arc<TuiLogger>,
 }
@@ -103,6 +104,7 @@ impl NativeRustBackend {
         let audio_dir = resolve_dir(&env_map, "YT_DOWNLOAD_DIR", home.join("Documents/Personal/Yt-Music"));
         let video_dir = resolve_dir(&env_map, "YT_VIDEO_DIR", home.join("Documents/Personal/Yt-Videos"));
         let lyrics_dir = resolve_dir(&env_map, "MPD_LYRICS_DIR", home.join("Documents/Personal/mpd/lyrics"));
+        let mpd_playlist_dir = resolve_dir(&env_map, "MPD_PLAYLIST_DIR", home.join("Documents/Personal/mpd/playlists"));
         let archive_json = audio_dir.join("download_history.json");
         let deleted_json = audio_dir.join("deleted_history.json");
         Self {
@@ -111,6 +113,7 @@ impl NativeRustBackend {
             archive_json,
             deleted_json,
             lyrics_dir,
+            mpd_playlist_dir,
             jobs: NativeJobState::default(),
             logger,
         }

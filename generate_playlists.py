@@ -5,10 +5,11 @@ import json
 import os
 import subprocess
 
-from backup_utils import prune_backup_dirs
+from backup_utils import load_shared_env, prune_backup_dirs
 
-MUSIC_DIR = os.path.expanduser("~/Documents/Personal/Yt-Music")
-PLAYLIST_DIR = os.path.expanduser("~/Documents/Personal/mpd/playlists")
+load_shared_env()
+MUSIC_DIR = os.path.expanduser(os.environ.get("YT_DOWNLOAD_DIR") or "~/Documents/Personal/Yt-Music")
+PLAYLIST_DIR = os.path.expanduser(os.environ.get("MPD_PLAYLIST_DIR") or "~/Documents/Personal/mpd/playlists")
 
 
 def main():

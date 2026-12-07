@@ -1485,6 +1485,7 @@ mod tests {
             archive_json: base.join("download_history.json"),
             deleted_json: base.join("deleted_history.json"),
             lyrics_dir: base.join("lyrics"),
+            mpd_playlist_dir: base.join("playlists"),
             jobs: Default::default(),
             logger: Arc::new(TuiLogger::in_dir(base.join("logs"))),
         };
@@ -1681,6 +1682,7 @@ mod tests {
             archive_json: archive.clone(),
             deleted_json: deleted.clone(),
             lyrics_dir: base.join("lyrics"),
+            mpd_playlist_dir: base.join("playlists"),
             jobs: Default::default(),
             logger: Arc::new(TuiLogger::in_dir(base.join("logs"))),
         };
@@ -1791,6 +1793,7 @@ mod tests {
             archive_json: base.join("download_history.json"),
             deleted_json: base.join("deleted_history.json"),
             lyrics_dir: base.join("lyrics"),
+            mpd_playlist_dir: base.join("playlists"),
             jobs: Default::default(),
             logger: Arc::new(TuiLogger::in_dir(base.join("logs"))),
         };

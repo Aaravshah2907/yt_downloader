@@ -8,6 +8,25 @@ import sys
 BACKUP_DIR_NAME = ".pyytdl_backups"
 
 
+def load_shared_env(env_file=None):
+    """Load KEY=VALUE defaults from ~/.config/pyytdl/env (or PYYTDL_ENV_FILE) into os.environ."""
+    path = os.path.expanduser(env_file or os.environ.get("PYYTDL_ENV_FILE") or "~/.config/pyytdl/env")
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                k, v = k.strip(), v.strip().strip('"').strip("'")
+                if k:
+                    os.environ.setdefault(k, v)
+    except OSError:
+        pass
+
+
 def format_backup_timestamp(dt=None):
     """Return a filesystem-safe local timestamp in YYYY-MM-DD--HH-MM-SS format."""
     return (dt or datetime.now()).strftime("%Y-%m-%d--%H-%M-%S")

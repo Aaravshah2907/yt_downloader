@@ -33,6 +33,7 @@ from backup_utils import (
     BACKUP_DIR_NAME,
     build_backup_path,
     create_timestamped_backup as _create_backup,
+    load_shared_env,
     prune_backup_dirs,
     restore_backups,
 )
@@ -47,27 +48,10 @@ def sanitize_filename(name):
 def expand_path(path):
     return os.path.expanduser(path)
 
-def _load_shared_env():
-    env_file = expand_path(os.environ.get('PYYTDL_ENV_FILE') or '~/.config/pyytdl/env')
-    if not os.path.isfile(env_file):
-        return
-    try:
-        with open(env_file, 'r', encoding='utf-8') as f:
-            for line in f:
-                s = line.strip()
-                if not s or s.startswith('#') or '=' not in s:
-                    continue
-                k, v = s.split('=', 1)
-                k, v = k.strip(), v.strip().strip('"').strip("'")
-                if k:
-                    os.environ.setdefault(k, v)
-    except OSError:
-        pass
-
-_load_shared_env()
+load_shared_env()
 VIDEO_DIR = expand_path(os.environ.get('YT_VIDEO_DIR') or '~/Documents/Personal/Yt-Videos/')
 AUDIO_DIR = expand_path(os.environ.get('YT_DOWNLOAD_DIR') or '~/Documents/Personal/Yt-Music/')
-MPD_PLAYLIST_DIR = expand_path('~/Documents/Personal/mpd/playlists/')
+MPD_PLAYLIST_DIR = expand_path(os.environ.get('MPD_PLAYLIST_DIR') or '~/Documents/Personal/mpd/playlists/')
 MPD_LYRICS_DIR = expand_path(os.environ.get('MPD_LYRICS_DIR') or '~/Documents/Personal/mpd/lyrics/')
 METADATA_REVIEW_JSON = os.path.join(AUDIO_DIR, 'metadata_review.json')
 AUDIO_CODECS = ('mp3', 'm4a', 'opus')
