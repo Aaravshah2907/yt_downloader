@@ -21,6 +21,10 @@
   - Add `--sponsorblock` to `ruytdl` CLI, `DownloadForm` in TUI, and `build_ytdlp_args_ex()` (`--sponsorblock-remove music_offtopic,intro,outro,sponsor`).
 - [ ] **3.2 Existing-file `--strip-sponsorblock`**
   - Add `ruytdl --strip-sponsorblock --id <id> | --path <file> [--dry-run]` to query the SponsorBlock API and cut/concat non-music segments via `ffmpeg` (retaining `.strip-sponsorblock.bak.` in `.pyytdl_backups`).
+- [ ] **3.3 Separate Audio/Video format & quality defaults across `[5] About` and shared config dir**
+  - Split the single `Quality` cycle in `TuiConfig` / `CONFIG_FIELDS` into distinct **Audio Format** (`opus`/`mp3`/`m4a`), **Audio Quality** (`320k`/`256k`/`192k`/`128k`), **Video Format** (`mp4`/`mkv`/`webm`), and **Video Quality** (`best`/`1080p`/`720p`/`480p`).
+  - Persist `YT_AUDIO_FORMAT`, `YT_AUDIO_QUALITY`, `YT_VIDEO_FORMAT`, and `YT_VIDEO_QUALITY` in `~/.config/pyytdl/env` (shared config dir) so `ruytdl` CLI, Web GUI, Python scripts, and `pyytdl-tui` share the same defaults.
+  - Display the shared config dir path (`~/.config/pyytdl/`) and active Audio/Video format + quality defaults in the `[5] About` **App & Environment** summary and editable **Settings** list.
 
 ## Milestone 4: In-TUI Audio Preview & Concurrent Queue
 
