@@ -61,7 +61,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         .collect();
 
     let form_block = Block::default()
-        .title(" Download Options  [↑/↓] Select  [Enter/Space] Toggle/Edit  [s] Start  [i] Info ")
+        .title(" Download  [↑/↓] Move  [Enter] Edit  [v] Paste  [s] Start  [i] Info ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.border_focus))
         .style(Style::default().bg(t.bg_surface).fg(t.text_primary));

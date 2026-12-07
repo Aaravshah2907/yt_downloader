@@ -180,6 +180,32 @@ Library Tab:
                 .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
             frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), popup);
         }
+        Modal::ConfirmMaintenance { label, preview, .. } => {
+            let popup = centered_rect(64, 32, area);
+            frame.render_widget(Clear, popup);
+            let text = format!(
+                "Dry-Run is OFF. Ready to apply '{label}':\n\n{preview}\n\nBackups will be saved to .pyytdl_backups.\n[y / Enter] Proceed  [n / Esc] Cancel"
+            );
+            let block = Block::default()
+                .title(" Confirm Maintenance Apply ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(t.warning))
+                .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
+            frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), popup);
+        }
+        Modal::PlaylistChoice { url, .. } => {
+            let popup = centered_rect(64, 28, area);
+            frame.render_widget(Clear, popup);
+            let text = format!(
+                "This YouTube URL contains both a video ID and a playlist:\n  {url}\n\n[s] Single track only  |  [p] Whole playlist  |  [Esc] Cancel"
+            );
+            let block = Block::default()
+                .title(" Single Track or Playlist? ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(t.accent))
+                .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
+            frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), popup);
+        }
         Modal::EditTags { fields, focused, .. } => {
             let popup = centered_rect(66, 52, area);
             frame.render_widget(Clear, popup);

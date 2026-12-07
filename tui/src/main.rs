@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
-use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -64,6 +67,7 @@ enum BgEvent {
     Status(Result<TaskStatus>),
     InfoPreview(Result<String>),
     MaintenanceOutput(String),
+    MaintenanceConfirm { op_id: String, label: String, preview: String },
     Banner(String),
 }
 
@@ -113,19 +117,60 @@ async fn main() -> Result<()> {
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
     let res = run_app(&mut terminal, backend, theme_id, &saved_cfg, &backend_mode, log_paths, cfg_path).await;
 
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
     terminal.show_cursor()?;
     if let Some(py) = python_child {
         py.shutdown().await;
     }
 
     res
+}
+
+fn clean_youtube_url(raw: &str) -> (String, bool) {
+    let trimmed = raw.trim();
+    let Some((base, query)) = trimmed.split_once('?') else {
+        return (trimmed.to_string(), false);
+    };
+    let mut has_v = false;
+    let mut has_list = false;
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|part| {
+            let key = part.split('=').next().unwrap_or("");
+            if key == "v" { has_v = true; }
+            if key == "list" { has_list = true; }
+            !part.is_empty() && key != "si" && key != "pp"
+        })
+        .collect();
+    let cleaned = if kept.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", kept.join("&"))
+    };
+    (cleaned, has_v && has_list)
+}
+
+fn read_clipboard_youtube_url() -> Option<String> {
+    let out = std::process::Command::new("pbpaste").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.starts_with("https://www.youtube.com/")
+        || text.starts_with("https://youtube.com/")
+        || text.starts_with("https://youtu.be/")
+        || text.starts_with("https://m.youtube.com/")
+    {
+        Some(text)
+    } else {
+        None
+    }
 }
 
 fn read_log_tail(out_path: &str, err_path: &str) -> String {
@@ -152,6 +197,13 @@ async fn run_app(
 ) -> Result<()> {
     let mut app = AppState::new(theme_id, backend.backend_label().to_string());
     saved_cfg.apply_to_app(&mut app);
+    if app.download.url.is_empty() {
+        if let Some(clip) = read_clipboard_youtube_url() {
+            let (cleaned, _) = clean_youtube_url(&clip);
+            app.download.url = cleaned;
+            app.banner = Some("Auto-filled YouTube URL from clipboard".to_string());
+        }
+    }
     app.log_paths = log_paths.clone();
     app.log_tail = read_log_tail(&log_paths.0, &log_paths.1);
     let (tx, mut rx) = mpsc::unbounded_channel::<BgEvent>();
@@ -181,8 +233,8 @@ async fn run_app(
             Some(ev) = rx.recv() => {
                 apply_bg_event(&mut app, ev);
             }
-            Some(Ok(Event::Key(key))) = events.next() => {
-                if key.kind == KeyEventKind::Press {
+            Some(Ok(ev)) = events.next() => match ev {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
                     let before = config::TuiConfig::from_app(&app, backend_mode);
                     handle_key(&mut app, key, &backend, &tx);
                     let after = config::TuiConfig::from_app(&app, backend_mode);
@@ -190,6 +242,11 @@ async fn run_app(
                         config::save_config(&cfg_path, &after);
                     }
                 }
+                Event::Mouse(mouse) => {
+                    let width = terminal.size().map(|s| s.width).unwrap_or(100);
+                    handle_mouse(&mut app, mouse, width);
+                }
+                _ => {}
             }
         }
     }
@@ -225,6 +282,9 @@ fn apply_bg_event(app: &mut AppState, ev: BgEvent) {
         BgEvent::MaintenanceOutput(msg) => {
             app.maintenance_output = Some(msg.clone());
             app.banner = Some(msg);
+        }
+        BgEvent::MaintenanceConfirm { op_id, label, preview } => {
+            app.modal = Some(Modal::ConfirmMaintenance { op_id, label, preview });
         }
         BgEvent::Banner(msg) => app.banner = Some(msg),
     }
@@ -436,6 +496,22 @@ fn handle_download_key(
         KeyCode::PageDown => {
             app.download_scroll = app.download_scroll.saturating_add(5);
         }
+        KeyCode::Char('v') => {
+            if let Some(clip) = read_clipboard_youtube_url() {
+                let (cleaned, both) = clean_youtube_url(&clip);
+                app.download.url = cleaned.clone();
+                if both && !app.download.playlist && !app.download.channel {
+                    app.modal = Some(Modal::PlaylistChoice {
+                        url: cleaned,
+                        start_immediately: false,
+                    });
+                } else {
+                    app.banner = Some("Pasted YouTube URL from clipboard".to_string());
+                }
+            } else {
+                app.banner = Some("No YouTube URL found in clipboard".to_string());
+            }
+        }
         KeyCode::Char('i') => {
             let url = app.download.url.trim().to_string();
             if url.is_empty() {
@@ -455,21 +531,20 @@ fn handle_download_key(
             });
         }
         KeyCode::Char('s') => {
-            let req = app.download.to_request();
-            if req.url.is_empty() {
+            let (cleaned, both) = clean_youtube_url(&app.download.url);
+            app.download.url = cleaned.clone();
+            if cleaned.is_empty() {
                 app.banner = Some("Enter a URL first".to_string());
                 return;
             }
-            app.info_preview = None;
-            let b = backend.clone();
-            let t = tx.clone();
-            tokio::spawn(async move {
-                let msg = match b.start_download(req).await {
-                    Ok(m) => m,
-                    Err(e) => format!("Download error: {e}"),
-                };
-                let _ = t.send(BgEvent::Banner(msg));
-            });
+            if both && !app.download.playlist && !app.download.channel {
+                app.modal = Some(Modal::PlaylistChoice {
+                    url: cleaned,
+                    start_immediately: true,
+                });
+                return;
+            }
+            start_download_now(app, backend, tx);
         }
         _ => {}
     }
@@ -585,6 +660,32 @@ fn handle_library_key(
                 }
             }
         }
+        KeyCode::Char('o') if !app.show_deleted => {
+            if let Some(item) = app.selected_history_item() {
+                if let Some(pf) = &item.primary_file {
+                    let _ = std::process::Command::new("open").args(["-R", pf]).spawn();
+                    app.banner = Some(format!("Revealed in Finder: {pf}"));
+                }
+            }
+        }
+        KeyCode::Char('P') if !app.show_deleted => {
+            if let Some(item) = app.selected_history_item() {
+                if item.media_kind == "audio" {
+                    if let Some(pf) = &item.primary_file {
+                        let rel = pf
+                            .split("Yt-Music/")
+                            .nth(1)
+                            .map(|s| format!("Yt-Music/{s}"))
+                            .unwrap_or_else(|| pf.clone());
+                        let _ = std::process::Command::new("mpc").args(["add", &rel]).status();
+                        let _ = std::process::Command::new("mpc").arg("play").status();
+                        app.banner = Some(format!("Queued in mpc: {}", item.title));
+                    }
+                } else {
+                    app.banner = Some("mpc playback is only for audio tracks".to_string());
+                }
+            }
+        }
         KeyCode::Char('d') if !app.show_deleted => {
             if let Some(item) = app.selected_history_item() {
                 app.modal = Some(Modal::ConfirmDelete {
@@ -633,8 +734,23 @@ fn handle_maintenance_key(
             app.maintenance_output = None;
             let dry_run = app.maintenance_dry_run;
             let op_id = op.id;
+            let op_label = op.label;
             let b = backend.clone();
             let t = tx.clone();
+            if !dry_run && matches!(op_id, "prune" | "repair" | "optimize") {
+                tokio::spawn(async move {
+                    let preview = b
+                        .run_maintenance(op_id, json!({ "dry_run": true }))
+                        .await
+                        .unwrap_or_else(|e| format!("Preview error: {e}"));
+                    let _ = t.send(BgEvent::MaintenanceConfirm {
+                        op_id: op_id.to_string(),
+                        label: op_label.to_string(),
+                        preview,
+                    });
+                });
+                return;
+            }
             tokio::spawn(async move {
                 let msg = b
                     .run_maintenance(op_id, json!({ "dry_run": dry_run }))
@@ -668,6 +784,24 @@ fn handle_doctor_key(
             refresh_all(backend, tx);
             app.log_tail = read_log_tail(&app.log_paths.0, &app.log_paths.1);
             app.banner = Some("Refreshed doctor diagnostics, logs & .pyytdl_backups".to_string());
+        }
+        KeyCode::Char('u') => {
+            let t = tx.clone();
+            app.banner = Some("Updating yt-dlp...".to_string());
+            tokio::spawn(async move {
+                let msg = match tokio::process::Command::new("yt-dlp").arg("-U").output().await {
+                    Ok(out) => {
+                        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if s.is_empty() {
+                            String::from_utf8_lossy(&out.stderr).trim().to_string()
+                        } else {
+                            s.lines().last().unwrap_or("yt-dlp updated").to_string()
+                        }
+                    }
+                    Err(e) => format!("yt-dlp -U failed: {e}"),
+                };
+                let _ = t.send(BgEvent::Banner(msg));
+            });
         }
         KeyCode::Char('b') => {
             if let Some(bak) = app.backups.get(app.backup_selected) {
@@ -806,6 +940,46 @@ fn handle_modal_key(
                 });
             }
         },
+        Modal::ConfirmMaintenance { op_id, label, preview } => match key.code {
+            KeyCode::Esc | KeyCode::Char('n') => {}
+            KeyCode::Enter | KeyCode::Char('y') => {
+                app.maintenance_output = None;
+                let b = backend.clone();
+                let t = tx.clone();
+                tokio::spawn(async move {
+                    let msg = b
+                        .run_maintenance(&op_id, json!({ "dry_run": false }))
+                        .await
+                        .unwrap_or_else(|e| format!("Maintenance error: {e}"));
+                    let _ = t.send(BgEvent::MaintenanceOutput(msg));
+                    let _ = t.send(BgEvent::History(b.fetch_history().await));
+                    let _ = t.send(BgEvent::Backups(b.fetch_backups().await));
+                });
+            }
+            _ => {
+                app.modal = Some(Modal::ConfirmMaintenance { op_id, label, preview });
+            }
+        },
+        Modal::PlaylistChoice { url, start_immediately } => match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Char('s') => {
+                app.download.playlist = false;
+                app.download.channel = false;
+                if start_immediately {
+                    start_download_now(app, backend, tx);
+                }
+            }
+            KeyCode::Char('p') => {
+                app.download.playlist = true;
+                app.download.channel = false;
+                if start_immediately {
+                    start_download_now(app, backend, tx);
+                }
+            }
+            _ => {
+                app.modal = Some(Modal::PlaylistChoice { url, start_immediately });
+            }
+        },
         Modal::EditTags {
             video_id,
             mut fields,
@@ -936,6 +1110,70 @@ fn handle_modal_key(
             }
             _ => app.modal = Some(Modal::TextInput { title, action, input }),
         },
+    }
+}
+
+fn start_download_now(
+    app: &mut AppState,
+    backend: &Arc<dyn BackendClient>,
+    tx: &mpsc::UnboundedSender<BgEvent>,
+) {
+    let req = app.download.to_request();
+    app.info_preview = None;
+    let b = backend.clone();
+    let t = tx.clone();
+    tokio::spawn(async move {
+        let msg = match b.start_download(req).await {
+            Ok(m) => m,
+            Err(e) => format!("Download error: {e}"),
+        };
+        let _ = t.send(BgEvent::Banner(msg));
+    });
+}
+
+fn handle_mouse(app: &mut AppState, mouse: MouseEvent, _width: u16) {
+    if app.modal.is_some() {
+        return;
+    }
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) if mouse.row == 1 => {
+            let x = mouse.column;
+            if x < 16 {
+                app.tab = Tab::Download;
+            } else if x < 31 {
+                app.tab = Tab::Library;
+            } else if x < 49 {
+                app.tab = Tab::Maintenance;
+            } else if x < 72 {
+                app.tab = Tab::Doctor;
+            }
+        }
+        MouseEventKind::ScrollUp => match app.tab {
+            Tab::Download => app.download_scroll = app.download_scroll.saturating_sub(3),
+            Tab::Library => app.library_selected = app.library_selected.saturating_sub(1),
+            Tab::Maintenance => app.maintenance_scroll = app.maintenance_scroll.saturating_sub(3),
+            Tab::Doctor => app.backup_selected = app.backup_selected.saturating_sub(1),
+        },
+        MouseEventKind::ScrollDown => match app.tab {
+            Tab::Download => app.download_scroll = app.download_scroll.saturating_add(3),
+            Tab::Library => {
+                let len = if app.show_deleted {
+                    app.deleted.len()
+                } else {
+                    app.filtered_history().len()
+                };
+                if len > 0 {
+                    app.library_selected = (app.library_selected + 1).min(len - 1);
+                }
+            }
+            Tab::Maintenance => app.maintenance_scroll = app.maintenance_scroll.saturating_add(3),
+            Tab::Doctor => {
+                if !app.backups.is_empty() {
+                    app.backup_selected = (app.backup_selected + 1).min(app.backups.len() - 1);
+                }
+            }
+        },
+        _ => {}
     }
 }
 
@@ -1366,6 +1604,35 @@ mod tests {
 
         let rev_msg = review::review_metadata(&base, true, false).await.unwrap();
         assert!(rev_msg.contains("No tracks pending metadata review"));
+
+        let (cleaned, both) = clean_youtube_url("https://www.youtube.com/watch?v=abc123&list=PLxyz&si=track&pp=1");
+        assert_eq!(cleaned, "https://www.youtube.com/watch?v=abc123&list=PLxyz");
+        assert!(both);
+
+        let (cleaned2, both2) = clean_youtube_url("https://youtu.be/abc123?si=xyz");
+        assert_eq!(cleaned2, "https://youtu.be/abc123");
+        assert!(!both2);
+
+        let mut app = AppState::new(ThemeId::Sylphrena, "rust".into());
+        handle_mouse(&mut app, MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 20,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        }, 100);
+        assert_eq!(app.tab, Tab::Library);
+
+        app.modal = Some(Modal::PlaylistChoice { url: cleaned, start_immediately: true });
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| ui::render(f, &app)).unwrap();
+
+        app.modal = Some(Modal::ConfirmMaintenance {
+            op_id: "prune".into(),
+            label: "Prune History".into(),
+            preview: "[dry-run] Would prune 1".into(),
+        });
+        terminal.draw(|f| ui::render(f, &app)).unwrap();
 
         let _ = std::fs::remove_dir_all(&base);
     }

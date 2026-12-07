@@ -31,7 +31,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
     };
 
     let doc_block = Block::default()
-        .title(" System Health (--doctor)  [R] Refresh ")
+        .title(" System Health (--doctor)  [R] Refresh  [u] Update yt-dlp ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.border))
         .style(Style::default().bg(t.bg_surface).fg(t.text_primary));

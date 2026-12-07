@@ -105,7 +105,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         }
     } else if let Some(item) = app.selected_history_item() {
         format!(
-            "Title:   {}\nID:      {}\nKind:    {}\nStatus:  {}\nDate:    {}\nURL:     {}\nPath:    {}\n\nActions:\n  [r] Redownload (--redownload)\n  [s] Subtitles (--download-subs)\n  [c] Cover Art (--redownload-cover)\n  [e] Edit Title Tag\n  [d] Delete (--delete)\n  [t] Toggle Deleted History\n  [R] Refresh List",
+            "Title:   {}\nID:      {}\nKind:    {}\nStatus:  {}\nDate:    {}\nURL:     {}\nPath:    {}\n\nActions:\n  [r] Redownload (--redownload)\n  [s] Subtitles (--download-subs)\n  [c] Cover Art (--redownload-cover)\n  [e] Edit Tags (multi-field)\n  [o] Reveal in Finder\n  [P] Play / Queue in mpc\n  [d] Delete (--delete)\n  [t] Toggle Deleted History\n  [R] Refresh List",
             item.title,
             item.video_id,
             item.media_kind,

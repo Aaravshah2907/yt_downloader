@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 
 use super::backup::{atomic_write_json, create_timestamped_backup, restore_backups};
 use super::logger::TuiLogger;
+use super::ops::refresh_mpd_database;
 use super::{DownloadRequest, RedownloadRequest, TaskStatus, TaskSummary};
 
 #[derive(Clone)]
@@ -394,6 +395,7 @@ pub fn delete_entry(
             }
         }
     }
+    refresh_mpd_database();
 
     Ok(format!(
         "Removed {video_id} from history (files_removed={files_removed})."

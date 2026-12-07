@@ -185,6 +185,14 @@ pub fn prune_history(archive_json: &Path, min_kb: Option<u64>, dry_run: bool) ->
     ))
 }
 
+pub fn refresh_mpd_database() {
+    let _ = std::process::Command::new("rmpc")
+        .arg("update")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
 pub fn write_audio_tags(path: &Path, updates: &Map<String, Value>) -> Result<()> {
     let mut tagged = lofty::read_from_path(path)
         .with_context(|| format!("Failed to read audio tags from {}", path.display()))?;
@@ -272,6 +280,7 @@ pub fn edit_entry_tags(
         restore_backups(&[(path.clone(), backup)]);
         return Err(err);
     }
+    refresh_mpd_database();
     Ok(format!(
         "Updated tags for {}. Backup retained: {}",
         path.display(),

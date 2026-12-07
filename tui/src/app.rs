@@ -168,6 +168,8 @@ pub enum Modal {
     Prompt { question: String, input: String },
     ConfirmDelete { video_id: String, title: String, delete_files: bool },
     ConfirmRestore { backup_path: String, backup_name: String, target_path: String },
+    ConfirmMaintenance { op_id: String, label: String, preview: String },
+    PlaylistChoice { url: String, start_immediately: bool },
     EditTags { video_id: String, fields: Vec<(String, String)>, focused: usize },
     TextInput { title: String, action: TextInputAction, input: String },
 }
