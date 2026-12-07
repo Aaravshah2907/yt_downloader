@@ -604,10 +604,12 @@ class DownloaderTests(unittest.TestCase):
             after = SCRIPT.load_archive(archive_json)
             self.assertNotIn("tinyid", after["entries"])
             self.assertFalse(os.path.exists(tiny_mp4))
-            backup_files = [name for name in os.listdir(tmp) if '.bak.' in name]
-            self.assertTrue(any(name.startswith('download_history.json.bak.') for name in backup_files))
-            media_backup = next(name for name in backup_files if name.startswith('tiny.mp4.bak.'))
-            with open(os.path.join(tmp, media_backup), 'rb') as f:
+            backup_dir = os.path.join(tmp, '.pyytdl_backups')
+            self.assertEqual([name for name in os.listdir(tmp) if '.bak.' in name], [])
+            backup_files = os.listdir(backup_dir)
+            self.assertTrue(any(name.startswith('download_history.json.prune-history.bak.') for name in backup_files))
+            media_backup = next(name for name in backup_files if name.startswith('tiny.mp4.prune-history.bak.'))
+            with open(os.path.join(backup_dir, media_backup), 'rb') as f:
                 self.assertEqual(f.read(), b'tiny')
             with open(archive_txt_video, "r", encoding="utf-8") as f:
                 self.assertNotIn("tinyid", f.read())
@@ -748,7 +750,8 @@ class DownloaderTests(unittest.TestCase):
             self.assertEqual(deleted["entries"][0]["video_id"], "vid1")
             with open(archive_txt, encoding="utf-8") as f:
                 self.assertNotIn("vid1", f.read())
-            self.assertTrue(any(name.startswith("download_history.json.bak.") for name in os.listdir(tmp)))
+            backup_dir = os.path.join(tmp, ".pyytdl_backups")
+            self.assertTrue(any(name.startswith("download_history.json.delete.bak.") for name in os.listdir(backup_dir)))
 
     def test_list_history_text_and_json(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -894,8 +897,9 @@ class DownloaderTests(unittest.TestCase):
             self.assertEqual(res["schema_version"], SCRIPT.HISTORY_SCHEMA_VERSION)
             self.assertEqual(res["entries"], {})
 
-            # Check that a .corrupted.* backup was created
-            backups = [f for f in os.listdir(tmp) if "corrupted" in f]
+            # Check that a .corrupted.* backup was created inside .pyytdl_backups
+            backup_dir = os.path.join(tmp, ".pyytdl_backups")
+            backups = [f for f in os.listdir(backup_dir) if ".load-archive.corrupted." in f]
             self.assertEqual(len(backups), 1)
 
     def test_run_doctor(self):
@@ -1054,7 +1058,7 @@ class DownloaderTests(unittest.TestCase):
                     'dry_run': False, 'video_id': 'audio1', 'tags': {'title': 'New title'},
                 })
             self.assertTrue(ok)
-            backup.assert_called_once_with(audio)
+            backup.assert_called_once_with(audio, operation='edit-tags')
             write_tags.assert_called_once_with(audio, {'title': 'New title'})
             self.assertIn('Backup retained:', output)
 
@@ -1106,7 +1110,7 @@ class DownloaderTests(unittest.TestCase):
                  patch.object(SCRIPT, '_refresh_mpd_database'), \
                  patch.object(SCRIPT, 'send_alert_notification'):
                 backfill_tags.main([])
-            backup.assert_called_once_with(audio)
+            backup.assert_called_once_with(audio, operation='backfill-tags')
             write_tags.assert_called_once()
 
     def test_gui_maintenance_prune_dry_run_leaves_archive_and_files_untouched(self):
@@ -1290,9 +1294,9 @@ class DownloaderTests(unittest.TestCase):
             self.assertTrue(captured['options']['writeautomaticsub'])
             self.assertEqual(captured['options']['subtitleslangs'], ['all'])
             with open(sidecar, encoding='utf-8') as f: self.assertEqual(f.read(), 'new caption')
-            backup = sidecar + '.bak.'
-            self.assertTrue(any(name.startswith(os.path.basename(backup)) for name in os.listdir(sub_dir)))
-            old_backup = next(os.path.join(sub_dir, name) for name in os.listdir(sub_dir) if name.startswith(os.path.basename(backup)))
+            backup_dir = os.path.join(sub_dir, '.pyytdl_backups')
+            self.assertTrue(any(name.startswith('track.en.srt.download-subs.bak.') for name in os.listdir(backup_dir)))
+            old_backup = next(os.path.join(backup_dir, name) for name in os.listdir(backup_dir) if name.startswith('track.en.srt.download-subs.bak.'))
             with open(old_backup, encoding='utf-8') as f: self.assertEqual(f.read(), 'old caption')
 
     def test_download_subtitles_does_not_report_old_sidecars_as_new_downloads(self):
@@ -1375,9 +1379,10 @@ class DownloaderTests(unittest.TestCase):
                 self.assertTrue(SCRIPT.redownload_cover_art(target=video))
             embed.assert_not_called()
             with open(poster, 'rb') as f: self.assertEqual(f.read(), b'new poster')
-            backups = [name for name in os.listdir(tmp) if name.startswith('movie.jpg.bak.')]
+            backup_dir = os.path.join(tmp, '.pyytdl_backups')
+            backups = [name for name in os.listdir(backup_dir) if name.startswith('movie.jpg.redownload-cover.bak.')]
             self.assertEqual(len(backups), 1)
-            with open(os.path.join(tmp, backups[0]), 'rb') as f: self.assertEqual(f.read(), b'old poster')
+            with open(os.path.join(backup_dir, backups[0]), 'rb') as f: self.assertEqual(f.read(), b'old poster')
 
     def test_audio_subtitle_sidecars_are_included_in_delete_targets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2085,7 +2090,7 @@ class DownloaderTests(unittest.TestCase):
             remaining = SCRIPT._load_metadata_review(review_file)
             self.assertEqual(len(remaining), 1)
             self.assertEqual(remaining[0]["file"], os.path.normpath(f3))
-            self.assertTrue(any(name.startswith('song2.mp3.bak.') for name in os.listdir(tmp)))
+            self.assertTrue(any(name.startswith('song2.mp3.review-metadata.bak.') for name in os.listdir(os.path.join(tmp, '.pyytdl_backups'))))
 
     def test_download_youtube_defaults_to_compact_opus_and_supports_no_compact(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2208,9 +2213,10 @@ class DownloaderTests(unittest.TestCase):
             self.assertIn("saved=", out)
             self.assertIn("Backup created:", out)
             self.assertIn("Backup kept at:", out)
-            bak_dirs = [p for p in os.listdir(os.path.dirname(tmp)) if p.startswith(os.path.basename(tmp) + ".bak.")]
+            backup_dir = os.path.join(tmp, ".pyytdl_backups")
+            bak_dirs = [p for p in os.listdir(backup_dir) if p.startswith("library.optimize-library.bak.")]
             self.assertEqual(len(bak_dirs), 1)
-            shutil.rmtree(os.path.join(os.path.dirname(tmp), bak_dirs[0]), ignore_errors=True)
+            shutil.rmtree(os.path.join(backup_dir, bak_dirs[0]), ignore_errors=True)
             self.assertFalse(os.path.exists(mp3_path))
             self.assertTrue(os.path.exists(opus_path))
             self.assertIn(["rmpc", "update"], calls)
@@ -2311,6 +2317,7 @@ class DownloaderTests(unittest.TestCase):
             self.assertIsNone(backup)
             with open(archive, "rb") as f:
                 self.assertEqual(f.read(), before)
+            self.assertFalse(os.path.exists(os.path.join(tmp, ".pyytdl_backups")))
             self.assertEqual([name for name in os.listdir(tmp) if ".bak." in name], [])
 
     def test_redownload_cover_art_thumbnail_and_timestamp(self):
@@ -2437,7 +2444,7 @@ class DownloaderTests(unittest.TestCase):
                 self.assertFalse(called_options['compact'])
                 self.assertEqual(called_options['output_dir'], tmp)
                 self.assertTrue(called_options['force_redownload'])
-                self.assertTrue(any(name.startswith('track.opus.bak.') for name in os.listdir(tmp)))
+                self.assertTrue(any(name.startswith('track.opus.redownload.bak.') for name in os.listdir(os.path.join(tmp, '.pyytdl_backups'))))
             self.assertTrue(SCRIPT.parse_args(["--redownload", "--no-compact", opus_path]).redownload)
 
     def test_redownload_tracked_selects_video_workflow(self):
@@ -2475,6 +2482,38 @@ class DownloaderTests(unittest.TestCase):
                 self.assertFalse(SCRIPT.redownload_tracked(video_id='vidfail'))
             with open(media, 'rb') as f:
                 self.assertEqual(f.read(), b'original video')
+
+    def test_backup_utils_folder_timestamp_collision_and_walk_pruning(self):
+        import re
+        import backup_utils
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = os.path.join(tmp, 'song.opus')
+            with open(sample, 'wb') as f:
+                f.write(b'v1')
+            b1 = backup_utils.create_timestamped_backup(sample, operation='Edit Tags')
+            self.assertEqual(os.path.dirname(b1), os.path.join(tmp, '.pyytdl_backups'))
+            self.assertRegex(
+                os.path.basename(b1),
+                r'^song\.opus\.edit-tags\.bak\.\d{4}-\d{2}-\d{2}--\d{2}-\d{2}-\d{2}$',
+            )
+            # Force same-second collision to verify unique suffixing.
+            ts = re.search(r'\d{4}-\d{2}-\d{2}--\d{2}-\d{2}-\d{2}$', b1).group(0)
+            b2 = backup_utils.build_backup_path(sample, operation='Edit Tags', timestamp=ts)
+            self.assertTrue(b2.endswith(f'.{ts}.1'))
+
+            # Verify prune_backup_dirs hides .pyytdl_backups during os.walk.
+            seen_files = []
+            for _dp, dirs, fns in os.walk(tmp):
+                backup_utils.prune_backup_dirs(dirs)
+                seen_files.extend(fns)
+            self.assertEqual(seen_files, ['song.opus'])
+
+            # Verify restore_backups restores original content.
+            with open(sample, 'wb') as f:
+                f.write(b'v2')
+            backup_utils.restore_backups({sample: b1})
+            with open(sample, 'rb') as f:
+                self.assertEqual(f.read(), b'v1')
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,13 @@ import unicodedata
 import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs, quote
+from backup_utils import (
+    BACKUP_DIR_NAME,
+    build_backup_path,
+    create_timestamped_backup as _create_backup,
+    prune_backup_dirs,
+    restore_backups,
+)
 
 def sanitize_filename(name):
     if not name: return "Unknown"
@@ -552,7 +559,7 @@ def load_archive(archive_path):
             return normalize_history_schema(data)
         except Exception as e:
             try:
-                backup = f"{archive_path}.corrupted.{int(datetime.now(timezone.utc).timestamp())}"
+                backup = build_backup_path(archive_path, operation='load-archive', suffix='corrupted')
                 shutil.copy2(archive_path, backup)
                 print(f"[!] Warning: Corrupted archive detected at {archive_path}; backed up to {backup}", file=sys.stderr)
             except Exception:
@@ -579,13 +586,9 @@ def canonical_media_path(path):
     """Return a stable comparison key for stored paths and selected files."""
     return os.path.normcase(os.path.abspath(os.path.expanduser(path)))
 
-def create_timestamped_backup(path):
-    """Copy a mutable archive beside itself before changing or removing records."""
-    if not os.path.isfile(path):
-        return None
-    backup_path = f"{path}.bak.{time.time_ns()}"
-    shutil.copy2(path, backup_path)
-    return backup_path
+def create_timestamped_backup(path, operation=None):
+    """Copy a mutable file into its directory's hidden backup folder before editing."""
+    return _create_backup(path, operation=operation)
 
 def write_text_atomically(path, contents):
     """Atomically replace a text index while retaining its mode bits."""
@@ -835,7 +838,8 @@ def reconcile_unknown_history_entries():
     for root in (VIDEO_DIR, AUDIO_DIR):
         if not os.path.isdir(root):
             continue
-        for parent, _, names in os.walk(root):
+        for parent, dirs, names in os.walk(root):
+            prune_backup_dirs(dirs)
             for name in names:
                 if os.path.splitext(name)[1].lower() in MEDIA_EXTENSIONS:
                     media_files.append(os.path.join(parent, name))
@@ -878,7 +882,7 @@ def reconcile_unknown_history_entries():
     existed_before = {}
     for path in dict.fromkeys(metadata_paths):
         existed_before[path] = os.path.isfile(path)
-        backup = create_timestamped_backup(path)
+        backup = create_timestamped_backup(path, operation='reconcile-history')
         if backup:
             backups[path] = backup
     try:
@@ -899,8 +903,7 @@ def reconcile_unknown_history_entries():
             save_deleted_history(deleted)
             remove_video_ids_from_archive_files(set(moved), media_kind=None, raise_errors=True)
     except Exception:
-        for path, backup in backups.items():
-            shutil.copy2(backup, path)
+        restore_backups(backups, label='reconcile backup')
         for path, existed in existed_before.items():
             if not existed and os.path.exists(path):
                 os.remove(path)
@@ -919,13 +922,13 @@ def prune_history(args):
         backups = {}
         try:
             for path in dict.fromkeys([ARCHIVE_JSON, *get_archive_cleanup_paths(None)]):
-                backup = create_timestamped_backup(path)
+                backup = create_timestamped_backup(path, operation='prune-history')
                 if backup:
                     backups[path] = backup
             for line in preview_text.splitlines():
                 prefix = '[dry-run] Would delete tiny invalid file: '
                 if line.startswith(prefix):
-                    backup = create_timestamped_backup(line[len(prefix):])
+                    backup = create_timestamped_backup(line[len(prefix):], operation='prune-history')
                     if backup:
                         backups[line[len(prefix):]] = backup
         except OSError as exc:
@@ -1049,11 +1052,7 @@ def prune_history(args):
         if removed_by_media['unknown']:
             remove_video_ids_from_archive_files(removed_by_media['unknown'], media_kind=None, raise_errors=True)
     except Exception as exc:
-        for path, backup in getattr(args, '_backup_map', {}).items():
-            try:
-                shutil.copy2(backup, path)
-            except OSError as restore_exc:
-                print(f'Failed to restore prune target {path} from {backup}: {restore_exc}', file=sys.stderr)
+        restore_backups(getattr(args, '_backup_map', {}), label='prune target')
         print(f'Prune rolled back after history/index update failure: {exc}', file=sys.stderr)
         return False
 
@@ -1694,7 +1693,7 @@ def review_metadata(review_path=None, input_fn=input, dry_run=False, cancel_even
                 print(f"[dry-run] Would update {os.path.basename(fpath)}: {mb['artist']} - {mb['title']} [{mb['album']}]")
                 still_failed.append(item)
                 continue
-            backup = create_timestamped_backup(fpath)
+            backup = create_timestamped_backup(fpath, operation='review-metadata')
             if _write_audio_tags(fpath, mb):
                 print(f"  [✓] Resolved: {os.path.basename(fpath)} -> {mb['artist']} - {mb['title']} [{mb['album']}]")
                 updated_any = True
@@ -1744,7 +1743,7 @@ def review_metadata(review_path=None, input_fn=input, dry_run=False, cancel_even
                 'album_artist': new_aa,
                 'composer': new_comp,
             }
-            backup = create_timestamped_backup(fpath)
+            backup = create_timestamped_backup(fpath, operation='review-metadata')
             if not backup:
                 print("  [!] Could not create a backup; keeping the item in the review list.")
                 remaining.append(item)
@@ -1760,7 +1759,7 @@ def review_metadata(review_path=None, input_fn=input, dry_run=False, cancel_even
 
     review_file = review_path or METADATA_REVIEW_JSON
     if remaining != items and os.path.isfile(review_file):
-        create_timestamped_backup(review_file)
+        create_timestamped_backup(review_file, operation='review-metadata')
     _save_metadata_review(remaining, review_path)
     if updated_any:
         _refresh_mpd_database()
@@ -3227,7 +3226,7 @@ def run_gui_maintenance(operation, payload):
                 for key, value in tags.items():
                     print(f'  {key}={value}')
             else:
-                backup = create_timestamped_backup(path)
+                backup = create_timestamped_backup(path, operation='edit-tags')
                 if not backup:
                     raise RuntimeError('Could not create an audio backup; no tags were changed.')
                 if not _write_audio_tags(path, tags):
@@ -3907,7 +3906,7 @@ def download_subtitles_tracked(target=None, video_id=None, language='en'):
                 existing = os.path.join(subtitle_dir, name)
                 stat = os.stat(existing)
                 before[name] = (stat.st_mtime_ns, stat.st_size)
-                backup = create_timestamped_backup(existing)
+                backup = create_timestamped_backup(existing, operation='download-subs')
                 if not backup:
                     raise RuntimeError(f'Could not back up existing subtitle before overwrite: {existing}')
                 backups.append((existing, backup))
@@ -3946,11 +3945,7 @@ def download_subtitles_tracked(target=None, video_id=None, language='en'):
         print(f'Downloaded subtitles: {os.path.join(subtitle_dir, created[0])}')
         return True
     except Exception as exc:
-        for original, backup in backups:
-            try:
-                shutil.copy2(backup, original)
-            except OSError as restore_exc:
-                print(f'Could not restore subtitle backup {backup}: {restore_exc}', file=sys.stderr)
+        restore_backups(backups, label='subtitle backup')
         if WEB_CANCEL_EVENT.is_set():
             for name in os.listdir(subtitle_dir):
                 if name.startswith(stem + '.') and name not in before and (name.lower().endswith(('.srt', '.vtt', '.ass', '.lrc')) or name.endswith('.part')):
@@ -4033,7 +4028,7 @@ def redownload_tracked(target=None, video_id=None, options=None):
     }
     try:
         for path in sorted(media_backups | sidecar_backups):
-            backup = create_timestamped_backup(path)
+            backup = create_timestamped_backup(path, operation='redownload')
             if backup:
                 backups.append((os.path.expanduser(path), backup))
     except OSError as exc:
@@ -4048,12 +4043,7 @@ def redownload_tracked(target=None, video_id=None, options=None):
         raise
     finally:
         if 'success' in locals() and not success:
-            for original, backup in backups:
-                try:
-                    shutil.copy2(backup, original)
-                    print(f'Restored original media after failed redownload: {original}', file=sys.stderr)
-                except OSError as exc:
-                    print(f'Could not restore {original} from backup {backup}: {exc}', file=sys.stderr)
+            restore_backups(backups, label='media backup')
     return success
 
 
@@ -4143,7 +4133,7 @@ def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=inp
 
         if is_video:
             poster_path = os.path.splitext(file_path)[0] + '.jpg'
-            backup = create_timestamped_backup(poster_path) if os.path.exists(poster_path) else None
+            backup = create_timestamped_backup(poster_path, operation='redownload-cover') if os.path.exists(poster_path) else None
             try:
                 shutil.copy2(cover_jpg, poster_path)
             except OSError as exc:
@@ -4154,7 +4144,7 @@ def redownload_cover_art(target=None, timestamp=None, confirm=None, input_fn=inp
             result_path = poster_path
         else:
             try:
-                backup = create_timestamped_backup(file_path)
+                backup = create_timestamped_backup(file_path, operation='redownload-cover')
             except OSError as exc:
                 print(f'Could not back up audio before changing cover art: {exc}', file=sys.stderr)
                 return False
@@ -4257,7 +4247,7 @@ def delete_entry(args):
     try:
         update_progress_state(status='backup', message='Backing up history and indexes')
         for path in metadata_paths:
-            backup = create_timestamped_backup(path)
+            backup = create_timestamped_backup(path, operation='delete')
             if backup:
                 backups[path] = backup
 
@@ -4285,11 +4275,7 @@ def delete_entry(args):
         cli_progress('Delete', total_steps, total_steps, final=True)
         update_progress_state(status='complete', percent=100, message='Deletion metadata updated')
     except Exception as exc:
-        for path, backup in backups.items():
-            try:
-                shutil.copy2(backup, path)
-            except Exception as restore_error:
-                print(f'Failed to restore metadata backup {backup}: {restore_error}', file=sys.stderr)
+        restore_backups(backups, label='metadata backup')
         for path in metadata_paths:
             if not existed_before[path] and os.path.exists(path):
                 try:

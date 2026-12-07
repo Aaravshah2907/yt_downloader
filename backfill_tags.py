@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 
+from backup_utils import prune_backup_dirs
+
 SCRIPT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Songs.Downloader.Youtube.py")
 
 
@@ -53,7 +55,8 @@ def main(argv=None):
                         url_by_file[os.path.normpath(fp)] = url
 
     updated = skipped = 0
-    for dp, _, fns in os.walk(root):
+    for dp, dirs, fns in os.walk(root):
+        prune_backup_dirs(dirs)
         for fn in sorted(fns):
             if not fn.lower().endswith((".mp3", ".m4a", ".opus")):
                 continue
@@ -78,7 +81,7 @@ def main(argv=None):
                 print(f"[dry-run] {rel}: {updates}")
                 updated += 1
                 continue
-            backup = ytdl.create_timestamped_backup(fp)
+            backup = ytdl.create_timestamped_backup(fp, operation="backfill-tags")
             if ytdl._write_audio_tags(fp, updates):
                 updated += 1
             elif backup:

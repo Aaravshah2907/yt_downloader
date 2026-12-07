@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 
+from backup_utils import prune_backup_dirs
+
 MUSIC_DIR = os.path.expanduser("~/Documents/Personal/Yt-Music")
 PLAYLIST_DIR = os.path.expanduser("~/Documents/Personal/mpd/playlists")
 
@@ -15,7 +17,8 @@ def main():
     args = parser.parse_args()
 
     buckets = {}
-    for dp, _, fns in os.walk(MUSIC_DIR):
+    for dp, dirs, fns in os.walk(MUSIC_DIR):
+        prune_backup_dirs(dirs)
         for fn in sorted(fns):
             if not fn.lower().endswith((".mp3", ".m4a", ".opus")):
                 continue

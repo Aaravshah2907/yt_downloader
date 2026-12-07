@@ -3,6 +3,7 @@
 ## Pending Tasks
 
 - [ ] Convert the entire thing from python3 -> rust if possible.
+- [ ] Build a Rust-based TUI dashboard (using the Python backend initially, with all CLI/GUI commands, subcommands, tests, and functions) for speed and accuracy, with the option to migrate the backend to Rust later.
 - [x] Check for realibility of the whole thing.
 - [x] Add a GUI.
 - [x] Add a CLI.

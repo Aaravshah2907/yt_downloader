@@ -15,6 +15,13 @@ import sys
 import tempfile
 import time
 
+from backup_utils import (
+    BACKUP_DIR_NAME,
+    build_backup_path,
+    create_timestamped_backup,
+    prune_backup_dirs,
+)
+
 MUSIC_DIR = os.path.expanduser("~/Documents/Personal/Yt-Music")
 
 
@@ -102,13 +109,13 @@ def write_json_atomically(path, data):
             os.remove(temp_path)
 
 
-def create_timestamped_backup(path):
-    """Create and return a timestamped sibling backup before a history edit."""
-    if not os.path.isfile(path):
-        return None
-    backup_path = f"{path}.bak.{time.time_ns()}"
-    shutil.copy2(path, backup_path)
-    return backup_path
+def _iter_convertible_audio(music_dir):
+    """Yield MP3/M4A paths under music_dir while skipping hidden backup folders."""
+    for dp, dirs, fns in os.walk(music_dir):
+        prune_backup_dirs(dirs)
+        for fn in fns:
+            if fn.lower().endswith((".mp3", ".m4a")):
+                yield os.path.join(dp, fn)
 
 
 def repair_history_archive(history_path, music_dir, dry_run=False):
@@ -131,7 +138,7 @@ def repair_history_archive(history_path, music_dir, dry_run=False):
         print("No stale history paths with matching Opus files were found.")
         return 0, None
 
-    backup_path = create_timestamped_backup(history_path)
+    backup_path = create_timestamped_backup(history_path, operation="repair-history")
     try:
         write_json_atomically(history_path, data)
         with open(history_path, "r", encoding="utf-8") as f:
@@ -249,11 +256,7 @@ def main():
             print(f"History repair failed: {exc}", file=sys.stderr)
             return 1
 
-    mp3s = [
-        os.path.join(dp, fn)
-        for dp, _, fns in os.walk(MUSIC_DIR)
-        for fn in fns if fn.lower().endswith((".mp3", ".m4a"))
-    ]
+    mp3s = list(_iter_convertible_audio(MUSIC_DIR))
     bak_dir = None
     if args.to_opus and not args.dry_run and mp3s:
         if not args.yes:
@@ -265,17 +268,12 @@ def main():
             if ans not in ("y", "yes"):
                 print("Cancelled.")
                 return
-        bak_dir = f"{os.path.normpath(MUSIC_DIR)}.bak.{int(time.time())}"
+        bak_dir = build_backup_path(os.path.join(os.path.normpath(MUSIC_DIR), "library"), operation="optimize-library")
         print(f"Creating backup: {bak_dir} ...")
-        shutil.copytree(MUSIC_DIR, bak_dir)
+        shutil.copytree(MUSIC_DIR, bak_dir, ignore=shutil.ignore_patterns(BACKUP_DIR_NAME))
         print(f"[✓] Backup created: {bak_dir}")
 
-    files = sorted(
-        os.path.join(dp, fn)
-        for dp, _, fns in os.walk(MUSIC_DIR)
-        for fn in fns
-        if fn.lower().endswith((".mp3", ".m4a"))
-    )
+    files = sorted(_iter_convertible_audio(MUSIC_DIR))
     mode_tag = "128k Opus + 600x600 art" if args.to_opus else "lossless 600x600 cover shrink"
     dry_tag = " [dry-run]" if args.dry_run else ""
     print(f"=== Library Optimizer ({mode_tag}){dry_tag} | {len(files)} file(s) ===")
@@ -376,7 +374,7 @@ def main():
                 entries = data.get("entries", {})
                 updated_hist = rewrite_history_audio_paths(entries, converted_map, MUSIC_DIR)
                 if updated_hist:
-                    history_backup = create_timestamped_backup(hist_path)
+                    history_backup = create_timestamped_backup(hist_path, operation="optimize-library")
                     write_json_atomically(hist_path, data)
                     print(f"History backup retained at: {history_backup}")
                 if count_stale_audio_paths(entries, MUSIC_DIR):

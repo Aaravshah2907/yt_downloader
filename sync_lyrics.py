@@ -129,9 +129,11 @@ def main():
             fetch_yt_subs_for_url(ytdl, url_by_file[target_key], target, lrc_out)
         return
 
+    from backup_utils import prune_backup_dirs
     saved = skipped = missed = 0
     processed = 0
-    for dp, _, fns in os.walk(root):
+    for dp, dirs, fns in os.walk(root):
+        prune_backup_dirs(dirs)
         for fn in sorted(fns):
             if not fn.lower().endswith((".mp3", ".m4a", ".opus")):
                 continue

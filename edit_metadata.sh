@@ -176,10 +176,14 @@ PY
   exit 0
 fi
 
-python3 - "$META_TMP" "${FILES[@]}" <<'PY'
-import os, shutil, subprocess, sys, time
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+python3 - "$SCRIPT_DIR" "$META_TMP" "${FILES[@]}" <<'PY'
+import os, subprocess, sys
 
-meta_tmp, files = sys.argv[1], sys.argv[2:]
+repo_dir, meta_tmp, files = sys.argv[1], sys.argv[2], sys.argv[3:]
+if repo_dir not in sys.path:
+    sys.path.insert(0, repo_dir)
+from backup_utils import create_timestamped_backup
 batch_mode = len(files) > 1
 updates = {}
 with open(meta_tmp, "r", encoding="utf-8") as f:
@@ -201,11 +205,13 @@ if not updates:
 
 ok = 0
 for audio_file in files:
-    backup = f"{audio_file}.bak.{time.time_ns()}"
     try:
-        shutil.copy2(audio_file, backup)
+        backup = create_timestamped_backup(audio_file, operation="edit-metadata")
     except OSError as exc:
         print(f"Could not back up {os.path.basename(audio_file)}: {exc}", file=sys.stderr)
+        continue
+    if not backup:
+        print(f"Could not back up {os.path.basename(audio_file)}: file missing.", file=sys.stderr)
         continue
     ext = os.path.splitext(audio_file)[1]
     tmp_out = f"{audio_file}.tagtmp{ext}"
