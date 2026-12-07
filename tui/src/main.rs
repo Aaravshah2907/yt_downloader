@@ -1300,6 +1300,15 @@ mod tests {
         });
         terminal.draw(|f| ui::render(f, &app)).unwrap();
 
+        let bak2 = backup::build_backup_path(&song, Some("edit-tags"), Some("bak"), Some("2020-01-01--00-00-00")).unwrap();
+        std::fs::write(&bak2, b"old").unwrap();
+        let dry = backup::clean_backups(&[base.clone()], Some(1), None, true).unwrap();
+        assert!(dry.contains("[dry-run] Would remove 1 backup(s)"));
+        let cleaned = backup::clean_backups(&[base.clone()], Some(1), None, false).unwrap();
+        assert!(cleaned.contains("Cleaned 1 backup(s)"));
+        assert!(!bak2.exists());
+        assert!(bak.exists());
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

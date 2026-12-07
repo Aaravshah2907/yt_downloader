@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::Local;
+use chrono::{Local, NaiveDateTime};
 use serde_json::Value;
 
 pub const BACKUP_DIR_NAME: &str = ".pyytdl_backups";
@@ -150,4 +151,109 @@ pub fn atomic_write_json(path: &Path, value: &Value) -> Result<()> {
     fs::write(&tmp, body)?;
     fs::rename(&tmp, path)?;
     Ok(())
+}
+
+pub fn parse_backup_timestamp(name: &str) -> Option<NaiveDateTime> {
+    for marker in [".bak.", ".corrupted."] {
+        if let Some(pos) = name.rfind(marker) {
+            let tail = &name[pos + marker.len()..];
+            let ts_part = tail.get(..19)?;
+            if let Ok(dt) = NaiveDateTime::parse_from_str(ts_part, "%Y-%m-%d--%H-%M-%S") {
+                return Some(dt);
+            }
+        }
+    }
+    None
+}
+
+fn collect_backup_dirs(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if p.file_name().and_then(|n| n.to_str()) == Some(BACKUP_DIR_NAME) {
+                out.push(p);
+            } else {
+                collect_backup_dirs(&p, out);
+            }
+        }
+    }
+}
+
+pub fn clean_backups(
+    roots: &[PathBuf],
+    keep: Option<usize>,
+    older_than_days: Option<u64>,
+    dry_run: bool,
+) -> Result<String> {
+    if keep.is_none() && older_than_days.is_none() {
+        anyhow::bail!("Specify --keep <N> and/or --older-than <days> with --clean-backups");
+    }
+    let mut bak_dirs = Vec::new();
+    for root in roots {
+        if root.is_dir() {
+            collect_backup_dirs(root, &mut bak_dirs);
+        }
+    }
+    bak_dirs.sort();
+    bak_dirs.dedup();
+
+    let mut groups: HashMap<PathBuf, Vec<(NaiveDateTime, PathBuf, u64)>> = HashMap::new();
+    for bdir in bak_dirs {
+        let Ok(rd) = fs::read_dir(&bdir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(ts) = parse_backup_timestamp(&name) else {
+                continue;
+            };
+            let Some(orig) = infer_original_path(&p) else {
+                continue;
+            };
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            groups.entry(orig).or_default().push((ts, p, size));
+        }
+    }
+
+    let now = Local::now().naive_local();
+    let mut to_remove: Vec<(PathBuf, u64)> = Vec::new();
+
+    for (_orig, mut items) in groups {
+        items.sort_by(|a, b| b.0.cmp(&a.0));
+        for (idx, (ts, path, size)) in items.into_iter().enumerate() {
+            let over_keep = keep.map(|k| idx >= k).unwrap_or(false);
+            let too_old = older_than_days
+                .map(|d| (now - ts).num_days() >= d as i64)
+                .unwrap_or(false);
+            if over_keep || too_old {
+                to_remove.push((path, size));
+            }
+        }
+    }
+
+    let total_bytes: u64 = to_remove.iter().map(|(_, s)| *s).sum();
+    if dry_run {
+        return Ok(format!(
+            "[dry-run] Would remove {} backup(s) ({total_bytes} B).",
+            to_remove.len()
+        ));
+    }
+
+    let mut removed = 0usize;
+    for (path, _) in to_remove {
+        let ok = if path.is_dir() {
+            fs::remove_dir_all(&path).is_ok()
+        } else {
+            fs::remove_file(&path).is_ok()
+        };
+        if ok {
+            removed += 1;
+        }
+    }
+
+    Ok(format!("Cleaned {removed} backup(s) ({total_bytes} B)."))
 }

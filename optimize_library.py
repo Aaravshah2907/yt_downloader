@@ -165,7 +165,9 @@ def probe_streams(path):
 
 
 def read_confirm_char(prompt):
-    if not sys.stdin.isatty():
+    import builtins
+    # Respect mocked builtins.input (e.g. unittest) even when running under a PTY.
+    if not sys.stdin.isatty() or getattr(builtins.input, "__module__", "builtins") != "builtins":
         return input(prompt).strip().lower()
     import termios
     import tty

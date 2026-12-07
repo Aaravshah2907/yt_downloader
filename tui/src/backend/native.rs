@@ -57,18 +57,54 @@ struct RawDeletedRecord {
     entry: Option<RawArchiveEntry>,
 }
 
+fn load_shared_env_map() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let env_path = std::env::var_os("PYYTDL_ENV_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config/pyytdl/env"));
+    let Ok(raw) = std::fs::read_to_string(env_path) else {
+        return map;
+    };
+    for line in raw.lines() {
+        let s = line.trim();
+        if s.is_empty() || s.starts_with('#') || !s.contains('=') {
+            continue;
+        }
+        if let Some((k, v)) = s.split_once('=') {
+            let key = k.trim().to_string();
+            let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
+            if !key.is_empty() {
+                map.insert(key, val);
+            }
+        }
+    }
+    map
+}
+
+fn resolve_dir(env_map: &HashMap<String, String>, key: &str, default_path: PathBuf) -> PathBuf {
+    if let Some(v) = std::env::var_os(key) {
+        return expand_tilde(&v.to_string_lossy());
+    }
+    if let Some(v) = env_map.get(key) {
+        return expand_tilde(v);
+    }
+    default_path
+}
+
 impl NativeRustBackend {
     pub fn from_default_dirs(logger: Arc<TuiLogger>) -> Self {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        let audio_dir = std::env::var_os("YT_DOWNLOAD_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("Documents/Personal/Yt-Music"));
-        let video_dir = home.join("Documents/Personal/Yt-Videos");
+        let env_map = load_shared_env_map();
+        let audio_dir = resolve_dir(&env_map, "YT_DOWNLOAD_DIR", home.join("Documents/Personal/Yt-Music"));
+        let video_dir = resolve_dir(&env_map, "YT_VIDEO_DIR", home.join("Documents/Personal/Yt-Videos"));
+        let lyrics_dir = resolve_dir(&env_map, "MPD_LYRICS_DIR", home.join("Documents/Personal/mpd/lyrics"));
         let archive_json = audio_dir.join("download_history.json");
         let deleted_json = audio_dir.join("deleted_history.json");
-        let lyrics_dir = home.join("Documents/Personal/mpd/lyrics");
         Self {
             audio_dir,
             video_dir,

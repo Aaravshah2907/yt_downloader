@@ -7,6 +7,7 @@ use anyhow::{anyhow, Result};
 use clap::Parser;
 use serde_json::json;
 
+use pyytdl_tui::backend::backup::clean_backups;
 use pyytdl_tui::backend::download::{
     self, delete_entry, download_subtitles, preview_info, refresh_artwork, resolve_entry_id,
     run_download_job, NativeJobState,
@@ -100,6 +101,12 @@ struct Cli {
     target_path: Option<String>,
     #[arg(long)]
     prune_min_kb: Option<u64>,
+    #[arg(long)]
+    clean_backups: bool,
+    #[arg(long)]
+    keep: Option<usize>,
+    #[arg(long)]
+    older_than: Option<u64>,
     #[arg(long = "json")]
     as_json: bool,
     #[arg(long)]
@@ -278,6 +285,18 @@ async fn main() -> Result<()> {
         println!(
             "{}",
             prune_history(&native.archive_json, cli.prune_min_kb, cli.dry_run)?
+        );
+        return Ok(());
+    }
+
+    if cli.clean_backups {
+        let mut roots = vec![native.audio_dir.clone(), native.video_dir.clone()];
+        if let Some(p) = native.archive_json.parent() {
+            roots.push(p.to_path_buf());
+        }
+        println!(
+            "{}",
+            clean_backups(&roots, cli.keep, cli.older_than, cli.dry_run)?
         );
         return Ok(());
     }
