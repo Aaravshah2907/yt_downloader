@@ -258,6 +258,7 @@ pub struct AppState {
     pub task_history: Vec<TaskSummary>,
     pub backups: Vec<BackupEntry>,
     pub backup_selected: usize,
+    pub log_paths: (String, String),
 
     pub status: TaskStatus,
     pub banner: Option<String>,
@@ -287,6 +288,7 @@ impl AppState {
             task_history: Vec::new(),
             backups: Vec::new(),
             backup_selected: 0,
+            log_paths: (String::new(), String::new()),
             status: TaskStatus::default(),
             banner: None,
             modal: None,

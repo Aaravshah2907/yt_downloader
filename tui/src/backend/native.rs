@@ -1,12 +1,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Result;
 use serde::Deserialize;
 use tokio::fs;
 
 use super::backup::BACKUP_DIR_NAME;
-use super::ops;
+use super::logger::TuiLogger;
+use super::{media, ops};
 use super::{BackupEntry, DeletedItem, DoctorInfo, HistoryItem};
 
 #[derive(Debug, Clone)]
@@ -15,6 +17,7 @@ pub struct NativeRustBackend {
     pub video_dir: PathBuf,
     pub archive_json: PathBuf,
     pub deleted_json: PathBuf,
+    pub lyrics_dir: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -57,11 +60,13 @@ impl NativeRustBackend {
         let video_dir = home.join("Documents/Personal/Yt-Videos");
         let archive_json = audio_dir.join("download_history.json");
         let deleted_json = audio_dir.join("deleted_history.json");
+        let lyrics_dir = home.join("Documents/Personal/mpd/lyrics");
         Self {
             audio_dir,
             video_dir,
             archive_json,
             deleted_json,
+            lyrics_dir,
         }
     }
 
@@ -203,6 +208,14 @@ impl NativeRustBackend {
         let archive = self.archive_json.clone();
         tokio::task::spawn_blocking(move || ops::edit_entry_tags(&archive, &video_id, &tags, dry_run))
             .await?
+    }
+
+    pub async fn run_sync_lyrics(&self, dry_run: bool, logger: Arc<TuiLogger>) -> Result<String> {
+        media::sync_lyrics(&self.audio_dir, &self.lyrics_dir, dry_run, logger).await
+    }
+
+    pub async fn run_optimize(&self, dry_run: bool, logger: Arc<TuiLogger>) -> Result<String> {
+        media::optimize_library(&self.audio_dir, &self.archive_json, dry_run, logger).await
     }
 }
 

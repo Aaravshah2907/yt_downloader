@@ -419,7 +419,7 @@ pub fn backfill_tags(audio_dir: &Path, archive_json: &Path, dry_run: bool) -> Re
     ))
 }
 
-fn collect_audio_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub fn collect_audio_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
@@ -10,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
+use super::logger::TuiLogger;
 use super::{
     BackendClient, BackupEntry, DeletedItem, DoctorInfo, DownloadRequest, HistoryItem,
     RedownloadRequest, TaskStatus, TaskSummary,
@@ -19,32 +21,39 @@ pub struct PythonBackend {
     base_url: String,
     client: Client,
     child: Mutex<Option<Child>>,
+    logger: Arc<TuiLogger>,
     label: String,
 }
 
 impl PythonBackend {
-    pub fn connect(base_url: impl Into<String>) -> Result<Self> {
+    pub fn connect(base_url: impl Into<String>, logger: Arc<TuiLogger>) -> Result<Self> {
         let url = base_url.into().trim_end_matches('/').to_string();
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
             .context("Failed to build HTTP client")?;
+        logger.log_out("python-backend", &format!("Connected to {url}"));
         Ok(Self {
             label: format!("python ({url})"),
             base_url: url,
             client,
             child: Mutex::new(None),
+            logger,
         })
     }
 
-    pub async fn spawn(script_path: &Path, python_bin: &str) -> Result<Self> {
+    pub async fn spawn(script_path: &Path, python_bin: &str, logger: Arc<TuiLogger>) -> Result<Self> {
         let mut cmd = Command::new(python_bin);
         cmd.arg(script_path)
             .args(["--web", "--no-browser", "--port", "0"])
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        logger.log_out(
+            "python-backend",
+            &format!("Spawning {} {}", python_bin, script_path.display()),
+        );
         let mut child = cmd
             .spawn()
             .with_context(|| format!("Failed to spawn Python backend: {}", script_path.display()))?;
@@ -53,10 +62,13 @@ impl PythonBackend {
             .stdout
             .take()
             .ok_or_else(|| anyhow!("Python backend did not expose stdout"))?;
+        let stderr = child.stderr.take();
 
         let mut reader = BufReader::new(stdout).lines();
+        let out_logger = logger.clone();
         let base_url = tokio::time::timeout(Duration::from_secs(15), async {
             while let Some(line) = reader.next_line().await? {
+                out_logger.log_out("py-stdout", &line);
                 if let Some(pos) = line.find("http://127.0.0.1:") {
                     let url = line[pos..].trim().to_string();
                     return Ok::<String, anyhow::Error>(url);
@@ -67,10 +79,21 @@ impl PythonBackend {
         .await
         .context("Timed out waiting for Python backend HTTP server")??;
 
-        // Drain remaining stdout so the Python process never blocks on a full pipe.
+        let out_logger_bg = logger.clone();
         tokio::spawn(async move {
-            while let Ok(Some(_)) = reader.next_line().await {}
+            while let Ok(Some(line)) = reader.next_line().await {
+                out_logger_bg.log_out("py-stdout", &line);
+            }
         });
+        if let Some(err_pipe) = stderr {
+            let err_logger_bg = logger.clone();
+            tokio::spawn(async move {
+                let mut err_reader = BufReader::new(err_pipe).lines();
+                while let Ok(Some(line)) = err_reader.next_line().await {
+                    err_logger_bg.log_err("py-stderr", &line);
+                }
+            });
+        }
 
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
@@ -82,6 +105,7 @@ impl PythonBackend {
             base_url,
             client,
             child: Mutex::new(Some(child)),
+            logger,
         })
     }
 
@@ -94,10 +118,17 @@ impl PythonBackend {
 
     async fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
         let url = format!("{}{}", self.base_url, path);
-        let resp = self.client.get(&url).send().await?;
+        let resp = self.client.get(&url).send().await.map_err(|e| {
+            self.logger.log_err("http", &format!("GET {path} transport error: {e}"));
+            e
+        })?;
         let status = resp.status();
         let body = resp.text().await?;
+        if path != "/api/status" {
+            self.logger.log_out("http", &format!("GET {path} -> {status}"));
+        }
         if !status.is_success() {
+            self.logger.log_err("http", &format!("GET {path} failed ({status}): {body}"));
             return Err(anyhow!("GET {path} failed ({status}): {body}"));
         }
         serde_json::from_str(&body).with_context(|| format!("Invalid JSON from GET {path}"))
@@ -105,15 +136,21 @@ impl PythonBackend {
 
     async fn post_json(&self, path: &str, payload: Value) -> Result<Value> {
         let url = format!("{}{}", self.base_url, path);
-        let resp = self.client.post(&url).json(&payload).send().await?;
+        self.logger.log_out("http", &format!("POST {path} payload={payload}"));
+        let resp = self.client.post(&url).json(&payload).send().await.map_err(|e| {
+            self.logger.log_err("http", &format!("POST {path} transport error: {e}"));
+            e
+        })?;
         let status = resp.status();
         let body = resp.text().await?;
+        self.logger.log_out("http", &format!("POST {path} -> {status}"));
         let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({ "raw": body }));
         if !status.is_success() {
             let msg = parsed
                 .get("error")
                 .and_then(|v| v.as_str())
                 .unwrap_or(&body);
+            self.logger.log_err("http", &format!("POST {path} error ({status}): {msg}"));
             return Err(anyhow!("{msg}"));
         }
         Ok(parsed)

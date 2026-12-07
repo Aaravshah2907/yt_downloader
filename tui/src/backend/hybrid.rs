@@ -4,6 +4,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
 
+use super::logger::TuiLogger;
 use super::native::NativeRustBackend;
 use super::python::PythonBackend;
 use super::{
@@ -14,15 +15,21 @@ use super::{
 pub struct HybridBackend {
     native: NativeRustBackend,
     python: Arc<PythonBackend>,
+    logger: Arc<TuiLogger>,
     label: String,
 }
 
 impl HybridBackend {
-    pub fn new(native: NativeRustBackend, python: Arc<PythonBackend>) -> Self {
+    pub fn new(
+        native: NativeRustBackend,
+        python: Arc<PythonBackend>,
+        logger: Arc<TuiLogger>,
+    ) -> Self {
         let label = format!("hybrid (rust+{})", python.backend_label());
         Self {
             native,
             python,
+            logger,
             label,
         }
     }
@@ -83,13 +90,15 @@ impl BackendClient for HybridBackend {
             .get("dry_run")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        match operation {
+        let res = match operation {
             "repair" => self.native.run_repair(dry_run).await,
             "prune" => {
                 let min_kb = payload.get("prune_min_kb").and_then(|v| v.as_u64());
                 self.native.run_prune(min_kb, dry_run).await
             }
             "backfill" => self.native.run_backfill(dry_run).await,
+            "lyrics" => self.native.run_sync_lyrics(dry_run, self.logger.clone()).await,
+            "optimize" => self.native.run_optimize(dry_run, self.logger.clone()).await,
             "edit" => {
                 let video_id = payload
                     .get("video_id")
@@ -104,7 +113,12 @@ impl BackendClient for HybridBackend {
                 self.native.run_edit(video_id, tags, dry_run).await
             }
             _ => self.python.run_maintenance(operation, payload).await,
+        };
+        match &res {
+            Ok(msg) => self.logger.log_out(&format!("maint:{operation}"), msg),
+            Err(err) => self.logger.log_err(&format!("maint:{operation}"), &err.to_string()),
         }
+        res
     }
 
     async fn answer_prompt(&self, answer: &str) -> Result<()> {

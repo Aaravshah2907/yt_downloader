@@ -1,5 +1,7 @@
 pub mod backup;
 pub mod hybrid;
+pub mod logger;
+pub mod media;
 pub mod native;
 pub mod ops;
 pub mod python;

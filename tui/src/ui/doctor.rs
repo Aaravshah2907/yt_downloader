@@ -14,7 +14,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
 
     let doc_text = if let Some(d) = &app.doctor {
         format!(
-            "Python:    {}\nyt-dlp:    {}\nffmpeg:    {}\nffprobe:   {}\nAudio Dir: {} (writable={})\nVideo Dir: {} (writable={})",
+            "Python:    {}  |  yt-dlp: {}  |  ffmpeg: {}  |  ffprobe: {}\nAudio Dir: {} (writable={})\nVideo Dir: {} (writable={})\nOut Log:   {}\nErr Log:   {}",
             d.python,
             d.ytdlp.as_deref().unwrap_or("missing"),
             d.ffmpeg.as_deref().unwrap_or("missing"),
@@ -23,6 +23,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
             d.audio_writable,
             d.video_dir,
             d.video_writable,
+            app.log_paths.0,
+            app.log_paths.1,
         )
     } else {
         "Loading --doctor diagnostics... Press [R] to refresh.".to_string()

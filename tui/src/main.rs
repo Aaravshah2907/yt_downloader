@@ -25,6 +25,7 @@ use app::{
     AppState, DownloadField, Modal, Tab, TextInputAction, MAINTENANCE_OPS,
 };
 use backend::hybrid::HybridBackend;
+use backend::logger::TuiLogger;
 use backend::native::NativeRustBackend;
 use backend::python::{find_python_script, PythonBackend};
 use backend::{
@@ -74,11 +75,17 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let theme_id = ThemeId::from_name(&cli.theme).unwrap_or(ThemeId::Sylphrena);
 
+    let logger = Arc::new(TuiLogger::from_default_dir());
+    let log_paths = (
+        logger.out_path.display().to_string(),
+        logger.err_path.display().to_string(),
+    );
+
     let python_backend = if let Some(url) = &cli.url {
-        Arc::new(PythonBackend::connect(url)?)
+        Arc::new(PythonBackend::connect(url, logger.clone())?)
     } else {
         let script = find_python_script(cli.script.as_deref())?;
-        Arc::new(PythonBackend::spawn(&script, &cli.python).await?)
+        Arc::new(PythonBackend::spawn(&script, &cli.python, logger.clone()).await?)
     };
     let backend: Arc<dyn BackendClient> = if cli.backend.eq_ignore_ascii_case("python") {
         python_backend.clone()
@@ -86,6 +93,7 @@ async fn main() -> Result<()> {
         Arc::new(HybridBackend::new(
             NativeRustBackend::from_default_dirs(),
             python_backend.clone(),
+            logger.clone(),
         ))
     };
 
@@ -94,7 +102,7 @@ async fn main() -> Result<()> {
     execute!(stdout, EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let res = run_app(&mut terminal, backend, theme_id).await;
+    let res = run_app(&mut terminal, backend, theme_id, log_paths).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -108,8 +116,10 @@ async fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     backend: Arc<dyn BackendClient>,
     theme_id: ThemeId,
+    log_paths: (String, String),
 ) -> Result<()> {
     let mut app = AppState::new(theme_id, backend.backend_label().to_string());
+    app.log_paths = log_paths;
     let (tx, mut rx) = mpsc::unbounded_channel::<BgEvent>();
 
     refresh_all(&backend, &tx);
@@ -880,6 +890,7 @@ mod tests {
             video_dir: base.join("videos"),
             archive_json: base.join("download_history.json"),
             deleted_json: base.join("deleted_history.json"),
+            lyrics_dir: base.join("lyrics"),
         };
 
         let hist = native.fetch_history().await.unwrap();
@@ -966,6 +977,52 @@ mod tests {
         assert!(bak_names
             .iter()
             .any(|n| n.starts_with("tiny.mp4.prune-history.bak.")));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn logger_and_media_dry_run_work() {
+        use crate::backend::{logger::TuiLogger, media};
+
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_p4_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let log_dir = base.join("logs");
+        let audio_dir = base.join("audio");
+        let lyrics_dir = base.join("lyrics");
+        std::fs::create_dir_all(&audio_dir).unwrap();
+        std::fs::write(audio_dir.join("song.mp3"), vec![b'x'; 2048]).unwrap();
+
+        let logger = Arc::new(TuiLogger::in_dir(log_dir.clone()));
+        logger.log_out("test", "hello out");
+        logger.log_err("test", "hello err");
+        assert!(std::fs::read_to_string(&logger.out_path)
+            .unwrap()
+            .contains("[test] hello out"));
+        assert!(std::fs::read_to_string(&logger.err_path)
+            .unwrap()
+            .contains("[test] hello err"));
+
+        let lyr_msg = media::sync_lyrics(&audio_dir, &lyrics_dir, true, logger.clone())
+            .await
+            .unwrap();
+        assert!(lyr_msg.contains("[dry-run] Would sync lyrics for 1 track(s)"));
+
+        let opt_msg = media::optimize_library(
+            &audio_dir,
+            &audio_dir.join("download_history.json"),
+            true,
+            logger,
+        )
+        .await
+        .unwrap();
+        assert!(opt_msg.contains("[dry-run] Would convert 1 MP3/M4A file(s)"));
 
         let _ = std::fs::remove_dir_all(&base);
     }
