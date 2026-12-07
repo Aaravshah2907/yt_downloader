@@ -4,7 +4,7 @@
 
 - [x] **1.1 Unified path config across all Python & Rust tools**
   - Read `YT_DOWNLOAD_DIR`, `YT_VIDEO_DIR`, `MPD_LYRICS_DIR`, and `MPD_PLAYLIST_DIR` from `~/.config/pyytdl/env` (or `PYYTDL_ENV_FILE`) in `Songs.Downloader.Youtube.py`, `optimize_library.py`, `sync_lyrics.py`, `generate_playlists.py`, and `NativeRustBackend`.
-- [ ] **1.2 Single-command installer (`install.sh` + `cargo install --path tui`)**
+- [x] **1.2 Single-command installer (`install.sh` + `cargo install --path tui`)**
   - Prompt for `audio_dir`, `video_dir`, `lyrics_dir`, and `mpd_playlist_dir` (with defaults) and write `~/.config/pyytdl/env`.
   - Run `cargo install --path tui` (installing `ruytdl` & `pyytdl-tui`), verify `yt-dlp`/`ffmpeg`/`ffprobe`, and print/configure shell aliases.
 
