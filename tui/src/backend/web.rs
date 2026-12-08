@@ -97,7 +97,7 @@ pub async fn serve_web_ui(
     println!("Press Ctrl+C to stop the server.\n");
 
     if open_browser {
-        let _ = std::process::Command::new("open").arg(&url).spawn();
+        let _ = opener::open(&url);
     }
 
     loop {

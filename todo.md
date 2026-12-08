@@ -26,11 +26,6 @@
 - [ ] **3.2 Concurrent download worker pool** `[P2 · ~30m]`
   - Add `YT_CONCURRENT_JOBS` config + bounded parallel downloads (`tokio::sync::Semaphore`) for `--batch-file`, `--redownload-all`, and TUI batch downloads.
 
-## Milestone 4: Cross-Platform Portability
-
-- [ ] **4.1 Cross-platform clipboard & file reveal** `[P1 · ~15m]`
-  - Replace macOS-only `pbpaste` and `open -R` with `arboard` and `opener` crates.
-
 ## Milestone 5: Library, CLI & UX Polish
 
 - [ ] **5.1 Move sidecar files, playlist paths & batch move** `[P2 · ~25m]`

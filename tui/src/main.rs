@@ -177,21 +177,23 @@ fn clean_youtube_url(raw: &str) -> (String, bool) {
     (cleaned, has_v && has_list)
 }
 
-fn read_clipboard_youtube_url() -> Option<String> {
-    let out = std::process::Command::new("pbpaste").output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+fn is_youtube_url(raw: &str) -> Option<String> {
+    let text = raw.trim();
     if text.starts_with("https://www.youtube.com/")
         || text.starts_with("https://youtube.com/")
         || text.starts_with("https://youtu.be/")
         || text.starts_with("https://m.youtube.com/")
     {
-        Some(text)
+        Some(text.to_string())
     } else {
         None
     }
+}
+
+fn read_clipboard_youtube_url() -> Option<String> {
+    let mut cb = arboard::Clipboard::new().ok()?;
+    let text = cb.get_text().ok()?;
+    is_youtube_url(&text)
 }
 
 fn read_log_tail(out_path: &str, err_path: &str) -> String {
@@ -828,8 +830,11 @@ fn handle_library_key(
         KeyCode::Char('o') if !app.show_deleted => {
             if let Some(item) = app.selected_history_item() {
                 if let Some(pf) = &item.primary_file {
-                    let _ = std::process::Command::new("open").args(["-R", pf]).spawn();
-                    app.banner = Some(format!("Revealed in Finder: {pf}"));
+                    let msg = match opener::reveal(pf) {
+                        Ok(()) => format!("Revealed file: {pf}"),
+                        Err(e) => format!("Reveal failed: {e}"),
+                    };
+                    app.banner = Some(msg);
                 }
             }
         }
