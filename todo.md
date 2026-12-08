@@ -39,8 +39,6 @@
 
 - [ ] **4.1 Cross-platform clipboard & file reveal**
   - Replace macOS-only `pbpaste` and `open -R` with `arboard` and `opener` crates.
-- [ ] **4.2 Cross-platform notification fallback**
-  - Keep `~/.config/shell/functions.sh` `alert` primary, with portable fallback on Linux/Windows.
 
 ## Milestone 5: Library, CLI & UX Polish
 

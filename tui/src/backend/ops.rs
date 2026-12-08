@@ -212,18 +212,52 @@ pub fn render_cli_progress(label: &str, current: usize, total: usize, detail: &s
     }
 }
 
+pub fn notification_command(message: &str, target_os: &str) -> (&'static str, Vec<String>) {
+    match target_os {
+        "macos" => {
+            let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
+            (
+                "osascript",
+                vec![
+                    "-e".to_string(),
+                    format!("display notification \"{escaped}\" with title \"ruytdl\""),
+                ],
+            )
+        }
+        "windows" => {
+            let escaped = message.replace('\'', "''");
+            (
+                "powershell",
+                vec![
+                    "-NoProfile".to_string(),
+                    "-Command".to_string(),
+                    format!(
+                        "Add-Type -AssemblyName System.Windows.Forms; \
+                         $n = New-Object System.Windows.Forms.NotifyIcon; \
+                         $n.Icon = [System.Drawing.SystemIcons]::Information; \
+                         $n.Visible = $true; \
+                         $n.ShowBalloonTip(4000, 'ruytdl', '{escaped}', [System.Windows.Forms.ToolTipIcon]::Info)"
+                    ),
+                ],
+            )
+        }
+        _ => ("notify-send", vec!["ruytdl".to_string(), message.to_string()]),
+    }
+}
+
 pub fn send_alert_notification(message: &str, no_alerts: bool) {
     if no_alerts || std::env::var("YTDL_NO_ALERTS").as_deref() == Ok("1") {
         return;
     }
     let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     let functions_sh = home.join(".config/shell/functions.sh");
     let msg = message.to_string();
     std::thread::spawn(move || {
         if functions_sh.is_file() {
-            let _ = std::process::Command::new("zsh")
+            let ran = std::process::Command::new("zsh")
                 .args([
                     "-c",
                     r#"source "$1" >/dev/null 2>&1 && alert "$2""#,
@@ -233,18 +267,18 @@ pub fn send_alert_notification(message: &str, no_alerts: bool) {
                 ])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .status();
-        } else {
-            let escaped = msg.replace('"', "\\\"");
-            let _ = std::process::Command::new("osascript")
-                .args([
-                    "-e",
-                    &format!("display notification \"{escaped}\" with title \"ruytdl\""),
-                ])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+                .status()
+                .is_ok_and(|s| s.success());
+            if ran {
+                return;
+            }
         }
+        let (bin, args) = notification_command(&msg, std::env::consts::OS);
+        let _ = std::process::Command::new(bin)
+            .args(&args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     });
 }
 

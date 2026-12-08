@@ -1,210 +1,94 @@
-# YouTube Downloader (`pyytdl`)
+# YouTube Downloader (`ruytdl` + `pyytdl-tui`)
 
-`pyytdl` uses `yt-dlp` to download YouTube videos, audio, playlists, channels, or batches. It embeds cover art and metadata, records file paths in a JSON history archive, and can maintain an MPD/rmpc music library.
+Fast, pure-Rust YouTube audio/video downloader, 5-tab Ratatui TUI, and local Web GUI powered by `yt-dlp`, `ffmpeg`, `ffprobe`, and `lofty`.
+
+> Legacy Python scripts (`Songs.Downloader.Youtube.py`, etc.) are kept in the repository as an unused standalone backup only; `ruytdl` and `pyytdl-tui` have zero Python runtime dependencies.
 
 ## Quick start
 
-Install the system tools and Python dependencies:
+Install system dependencies and build/install the Rust binaries (`ruytdl`, `pyytdl-tui`, and symlink `ruytdl-tui`):
 
 ```sh
-brew install ffmpeg
-python3.14 -m pip install -r requirements.txt
+brew install yt-dlp ffmpeg deno yazi   # deno & yazi are optional (JS solver / directory picker)
+./install.sh                         # interactive path setup (~/.config/pyytdl/env) + cargo install
+# or non-interactive:
+./install.sh --yes
+```
+
+Verify your environment:
+
+```sh
+ruytdl --doctor
 ```
 
 Download one track or video:
 
 ```sh
-pyytdl -a "https://www.youtube.com/watch?v=VIDEO_ID"  # 128k Opus and compact cover art
-pyytdl -v "https://www.youtube.com/watch?v=VIDEO_ID"  # 1080p video by default
+ruytdl -a "https://www.youtube.com/watch?v=VIDEO_ID"   # 320k Opus + embedded JPEG cover art
+ruytdl -v "https://www.youtube.com/watch?v=VIDEO_ID"   # 1080p MP4 + English subtitles
 ```
 
-If the `pyytdl` shell command is not installed, run the script directly:
+Launch the interactive TUI or Web GUI:
 
 ```sh
-python3.14 Songs.Downloader.Youtube.py -a "https://www.youtube.com/watch?v=VIDEO_ID"
+pyytdl-tui   # or ruytdl --tui / ruytdl-tui
+ruytdl --web # local Web GUI (default port 8080)
 ```
 
-## Download options
+## Download & Library CLI (`ruytdl`)
 
 | Task | Command |
 | --- | --- |
-| Choose an audio codec and bitrate | `pyytdl -a --codec opus -q 128k <url>` |
-| Use MP3 with full-size cover art | `pyytdl -a --no-compact --codec mp3 <url>` |
-| Download a playlist | `pyytdl -a -p <url>` or `pyytdl -v -p <url>` |
-| Download a channel | `pyytdl -a -c <url>` or `pyytdl -v -c <url>` |
-| Download URLs from a text file | `pyytdl -a --batch-file <file>` |
-| Choose a destination | `pyytdl -o <directory> -a <url>` |
-| Inspect without downloading | `pyytdl --info <url>` |
-| Skip MusicBrainz lookups | `pyytdl --no-musicbrainz -a <url>` |
-| Supply or fetch a YouTube PO token | `pyytdl --po-token <client.context+token> -a <url>` or `pyytdl --auto-po-token -a <url>` |
-| Suppress desktop alerts | `pyytdl --no-alerts -a <url>` |
+| Audio download (codec & bitrate) | `ruytdl -a --codec opus -q 320k <url>` |
+| Video download (`720p`/`1080p`/`best`) | `ruytdl -v -q 1080p <url>` |
+| Playlist / channel | `ruytdl -a -p <url>` / `ruytdl -v -c <url>` |
+| Batch file | `ruytdl -a --batch-file <file> [--dry-run]` |
+| Custom output directory | `ruytdl -o <directory> -a <url>` |
+| Inspect metadata without downloading | `ruytdl --info <url>` |
+| Move tracked file & update history | `ruytdl --move --id <id> --to <dir_or_path> [--dry-run]` |
+| List / search history | `ruytdl --list-history [--filter audio\|video\|present\|missing] [--search-history <text>] [--json]` |
+| List deleted audit records | `ruytdl --list-deleted` |
+| Redownload tracked entry | `ruytdl --redownload --id <id> [--codec opus\|mp3\|m4a] [-q <quality>] [--dry-run]` |
+| Fetch subtitles for tracked entry | `ruytdl --download-subs --id <id> [--subtitle-lang en\|all]` |
+| Refresh cover art / poster | `ruytdl --redownload-cover --id <id> [--timestamp 01:23]` |
+| Delete entry (soft/hard) | `ruytdl --delete --id <id> [--dry-run]` |
+| Shell completions | `ruytdl --completions zsh` (`zsh`, `bash`, `fish`, `powershell`, `elvish`) |
 
-Audio codecs are `opus`, `mp3`, and `m4a`. Audio bitrates are `128k`, `192k`, `256k`, and `320k`. Compact mode is enabled by default: it selects 128k Opus and scales cover art to 600×600. `--no-compact` disables the cover scaling and defaults to MP3 unless a codec or bitrate is selected explicitly.
-
-## History and recovery
-
-The downloader stores history in `~/Documents/Personal/Yt-Music/download_history.json`. Entries contain a primary media path and, when applicable, a list of related files. The path fields must follow file conversions so history status checks can find the files on disk.
+### Maintenance & Recovery
 
 ```sh
-pyytdl --list-history
-pyytdl --list-history --filter missing
-pyytdl --list-history --search-history "song title"
-pyytdl --list-history --json
-pyytdl --redownload --id VIDEO_ID --codec mp3 -q 320k
-pyytdl --redownload --path "/path/to/track.opus" --codec opus -q 128k
-pyytdl --redownload --id VIDEO_ID -q 1080p
+ruytdl --repair-history [--dry-run]
+ruytdl --prune-history [--prune-min-kb N] [--dry-run]
+ruytdl --track-untracked [--dry-run]
+ruytdl --optimize-library [--dry-run]
+ruytdl --sync-lyrics [--dry-run]
+ruytdl --backfill-tags [--dry-run]
+ruytdl --backfill-covers [--force] [--dry-run]
+ruytdl --review-metadata [--dry-run]
+ruytdl --clean-backups [--keep 2] [--dry-run]
 ```
 
-Tracked audio and video entries can be re-downloaded. Video entries accept
-`720p`, `1080p`, or `best`; audio entries accept a codec and bitrate. The CLI
-shows download progress, and the GUI reports percentage, speed, ETA, and the
-current operation as it runs.
+## Interactive TUI (`pyytdl-tui`)
 
-If an earlier MP3-to-Opus conversion left stale `.mp3` paths in history, repair only entries whose sibling `.opus` file exists:
+Five tabs (`[1]`–`[5]`, or `Tab` / `BackTab` / mouse click):
 
-```sh
-pyytdl --repair-history --dry-run
-pyytdl --repair-history
-```
+- **`[1] Download`**: Form with URL paste (`v`), `--info` preview (`i`), start (`s`), and `Output Dir (-o)` with **`Tab` / `BackTab`** directory cycling and **`y`** / **`Ctrl+Y`** `yazi` directory picker.
+- **`[2] Library`**: Search (`/`), filter (`f`), multi-mark (`Space`), cover art preview (`a`), redownload (`r`), subtitles (`s`), cover (`c`), multi-field tag editor (`e`), **move file & update history (`m`, with `Tab`/`BackTab` + `Ctrl+Y` `yazi`)**, reveal in Finder (`o`), `mpc` play (`P`), delete (`d`), and deleted audit toggle (`t`).
+- **`[3] Maintenance`**: Dry-run toggle (`Space`) and one-key execution (`Enter`) for repair, prune, track-untracked, optimize, sync-lyrics, backfill-tags, backfill-covers, review-metadata, redownload-all, and batch URLs.
+- **`[4] Doctor`**: Tool availability (`yt-dlp`, `ffmpeg`, `ffprobe`, `deno`, `yazi`), writable directory checks, `.pyytdl_backups` list + single-file restore (`b`) / cleanup (`C`), `yt-dlp -U` (`u`), and live log tail.
+- **`[5] About`**: Stats, theme swatches (`T` anywhere for 14 themes including `Sylphrena` and `Cosmere`), live **Settings** editor (`~/.config/pyytdl-tui/config.json` + `~/.config/pyytdl/env` with `Tab`/`BackTab`/`y` path completion), and scrollable CLI/TUI reference.
 
-Repair mode makes a timestamped backup beside the archive before writing, updates both `primary_file` and `files`, atomically replaces the JSON file, then reopens it and checks that matching Opus files resolve. It retains the backup so you can inspect or restore it. It does not guess a replacement when the Opus file is missing.
+## Configuration & State Files
 
-Other history maintenance:
+- `~/.config/pyytdl/env` (or `$PYYTDL_ENV_FILE`): `YT_DOWNLOAD_DIR`, `YT_VIDEO_DIR`, `MPD_LYRICS_DIR`, `MPD_PLAYLIST_DIR`.
+- `~/.config/pyytdl-tui/config.json`: Saved TUI theme, download form defaults, maintenance dry-run toggle, and library filter.
+- `<YT_DOWNLOAD_DIR>/download_history.json` & `deleted_history.json`: Tracked library metadata (`schema_version: 2`) and deletion audit log.
+- `<YT_DOWNLOAD_DIR>/.pyytdl_backups/`: Timestamped backups created before destructive/mutating operations.
+- `~/.local/state/pyytdl/tui.out.log` & `tui.err.log`: Structured stdout/stderr logs.
 
-```sh
-pyytdl --prune-history --dry-run
-pyytdl --prune-history
-pyytdl --delete --id VIDEO_ID --dry-run
-pyytdl --delete --id VIDEO_ID
-pyytdl --list-deleted
-pyytdl --doctor
-```
-
-History path repair runs automatically after library conversion and before history
-is listed, redownloaded, or used for deletion. It changes only paths with an
-existing matching audio file and retains a timestamped archive backup before
-writing. `--repair-history` remains available for an explicit check or repair.
-
-History entries with an `unknown` media kind or stale file paths are checked
-against their stored paths and the media library. Existing files are classified
-from their extension; a unique exact title match can repair a stale path. Entries
-with no present file or unique match move into `deleted_history.json` with the reason
-`missing_media_during_history_reconciliation`. Both history files and archive
-indexes are backed up before reconciliation when those files already exist.
-
-Deletion first stages the media and related sidecars, then updates active JSON
-history, yt-dlp archive indexes, and matching MPD playlists. The active history
-and indexes receive timestamped backups before mutation. Successful deletions
-are recorded in `~/Documents/Personal/Yt-Music/deleted_history.json`; use
-`--list-deleted` to review those audit records. Files still referenced by a
-different active history entry are retained.
-
-## Library tools
-
-Convert existing MP3/M4A files to Opus. The optimizer creates a full library backup before conversion, verifies audio and embedded cover art, updates history, refreshes MPD/playlists, and asks before removing the backup.
+## Tests & Build
 
 ```sh
-pyytdl --optimize-library --dry-run
-pyytdl --optimize-library
-```
-
-To backfill synced lyrics or metadata:
-
-```sh
-pyytdl --sync-lyrics --dry-run
-pyytdl --sync-lyrics
-pyytdl --backfill-tags
-pyytdl --review-metadata
-pyytdl --edit-metadata
-```
-
-`sync_lyrics.py --file <path>` handles a single MPD-relative or absolute path. Lyrics are saved under the matching path in `~/Documents/Personal/mpd/lyrics/`.
-
-To replace cover art from the YouTube thumbnail or a frame:
-
-```sh
-pyytdl --redownload-cover --path "/path/to/track.opus"
-pyytdl --redownload-cover --timestamp 01:23 --path "/path/to/track.opus"
-```
-
-## Web GUI
-
-Launch the local browser interface:
-
-```sh
-pyytdl --web
-pyytdl --web --port 8080 --no-browser
-```
-
-The GUI includes download controls for codec, bitrate, compact mode, PO tokens, MusicBrainz lookups, and alerts. In Active History, each entry can be re-downloaded, deleted, given a subtitle download, or have its artwork refreshed. Subtitle language supports English or all available languages. Audio artwork is embedded in the audio file; video artwork is saved as a sibling `.jpg` poster. These background tasks use the same progress display as downloads and deletion. Delete removes the entry from active history and indexes, cleans up unshared media and related files, and appends an audit record to `deleted_history.json`. The Commands tab lists terminal examples.
-
-Video subtitles are downloaded in English when available and saved as SRT/VTT
-sidecars in a `Subtitles` subfolder beside each video (including playlist and
-channel folders). VLC’s default subtitle autodetection paths include
-`./Subtitles`, so it can find these files automatically. Subtitles remain
-separate files and can also be opened through VLC’s Subtitle menu. The GUI shows
-live progress for downloads, redownloads, and deletions, and its History tab has
-an Active and Deleted view.
-
-Subtitles can also be fetched later for any tracked audio or video file without
-downloading the media again. The files are placed in a `Subtitles` directory
-beside that media file; existing matching subtitle files are backed up before
-replacement.
-
-## Command and GUI feature matrix
-
-| Subcommand / action | What it does | Applies to | CLI command | GUI availability |
-| --- | --- | --- | --- | --- |
-| Download | Download one item | Audio or video | `pyytdl -a <url>` / `pyytdl -v <url>` | Download tab |
-| Playlist / channel | Download a collection | Audio or video | `pyytdl -a -p <url>` / `pyytdl -v -c <url>` | Download tab format selector |
-| Batch download | Download URLs from a file | Audio or video | `pyytdl -a --batch-file <file> [--dry-run]` | Maintenance tab; dry-run previews URLs |
-| Inspect | Preview metadata without saving media | Audio or video source | `pyytdl --info <url>` | Inspect tab |
-| Redownload | Replace tracked media with a backup retained | Audio or video | `pyytdl --redownload --id <id> [--codec opus|mp3|m4a] [-q <bitrate|resolution>] [--dry-run]` | Active History: Redownload |
-| Download subtitles | Fetch manual/automatic captions without downloading media; saves beside media in `Subtitles/` | Audio or video | `pyytdl --download-subs --id <id> [--subtitle-lang en|all] [--dry-run]` (or `--path <file>`) | Active History: Subtitles + language selector |
-| Refresh artwork | Embed updated thumbnail/frame cover for audio; save thumbnail/frame as a poster `.jpg` for video | Audio or video | `pyytdl --redownload-cover --id <id> [--timestamp 01:23] [--dry-run]` (or `--path <file>`) | Active History: Cover / Poster |
-| Delete | Remove tracked media and related unshared files, update indexes, append deleted audit record | Audio or video | `pyytdl --delete --id <id> [--dry-run]` | Active History: Delete; Deleted view |
-| List / search history | Show active entries and their disk status | Audio or video | `pyytdl --list-history [--filter audio|video|present|missing] [--search-history <text>] [--json]` | Active History + search |
-| List deleted | Review deleted audit records | Audio or video | `pyytdl --list-deleted` | Deleted History view |
-| Prune history | Remove stale/invalid entries from active tracking | Audio or video | `pyytdl --prune-history [--dry-run]` | Maintenance tab; dry-run included |
-| Repair history | Reconcile stale paths/media kinds and retain backups | Audio or video | `pyytdl --repair-history [--dry-run]` | Maintenance tab; dry-run included |
-| Optimize library | Convert MP3/M4A to Opus and update library metadata | Audio | `pyytdl --optimize-library [--dry-run]` | Maintenance tab; dry-run included; backup retained |
-| Sync lyrics | Backfill synced `.lrc` files | Audio | `pyytdl --sync-lyrics [--dry-run]` | Maintenance tab; dry-run included |
-| Review metadata | Retry MusicBrainz matching and keep unresolved items queued | Audio | `pyytdl --review-metadata [--dry-run]` | Maintenance tab; preview and apply modes |
-| Edit metadata | Edit selected tracked audio tags | Audio | `pyytdl --edit-metadata [<path>] [--dry-run]` | Maintenance tab; preview and apply modes |
-| Backfill tags | Fill missing genre/comment tags | Audio | `pyytdl --backfill-tags [--dry-run]` | Maintenance tab; dry-run included |
-| Doctor | Check dependencies, folders, and archive health | Both | `pyytdl --doctor` | Doctor tab |
-| Launch GUI | Open the local browser interface | Both | `pyytdl --web [--port 8080] [--no-browser]` | N/A |
-
-The GUI Maintenance tab now provides controls for batch downloads, history pruning/repair, library optimization, lyric sync, metadata review/editing, and tag backfill. Its shared dry-run checkbox previews operations before applying them, and the output viewer shows the task results. Editing tools make backups before changing existing audio tags; optimization retains its library backup.
-
-Common modifiers: `-o <directory>` selects an output directory; `--codec opus|mp3|m4a` and `-q <bitrate>` select audio format; `-q 720p|1080p|best` selects video quality; `--compact` (default) or `--no-compact` controls audio size/art scaling; `--po-token <value>` / `--auto-po-token`, `--no-musicbrainz`, `--no-alerts`, `--quiet`, and `--verbose` adjust download behavior.
-
-## Code map
-
-| File | Responsibility |
-| --- | --- |
-| `Songs.Downloader.Youtube.py` | CLI argument handling, downloads, metadata, history, and local Web GUI/API |
-| `optimize_library.py` | Cover resizing, MP3/M4A-to-Opus conversion, and history path repair |
-| `sync_lyrics.py` | Lyrics lookup and MPD-compatible lyric paths |
-| `backfill_tags.py` | Fill missing media tags |
-| `generate_playlists.py` | Build genre and Cosmere MPD playlists |
-| `test_downloader.py` | Unit and local Web API regression tests |
-
-The main script is organized around CLI setup, media/history helpers, download processing, the embedded Web GUI, and command dispatch at the end of the file. Maintenance scripts keep their file operations in small helpers so conversion and recovery behavior can be tested without downloading media.
-
-## Tests
-
-Run the suite with:
-
-```sh
-./run_tests.sh
-```
-
-For the focused conversion/history/API tests:
-
-```sh
-python3.14 -m unittest \
-  test_downloader.DownloaderTests.test_optimizer_retains_source_when_history_update_fails \
-  test_downloader.DownloaderTests.test_lyrics_output_path_mirrors_mpdmusic_and_blocks_parent_escape \
-  test_downloader.DownloaderTests.test_web_redownload_accepts_videos_and_rejects_invalid_audio_codecs
+cargo test --manifest-path tui/Cargo.toml
+cargo build --release --manifest-path tui/Cargo.toml
 ```

@@ -2365,6 +2365,23 @@ mod tests {
     }
 
     #[test]
+    fn notification_command_fallbacks_work() {
+        use crate::backend::ops::notification_command;
+
+        let (bin, args) = notification_command("Done \"Song\"", "macos");
+        assert_eq!(bin, "osascript");
+        assert!(args[1].contains("Done \\\"Song\\\""));
+
+        let (bin, args) = notification_command("Done 'Song'", "windows");
+        assert_eq!(bin, "powershell");
+        assert!(args[2].contains("Done ''Song''"));
+
+        let (bin, args) = notification_command("Done", "linux");
+        assert_eq!(bin, "notify-send");
+        assert_eq!(args, vec!["ruytdl", "Done"]);
+    }
+
+    #[test]
     fn move_entry_updates_file_and_history() {
         use crate::backend::download;
 
