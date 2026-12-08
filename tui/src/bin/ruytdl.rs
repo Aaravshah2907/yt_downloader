@@ -528,6 +528,17 @@ async fn main() -> Result<()> {
     };
 
     for u in urls {
+        if !cli.force && !cli.playlist && !cli.channel {
+            if let Some((vid, title, pf)) = download::find_history_duplicate(&native.archive_json, &u) {
+                eprintln!(
+                    "Skipping duplicate: {} ({}) already at {} (pass --force to download anyway)",
+                    title,
+                    vid,
+                    pf.as_deref().unwrap_or("-")
+                );
+                continue;
+            }
+        }
         let req = DownloadRequest {
             url: u,
             media_type: media_type.to_string(),

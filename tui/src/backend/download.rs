@@ -1124,3 +1124,57 @@ pub fn move_entry_file(
     atomic_write_json(archive_json, &doc)?;
     Ok((src, norm))
 }
+
+pub fn extract_youtube_id(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if let Some(pos) = trimmed.find("youtu.be/") {
+        let rest = &trimmed[pos + "youtu.be/".len()..];
+        let id = rest.split(&['?', '&', '/'][..]).next().unwrap_or("");
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    if let Some(pos) = trimmed.find("shorts/") {
+        let rest = &trimmed[pos + "shorts/".len()..];
+        let id = rest.split(&['?', '&', '/'][..]).next().unwrap_or("");
+        if !id.is_empty() {
+            return Some(id.to_string());
+        }
+    }
+    if let Some((_, query)) = trimmed.split_once('?') {
+        for part in query.split('&') {
+            if let Some(id) = part.strip_prefix("v=") {
+                if !id.is_empty() {
+                    return Some(id.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn find_history_duplicate(
+    archive_json: &Path,
+    url: &str,
+) -> Option<(String, String, Option<String>)> {
+    let vid = extract_youtube_id(url)?;
+    let raw = fs::read_to_string(archive_json).ok()?;
+    let doc: Value = serde_json::from_str(&raw).ok()?;
+    let entry = doc.get("entries")?.get(&vid)?;
+    let pf = entry
+        .get("primary_file")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let present = pf
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty() && Path::new(p).exists());
+    if !present {
+        return None;
+    }
+    let title = entry
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&vid)
+        .to_string();
+    Some((vid, title, pf))
+}

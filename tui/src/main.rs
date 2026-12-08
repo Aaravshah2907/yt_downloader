@@ -92,31 +92,7 @@ async fn main() -> Result<()> {
 }
 
 fn extract_youtube_id(url: &str) -> Option<String> {
-    let trimmed = url.trim();
-    if let Some(pos) = trimmed.find("youtu.be/") {
-        let rest = &trimmed[pos + "youtu.be/".len()..];
-        let id = rest.split(&['?', '&', '/'][..]).next().unwrap_or("");
-        if !id.is_empty() {
-            return Some(id.to_string());
-        }
-    }
-    if let Some(pos) = trimmed.find("shorts/") {
-        let rest = &trimmed[pos + "shorts/".len()..];
-        let id = rest.split(&['?', '&', '/'][..]).next().unwrap_or("");
-        if !id.is_empty() {
-            return Some(id.to_string());
-        }
-    }
-    if let Some((_, query)) = trimmed.split_once('?') {
-        for part in query.split('&') {
-            if let Some(id) = part.strip_prefix("v=") {
-                if !id.is_empty() {
-                    return Some(id.to_string());
-                }
-            }
-        }
-    }
-    None
+    backend::download::extract_youtube_id(url)
 }
 
 fn find_duplicate_in_history<'a>(app: &'a AppState, url: &str) -> Option<&'a HistoryItem> {
@@ -2152,6 +2128,7 @@ mod tests {
             download_auto_po_token: true,
             download_no_musicbrainz: true,
             download_dry_run: true,
+            persist_download_dry_run: true,
             library_filter: "audio".into(),
         };
         config::save_config(&cfg_file, &cfg);
@@ -2249,13 +2226,13 @@ mod tests {
         assert!(!app.maintenance_dry_run);
 
         // Every CONFIG_FIELDS entry is readable and non-panicking
-        assert_eq!(config::CONFIG_FIELDS.len(), 17);
+        assert_eq!(config::CONFIG_FIELDS.len(), 18);
         for field in config::CONFIG_FIELDS {
             let _ = (field.get)(&app);
         }
 
-        // 11: YT_DOWNLOAD_DIR -> text edit mode (typing 'q' should not quit, Backspace edits, Esc exits)
-        app.about_selected = 11;
+        // 12: YT_DOWNLOAD_DIR -> text edit mode (typing 'q' should not quit, Backspace edits, Esc exits)
+        app.about_selected = 12;
         handle_about_key(&mut app, KeyEvent::from(KeyCode::Enter));
         assert!(app.about_editing);
         handle_about_text_key(&mut app, KeyEvent::from(KeyCode::Char('q')));
@@ -2458,6 +2435,17 @@ mod tests {
         let entry = &raw["entries"]["vid123"];
         assert_eq!(entry["primary_file"].as_str(), Some(moved_to.to_string_lossy().as_ref()));
         assert_eq!(entry["files"][0].as_str(), Some(moved_to.to_string_lossy().as_ref()));
+
+        // Duplicate guard finds moved file on disk, and dry-run doesn't persist by default
+        let dup = download::find_history_duplicate(&archive, "https://youtu.be/vid123").unwrap();
+        assert_eq!(dup.0, "vid123");
+        let mut app = AppState::new(ThemeId::Sylphrena, "rust".into());
+        app.download.dry_run = true;
+        let non_persist = config::TuiConfig::from_app(&app, "rust");
+        assert!(!non_persist.download_dry_run);
+        app.persist_download_dry_run = true;
+        let persist = config::TuiConfig::from_app(&app, "rust");
+        assert!(persist.download_dry_run);
 
         let _ = std::fs::remove_dir_all(&base);
     }

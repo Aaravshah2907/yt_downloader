@@ -68,15 +68,26 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         })
         .collect();
     lines.push(Line::from(""));
+    if form.dry_run {
+        lines.push(Line::from(Span::styled(
+            "  [DRY-RUN] Preview only — no files will be saved",
+            Style::default().fg(t.warning).add_modifier(Modifier::BOLD),
+        )));
+    }
     lines.push(Line::from(Span::styled(
         "  Keys: [Enter] Edit  [y] Yazi  [Tab] Complete  [v] Paste  [i] Info  [s] Start",
         Style::default().fg(t.text_muted),
     )));
 
+    let form_title = if form.dry_run {
+        " Download Form [DRY-RUN] "
+    } else {
+        " Download Form "
+    };
     let form_block = Block::default()
-        .title(" Download Form ")
+        .title(form_title)
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(t.border_focus))
+        .border_style(Style::default().fg(if form.dry_run { t.warning } else { t.border_focus }))
         .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(form_block), cols[0]);
 

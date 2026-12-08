@@ -20,6 +20,7 @@ pub struct TuiConfig {
     pub download_auto_po_token: bool,
     pub download_no_musicbrainz: bool,
     pub download_dry_run: bool,
+    pub persist_download_dry_run: bool,
     pub library_filter: String,
 }
 
@@ -37,6 +38,7 @@ impl Default for TuiConfig {
             download_auto_po_token: false,
             download_no_musicbrainz: false,
             download_dry_run: false,
+            persist_download_dry_run: false,
             library_filter: "all".to_string(),
         }
     }
@@ -55,7 +57,12 @@ impl TuiConfig {
             download_output_dir: app.download.output_dir.clone(),
             download_auto_po_token: app.download.auto_po_token,
             download_no_musicbrainz: app.download.no_musicbrainz,
-            download_dry_run: app.download.dry_run,
+            download_dry_run: if app.persist_download_dry_run {
+                app.download.dry_run
+            } else {
+                false
+            },
+            persist_download_dry_run: app.persist_download_dry_run,
             library_filter: app.library_filter.label().to_string(),
         }
     }
@@ -87,7 +94,12 @@ impl TuiConfig {
         app.download.output_dir = self.download_output_dir.clone();
         app.download.auto_po_token = self.download_auto_po_token;
         app.download.no_musicbrainz = self.download_no_musicbrainz;
-        app.download.dry_run = self.download_dry_run;
+        app.persist_download_dry_run = self.persist_download_dry_run;
+        app.download.dry_run = if self.persist_download_dry_run {
+            self.download_dry_run
+        } else {
+            false
+        };
     }
 }
 
@@ -365,6 +377,13 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         kind: ConfigKind::Bool,
         get: |a| bstr(a.download.dry_run),
         set: |a, v| a.download.dry_run = parse_bool(&v),
+    },
+    ConfigField {
+        label: "Persist DL Dry-Run",
+        source: "tui",
+        kind: ConfigKind::Bool,
+        get: |a| bstr(a.persist_download_dry_run),
+        set: |a, v| a.persist_download_dry_run = parse_bool(&v),
     },
     ConfigField {
         label: "Library Filter",
