@@ -212,6 +212,32 @@ pub fn render_cli_progress(label: &str, current: usize, total: usize, detail: &s
     }
 }
 
+pub fn should_clean_target_dir(exe_path: &Path, target_dir: &Path) -> bool {
+    !exe_path.starts_with(target_dir)
+}
+
+/// Remove leftover Cargo debug/test and release build directories when running an installed binary.
+pub fn cleanup_old_rust_builds() {
+    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+    if !target_dir.is_dir() {
+        return;
+    }
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    if !should_clean_target_dir(&exe_path, &target_dir) {
+        return;
+    }
+    std::thread::spawn(move || {
+        for sub in ["debug", "release"] {
+            let p = target_dir.join(sub);
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(p);
+            }
+        }
+    });
+}
+
 pub fn notification_command(message: &str, target_os: &str) -> (&'static str, Vec<String>) {
     match target_os {
         "macos" => {

@@ -57,6 +57,7 @@ enum BgEvent {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    backend::ops::cleanup_old_rust_builds();
     let cfg_path = config::default_config_path();
     let saved_cfg = config::load_config(&cfg_path);
     let theme_id = cli
@@ -2425,6 +2426,14 @@ mod tests {
         let (bin, args) = notification_command("Done", "linux");
         assert_eq!(bin, "notify-send");
         assert_eq!(args, vec!["ruytdl", "Done"]);
+        assert!(crate::backend::ops::should_clean_target_dir(
+            std::path::Path::new("/Users/me/.cargo/bin/ruytdl"),
+            std::path::Path::new("/Users/me/repo/tui/target"),
+        ));
+        assert!(!crate::backend::ops::should_clean_target_dir(
+            std::path::Path::new("/Users/me/repo/tui/target/debug/ruytdl"),
+            std::path::Path::new("/Users/me/repo/tui/target"),
+        ));
 
         // Test 1.5: yt-dlp env persistence & arg injection
         let mut dl_args = vec!["--newline".to_string()];

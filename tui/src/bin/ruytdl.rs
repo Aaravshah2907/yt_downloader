@@ -172,6 +172,7 @@ async fn main() -> Result<()> {
         generate(shell, &mut cmd, "ruytdl", &mut std::io::stdout());
         return Ok(());
     }
+    pyytdl_tui::backend::ops::cleanup_old_rust_builds();
     let logger = Arc::new(TuiLogger::from_default_dir());
     let native = NativeRustBackend::from_default_dirs(logger.clone());
 

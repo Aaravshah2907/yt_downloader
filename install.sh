@@ -99,6 +99,8 @@ if [ "$SKIP_CARGO" -eq 0 ]; then
     ln -sf "$CARGO_BIN/pyytdl-tui" "$CARGO_BIN/ruytdl-tui"
     echo "  [✓] Linked $CARGO_BIN/ruytdl-tui -> pyytdl-tui"
   fi
+  echo "==> Cleaning intermediate build artifacts..."
+  cargo clean --manifest-path "$REPO_DIR/tui/Cargo.toml"
 fi
 
 echo ""
