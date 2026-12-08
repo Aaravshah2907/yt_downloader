@@ -164,6 +164,19 @@ pub fn build_ytdlp_args_ex(
     let rc = crate::config::load_shared_env_key(&env_path, "YT_YTDLP_REMOTE_COMPONENTS");
     let extra = crate::config::load_shared_env_key(&env_path, "YT_YTDLP_EXTRA_ARGS");
     append_ytdlp_env_args(&mut args, &rc, &extra);
+    if req.sponsorblock {
+        let cats = crate::config::load_shared_env_key(
+            &env_path,
+            crate::config::ENV_SPONSORBLOCK_KEY,
+        );
+        let resolved = if cats.trim().is_empty() {
+            crate::config::DEFAULT_SPONSORBLOCK_CATEGORIES
+        } else {
+            cats.trim()
+        };
+        args.push("--sponsorblock-remove".to_string());
+        args.push(resolved.to_string());
+    }
     args.extend([
         "--print".to_string(),
         "after_move:PYYTDL_RECORD:%(id)s\t%(title)s\t%(webpage_url)s\t%(filepath)s".to_string(),
@@ -523,6 +536,7 @@ pub async fn redownload_entry(
         auto_po_token: false,
         no_musicbrainz: false,
         no_alerts: false,
+        sponsorblock: false,
         dry_run: req.dry_run,
     };
 
@@ -971,6 +985,7 @@ pub async fn redownload_all(
             auto_po_token: false,
             no_musicbrainz: false,
             no_alerts: true,
+            sponsorblock: false,
             dry_run: false,
         };
         run_download_job_ex(req, audio_dir.clone(), video_dir.clone(), true, state.clone(), logger.clone()).await;

@@ -92,6 +92,7 @@ pub struct DownloadRequest {
     pub auto_po_token: bool,
     pub no_musicbrainz: bool,
     pub no_alerts: bool,
+    pub sponsorblock: bool,
     pub dry_run: bool,
 }
 

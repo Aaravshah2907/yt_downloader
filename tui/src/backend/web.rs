@@ -181,6 +181,7 @@ pub async fn dispatch_request(
                 auto_po_token: payload.get("auto_po_token").and_then(|v| v.as_bool()).unwrap_or(false),
                 no_musicbrainz: payload.get("no_musicbrainz").and_then(|v| v.as_bool()).unwrap_or(false),
                 no_alerts: payload.get("no_alerts").and_then(|v| v.as_bool()).unwrap_or(false),
+                sponsorblock: payload.get("sponsorblock").and_then(|v| v.as_bool()).unwrap_or(false),
                 dry_run: payload.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false),
             };
             msg_resp(client.start_download(req).await)

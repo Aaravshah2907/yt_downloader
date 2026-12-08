@@ -19,6 +19,7 @@ pub struct TuiConfig {
     pub download_output_dir: String,
     pub download_auto_po_token: bool,
     pub download_no_musicbrainz: bool,
+    pub download_sponsorblock: bool,
     pub download_dry_run: bool,
     pub persist_download_dry_run: bool,
     pub library_filter: String,
@@ -37,6 +38,7 @@ impl Default for TuiConfig {
             download_output_dir: String::new(),
             download_auto_po_token: false,
             download_no_musicbrainz: false,
+            download_sponsorblock: false,
             download_dry_run: false,
             persist_download_dry_run: false,
             library_filter: "all".to_string(),
@@ -57,6 +59,7 @@ impl TuiConfig {
             download_output_dir: app.download.output_dir.clone(),
             download_auto_po_token: app.download.auto_po_token,
             download_no_musicbrainz: app.download.no_musicbrainz,
+            download_sponsorblock: app.download.sponsorblock,
             download_dry_run: if app.persist_download_dry_run {
                 app.download.dry_run
             } else {
@@ -94,6 +97,7 @@ impl TuiConfig {
         app.download.output_dir = self.download_output_dir.clone();
         app.download.auto_po_token = self.download_auto_po_token;
         app.download.no_musicbrainz = self.download_no_musicbrainz;
+        app.download.sponsorblock = self.download_sponsorblock;
         app.persist_download_dry_run = self.persist_download_dry_run;
         app.download.dry_run = if self.persist_download_dry_run {
             self.download_dry_run
@@ -137,6 +141,9 @@ pub const ENV_YTDLP_KEYS: [&str; 2] = [
     "YT_YTDLP_REMOTE_COMPONENTS",
     "YT_YTDLP_EXTRA_ARGS",
 ];
+
+pub const ENV_SPONSORBLOCK_KEY: &str = "YT_SPONSORBLOCK_CATEGORIES";
+pub const DEFAULT_SPONSORBLOCK_CATEGORIES: &str = "music_offtopic,intro,outro,sponsor";
 
 pub fn default_env_path() -> PathBuf {
     if let Ok(p) = std::env::var("PYYTDL_ENV_FILE") {
@@ -386,6 +393,13 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.persist_download_dry_run = parse_bool(&v),
     },
     ConfigField {
+        label: "SponsorBlock",
+        source: "tui",
+        kind: ConfigKind::Bool,
+        get: |a| bstr(a.download.sponsorblock),
+        set: |a, v| a.download.sponsorblock = parse_bool(&v),
+    },
+    ConfigField {
         label: "Library Filter",
         source: "tui",
         kind: ConfigKind::Cycle(&["all", "audio", "video", "missing"]),
@@ -433,6 +447,13 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         kind: ConfigKind::Text,
         get: |a| a.env_ytdlp[1].clone(),
         set: |a, v| a.env_ytdlp[1] = v,
+    },
+    ConfigField {
+        label: "YT_SPONSORBLOCK_CATEGORIES",
+        source: "env",
+        kind: ConfigKind::Text,
+        get: |a| a.env_sponsorblock.clone(),
+        set: |a, v| a.env_sponsorblock = v,
     },
 ];
 

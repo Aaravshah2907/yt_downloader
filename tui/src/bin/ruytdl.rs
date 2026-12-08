@@ -56,6 +56,8 @@ struct Cli {
     #[arg(long)]
     no_alerts: bool,
     #[arg(long)]
+    sponsorblock: bool,
+    #[arg(long)]
     dry_run: bool,
     #[arg(long)]
     force: bool,
@@ -552,6 +554,7 @@ async fn main() -> Result<()> {
             auto_po_token: cli.auto_po_token,
             no_musicbrainz: cli.no_musicbrainz,
             no_alerts: cli.no_alerts || cli.quiet,
+            sponsorblock: cli.sponsorblock,
             dry_run: cli.dry_run,
         };
         let state = NativeJobState::default();
@@ -614,5 +617,8 @@ mod tests {
 
         let c6 = Cli::try_parse_from(["ruytdl", "--completions", "zsh"]).unwrap();
         assert_eq!(c6.completions, Some(Shell::Zsh));
+
+        let c7 = Cli::try_parse_from(["ruytdl", "-a", "--sponsorblock", "https://youtu.be/abc"]).unwrap();
+        assert!(c7.audio && c7.sponsorblock);
     }
 }

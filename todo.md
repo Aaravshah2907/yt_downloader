@@ -18,8 +18,6 @@
 
 ## Milestone 2: SponsorBlock Integration
 
-- [ ] **2.1 Download-time `--sponsorblock` flag** `[P1 · ~15m]`
-  - Add `--sponsorblock` and `YT_SPONSORBLOCK_CATEGORIES` (default `music_offtopic,intro,outro,sponsor`) to `ruytdl` CLI, `DownloadForm`, `CONFIG_FIELDS`, and `build_ytdlp_args_ex()`.
 - [ ] **2.2 Existing-file `--strip-sponsorblock`** `[P4 · ~1h]`
   - Add `ruytdl --strip-sponsorblock --id <id> | --path <file> [--dry-run]` to query the SponsorBlock API and cut/concat non-music segments via `ffmpeg` (retaining `.strip-sponsorblock.bak.` in `.pyytdl_backups`).
 

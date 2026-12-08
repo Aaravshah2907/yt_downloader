@@ -224,6 +224,7 @@ async fn run_app(
     let env_path = config::default_env_path();
     app.env_paths = config::load_shared_env_paths(&env_path);
     app.env_ytdlp = config::load_shared_env_ytdlp(&env_path);
+    app.env_sponsorblock = config::load_shared_env_key(&env_path, config::ENV_SPONSORBLOCK_KEY);
     if app.download.url.is_empty() {
         if let Some(clip) = read_clipboard_youtube_url() {
             let (cleaned, _) = clean_youtube_url(&clip);
@@ -270,6 +271,7 @@ async fn run_app(
                     let before = config::TuiConfig::from_app(&app, &app.backend_mode);
                     let before_env = app.env_paths.clone();
                     let before_ytdlp = app.env_ytdlp.clone();
+                    let before_sb = app.env_sponsorblock.clone();
                     handle_key(&mut app, key, &backend, &tx);
                     if let Some(target) = app.pending_yazi_pick.take() {
                         let initial = match target {
@@ -321,6 +323,12 @@ async fn run_app(
                     }
                     if app.env_ytdlp != before_ytdlp {
                         config::save_shared_env_ytdlp(&config::default_env_path(), &app.env_ytdlp);
+                    }
+                    if app.env_sponsorblock != before_sb {
+                        config::save_shared_env_pairs(
+                            &config::default_env_path(),
+                            &[(config::ENV_SPONSORBLOCK_KEY, app.env_sponsorblock.as_str())],
+                        );
                     }
                 }
                 Event::Mouse(mouse) => {
@@ -596,6 +604,7 @@ fn handle_download_key(
             DownloadField::NoMusicBrainz => {
                 app.download.no_musicbrainz = !app.download.no_musicbrainz
             }
+            DownloadField::SponsorBlock => app.download.sponsorblock = !app.download.sponsorblock,
             DownloadField::DryRun => app.download.dry_run = !app.download.dry_run,
         },
         KeyCode::PageUp => {
@@ -2094,12 +2103,14 @@ mod tests {
             auto_po_token: false,
             no_musicbrainz: false,
             no_alerts: false,
+            sponsorblock: true,
             dry_run: true,
         };
         let args = download::build_ytdlp_args(&req, std::path::Path::new("/a"), std::path::Path::new("/v"));
         assert!(args.contains(&"opus".to_string()));
         assert!(args.contains(&"--write-thumbnail".to_string()));
         assert!(!args.contains(&"--embed-thumbnail".to_string()));
+        assert!(args.contains(&"--sponsorblock-remove".to_string()));
         assert!(args.contains(&"https://youtu.be/abc".to_string()));
 
         let base = std::env::temp_dir().join(format!(
@@ -2172,6 +2183,7 @@ mod tests {
             download_output_dir: "/tmp/out".into(),
             download_auto_po_token: true,
             download_no_musicbrainz: true,
+            download_sponsorblock: true,
             download_dry_run: true,
             persist_download_dry_run: true,
             library_filter: "audio".into(),
@@ -2271,13 +2283,13 @@ mod tests {
         assert!(!app.maintenance_dry_run);
 
         // Every CONFIG_FIELDS entry is readable and non-panicking
-        assert_eq!(config::CONFIG_FIELDS.len(), 18);
+        assert_eq!(config::CONFIG_FIELDS.len(), 20);
         for field in config::CONFIG_FIELDS {
             let _ = (field.get)(&app);
         }
 
-        // 12: YT_DOWNLOAD_DIR -> text edit mode (typing 'q' should not quit, Backspace edits, Esc exits)
-        app.about_selected = 12;
+        // 13: YT_DOWNLOAD_DIR -> text edit mode (typing 'q' should not quit, Backspace edits, Esc exits)
+        app.about_selected = 13;
         handle_about_key(&mut app, KeyEvent::from(KeyCode::Enter));
         assert!(app.about_editing);
         handle_about_text_key(&mut app, KeyEvent::from(KeyCode::Char('q')));
@@ -2342,6 +2354,7 @@ mod tests {
             auto_po_token: false,
             no_musicbrainz: false,
             no_alerts: false,
+            sponsorblock: false,
             dry_run: true,
         };
         let args = download::build_ytdlp_args(&req, std::path::Path::new("/default_audio"), std::path::Path::new("/default_video"));

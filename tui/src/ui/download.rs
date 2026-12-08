@@ -33,6 +33,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         (DownloadField::OutputDir, "Output Dir (-o)", if form.output_dir.is_empty() { "<default>" } else { &form.output_dir }),
         (DownloadField::AutoPoToken, "Auto PO Token", if form.auto_po_token { "ON" } else { "OFF" }),
         (DownloadField::NoMusicBrainz, "Skip MusicBrainz", if form.no_musicbrainz { "ON (--no-musicbrainz)" } else { "OFF" }),
+        (DownloadField::SponsorBlock, "SponsorBlock", if form.sponsorblock { "ON (--sponsorblock)" } else { "OFF" }),
         (DownloadField::DryRun, "Dry Run", if form.dry_run { "ON (--dry-run)" } else { "OFF" }),
     ];
 

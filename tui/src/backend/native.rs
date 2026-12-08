@@ -440,6 +440,7 @@ impl BackendClient for NativeRustBackend {
                             auto_po_token: false,
                             no_musicbrainz: false,
                             no_alerts: false,
+                            sponsorblock: false,
                             dry_run,
                         };
                         download::run_download_job(

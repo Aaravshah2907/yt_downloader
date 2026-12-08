@@ -68,6 +68,7 @@ pub enum DownloadField {
     OutputDir,
     AutoPoToken,
     NoMusicBrainz,
+    SponsorBlock,
     DryRun,
 }
 
@@ -82,6 +83,7 @@ impl DownloadField {
         DownloadField::OutputDir,
         DownloadField::AutoPoToken,
         DownloadField::NoMusicBrainz,
+        DownloadField::SponsorBlock,
         DownloadField::DryRun,
     ];
 }
@@ -228,6 +230,7 @@ pub struct DownloadForm {
     pub output_dir: String,
     pub auto_po_token: bool,
     pub no_musicbrainz: bool,
+    pub sponsorblock: bool,
     pub dry_run: bool,
     pub focused: usize,
     pub editing_text: bool,
@@ -246,6 +249,7 @@ impl Default for DownloadForm {
             output_dir: String::new(),
             auto_po_token: false,
             no_musicbrainz: false,
+            sponsorblock: false,
             dry_run: false,
             focused: 0,
             editing_text: false,
@@ -276,6 +280,7 @@ impl DownloadForm {
             auto_po_token: self.auto_po_token,
             no_musicbrainz: self.no_musicbrainz,
             no_alerts: false,
+            sponsorblock: self.sponsorblock,
             dry_run: self.dry_run,
         }
     }
@@ -347,6 +352,7 @@ pub struct AppState {
     pub backend_mode: String,
     pub env_paths: [String; 4],
     pub env_ytdlp: [String; 2],
+    pub env_sponsorblock: String,
     pub persist_download_dry_run: bool,
     pub pending_yazi_pick: Option<YaziTarget>,
     pub tab_completion: Option<TabCompletionState>,
@@ -395,6 +401,7 @@ impl AppState {
             backend_mode: "rust".to_string(),
             env_paths: [String::new(), String::new(), String::new(), String::new()],
             env_ytdlp: [String::new(), String::new()],
+            env_sponsorblock: String::new(),
             persist_download_dry_run: false,
             pending_yazi_pick: None,
             tab_completion: None,
