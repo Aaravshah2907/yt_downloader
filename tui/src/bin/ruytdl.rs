@@ -27,11 +27,11 @@ use pyytdl_tui::backend::{DownloadRequest, RedownloadRequest};
     about = "Standalone Rust YouTube audio/video downloader & library manager (pyytdl parity)"
 )]
 struct Cli {
-    #[arg(short = 'a', long)]
+    #[arg(short = 'a', long, conflicts_with = "video")]
     audio: bool,
     #[arg(short = 'v', long)]
     video: bool,
-    #[arg(short = 'p', long)]
+    #[arg(short = 'p', long, conflicts_with = "channel")]
     playlist: bool,
     #[arg(short = 'c', long)]
     channel: bool,
@@ -620,5 +620,75 @@ mod tests {
 
         let c7 = Cli::try_parse_from(["ruytdl", "-a", "--sponsorblock", "https://youtu.be/abc"]).unwrap();
         assert!(c7.audio && c7.sponsorblock);
+
+        // Additional flag combinations (batch, channel, compact, po_token, backfill-covers, clean-backups, doctor, redownload, subs, delete)
+        let c8 = Cli::try_parse_from([
+            "ruytdl", "-v", "-c", "--no-compact", "-q", "1080p", "-o", "/tmp/out",
+            "--po-token", "tok", "--auto-po-token", "--no-musicbrainz", "--no-alerts",
+            "--force", "--quiet", "--batch-file", "urls.txt",
+        ]).unwrap();
+        assert!(c8.video && c8.channel && !c8.no_compact && c8.force && c8.quiet);
+        assert_eq!(c8.quality.as_deref(), Some("1080p"));
+        assert_eq!(c8.output_dir.as_deref(), Some(std::path::Path::new("/tmp/out")));
+        assert_eq!(c8.po_token.as_deref(), Some("tok"));
+        assert_eq!(c8.batch_file.as_deref(), Some(std::path::Path::new("urls.txt")));
+
+        let c9 = Cli::try_parse_from(["ruytdl", "--backfill-covers", "--force", "--dry-run"]).unwrap();
+        assert!(c9.backfill_covers && c9.force && c9.dry_run);
+
+        let c10 = Cli::try_parse_from(["ruytdl", "--clean-backups", "--keep", "3", "--older-than", "7"]).unwrap();
+        assert!(c10.clean_backups);
+        assert_eq!(c10.keep, Some(3));
+        assert_eq!(c10.older_than, Some(7));
+
+        let c11 = Cli::try_parse_from(["ruytdl", "--doctor", "--json"]).unwrap();
+        assert!(c11.doctor && c11.as_json);
+
+        let c12 = Cli::try_parse_from(["ruytdl", "--info", "https://youtu.be/abc"]).unwrap();
+        assert!(c12.info);
+        assert_eq!(c12.url.as_deref(), Some("https://youtu.be/abc"));
+
+        let c13 = Cli::try_parse_from(["ruytdl", "--mv", "--dest", "/tmp/d", "--url", "https://youtu.be/x"]).unwrap();
+        assert!(c13.move_entry);
+        assert_eq!(c13.move_to.as_deref(), Some("/tmp/d"));
+        assert_eq!(c13.target_url.as_deref(), Some("https://youtu.be/x"));
+
+        let c14 = Cli::try_parse_from(["ruytdl", "--redownload-cover", "--timestamp", "01:23", "--path", "a.opus"]).unwrap();
+        assert!(c14.redownload_cover);
+        assert_eq!(c14.timestamp.as_deref(), Some("01:23"));
+        assert_eq!(c14.target_path.as_deref(), Some("a.opus"));
+
+        let c15 = Cli::try_parse_from(["ruytdl", "--download-subs", "--subtitle-lang", "all", "--id", "v1"]).unwrap();
+        assert!(c15.download_subs);
+        assert_eq!(c15.subtitle_lang, "all");
+
+        let c16 = Cli::try_parse_from(["ruytdl", "--list-deleted", "--delete", "--id", "v2"]).unwrap();
+        assert!(c16.list_deleted && c16.delete);
+    }
+
+    #[test]
+    fn ruytdl_rejects_conflicting_and_invalid_flags() {
+        use clap::error::ErrorKind;
+
+        let err_av = Cli::try_parse_from(["ruytdl", "-a", "-v", "https://youtu.be/abc"]).unwrap_err();
+        assert_eq!(err_av.kind(), ErrorKind::ArgumentConflict);
+        assert_ne!(err_av.exit_code(), 0);
+
+        let err_pc = Cli::try_parse_from(["ruytdl", "-a", "-p", "-c", "https://youtu.be/abc"]).unwrap_err();
+        assert_eq!(err_pc.kind(), ErrorKind::ArgumentConflict);
+
+        let err_unk = Cli::try_parse_from(["ruytdl", "--not-a-real-flag"]).unwrap_err();
+        assert_eq!(err_unk.kind(), ErrorKind::UnknownArgument);
+        assert_ne!(err_unk.exit_code(), 0);
+
+        let err_shell = Cli::try_parse_from(["ruytdl", "--completions", "tcsh"]).unwrap_err();
+        assert_eq!(err_shell.kind(), ErrorKind::InvalidValue);
+
+        let err_port = Cli::try_parse_from(["ruytdl", "--web", "--port", "abc"]).unwrap_err();
+        assert_eq!(err_port.kind(), ErrorKind::ValueValidation);
+
+        let help = Cli::try_parse_from(["ruytdl", "--help"]).unwrap_err();
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp);
+        assert_eq!(help.exit_code(), 0);
     }
 }

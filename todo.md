@@ -33,8 +33,6 @@
 
 ## Milestone 6: Comprehensive Rust Test Suite (`ruytdl` + `pyytdl-tui`)
 
-- [ ] **6.1 CLI & Argument Parsing Tests (`tui/src/bin/ruytdl.rs`)** `[P1 · ~15m]`
-  - Cover all flag combinations (`-a`/`-v`, `-p`/`-c`, `--batch-file`, `--info`, `--tui`, `--web`, `--doctor`, `--move --to`, `--backfill-covers --force`, `--clean-backups --keep N`, `--list-history --search-history --filter`, `--list-deleted`, `--dry-run`), invalid/conflicting flag rejection, and exit codes.
 - [ ] **6.2 Native Backend, Config Precedence & History/Backup Integrity Tests (`tui/src/backend/`, `tui/src/config.rs`)** `[P4 · ~1h]`
   - Test `CLI > config.json > env > defaults` precedence, `history.json` / `deleted_history.json` schema v2 read/write atomicity, concurrent-safe job tracking, `track_untracked`, `repair_history`, `prune_history`, `move_entry_file` (duplicate/missing/cross-dir), `delete_entry` (soft vs hard delete), `.pyytdl_backups` backup/retention/restore, and `PYYTDL_ENV_FILE` loading.
 - [ ] **6.3 Media Pipeline & Metadata Tests (`tui/src/backend/media.rs`)** `[P3 · ~45m]`
