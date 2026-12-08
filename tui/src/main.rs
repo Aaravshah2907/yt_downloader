@@ -22,8 +22,8 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use app::{
-    AppState, DownloadField, Modal, Tab, TabCompletionState, TextInputAction, YaziTarget,
-    MAINTENANCE_OPS,
+    AppState, DownloadField, Modal, PreviewPlayer, Tab, TabCompletionState, TextInputAction,
+    YaziTarget, MAINTENANCE_OPS,
 };
 use backend::logger::TuiLogger;
 use backend::native::NativeRustBackend;
@@ -255,6 +255,11 @@ async fn run_app(
                 });
                 if app.tab == Tab::Doctor {
                     app.log_tail = read_log_tail(&app.log_paths.0, &app.log_paths.1);
+                }
+                if let Some(p) = &mut app.preview_player {
+                    if p.child.try_wait().ok().flatten().is_some() {
+                        app.preview_player = None;
+                    }
                 }
             }
             Some(ev) = rx.recv() => {
@@ -837,6 +842,9 @@ fn handle_library_key(
                 }
             }
         }
+        KeyCode::Char('p') if !app.show_deleted => {
+            toggle_audio_preview(app);
+        }
         KeyCode::Char('d') if !app.show_deleted => {
             let ids = target_library_ids(app);
             if !ids.is_empty() {
@@ -855,6 +863,43 @@ fn handle_library_key(
             }
         }
         _ => {}
+    }
+}
+
+fn toggle_audio_preview(app: &mut AppState) {
+    let Some(item) = app.selected_history_item().cloned() else {
+        return;
+    };
+    if let Some(active) = &app.preview_player {
+        let same = active.video_id == item.video_id;
+        app.preview_player = None;
+        if same {
+            app.banner = Some("Stopped audio preview".to_string());
+            return;
+        }
+    }
+    let Some(pf) = item.primary_file.as_deref().filter(|p| std::path::Path::new(p).is_file()) else {
+        app.banner = Some("Cannot preview: file missing on disk".to_string());
+        return;
+    };
+    match std::process::Command::new("ffplay")
+        .args(["-nodisp", "-autoexit", "-loglevel", "quiet", pf])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(child) => {
+            app.banner = Some(format!("Playing preview: {} ([p] to stop)", item.title));
+            app.preview_player = Some(PreviewPlayer {
+                video_id: item.video_id,
+                title: item.title,
+                child,
+            });
+        }
+        Err(e) => {
+            app.banner = Some(format!("Audio preview failed (ffplay): {e}"));
+        }
     }
 }
 

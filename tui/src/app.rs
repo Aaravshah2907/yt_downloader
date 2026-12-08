@@ -294,6 +294,19 @@ pub struct TabCompletionState {
     pub index: usize,
 }
 
+pub struct PreviewPlayer {
+    pub video_id: String,
+    pub title: String,
+    pub child: std::process::Child,
+}
+
+impl Drop for PreviewPlayer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 pub struct AppState {
     pub tab: Tab,
     pub theme: Theme,
@@ -337,6 +350,7 @@ pub struct AppState {
     pub persist_download_dry_run: bool,
     pub pending_yazi_pick: Option<YaziTarget>,
     pub tab_completion: Option<TabCompletionState>,
+    pub preview_player: Option<PreviewPlayer>,
 
     pub status: TaskStatus,
     pub banner: Option<String>,
@@ -384,6 +398,7 @@ impl AppState {
             persist_download_dry_run: false,
             pending_yazi_pick: None,
             tab_completion: None,
+            preview_player: None,
             status: TaskStatus::default(),
             banner: None,
             modal: None,

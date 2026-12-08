@@ -25,8 +25,6 @@
 
 ## Milestone 3: In-TUI Audio Preview & Concurrent Queue
 
-- [ ] **3.1 In-TUI audio preview (`[p]` in Library)**
-  - Play/stop audio previews directly from `[2] Library` via `ffplay -nodisp -autoexit` without requiring `mpc`/`mpd`.
 - [ ] **3.2 Concurrent download worker pool**
   - Add `YT_CONCURRENT_JOBS` config + bounded parallel downloads (`tokio::sync::Semaphore`) for `--batch-file`, `--redownload-all`, and TUI batch downloads.
 

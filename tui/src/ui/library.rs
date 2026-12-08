@@ -155,8 +155,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut AppState) {
             .filter(|(vid, _)| vid == &item.video_id)
             .map(|(_, info)| format!("\n{info}\n"))
             .unwrap_or_default();
+        let playing_line = app
+            .preview_player
+            .as_ref()
+            .map(|p| format!("\nPreview: ▶ {} ([p] stop)\n", p.title))
+            .unwrap_or_default();
         format!(
-            "Title:   {}\nID:      {}\nKind:    {}\nStatus:  {}\nDate:    {}\nURL:     {}\nPath:    {}{}\n\nActions (applies to {}):\n  [a] Toggle Cover Art\n  [r] Redownload (--redownload)\n  [s] Subtitles (--download-subs)\n  [c] Cover Art (--redownload-cover)\n  [e] Edit Tags (multi-field)\n  [m] Move File & Update History\n  [o] Reveal in Finder\n  [P] Play / Queue in mpc\n  [d] Delete (--delete)\n  [t] Toggle Deleted History\n  [R] Refresh List",
+            "Title:   {}\nID:      {}\nKind:    {}\nStatus:  {}\nDate:    {}\nURL:     {}\nPath:    {}{}{}\n\nActions (applies to {}):\n  [a] Toggle Cover Art\n  [p] Preview Audio (ffplay)\n  [r] Redownload (--redownload)\n  [s] Subtitles (--download-subs)\n  [c] Cover Art (--redownload-cover)\n  [e] Edit Tags (multi-field)\n  [m] Move File & Update History\n  [o] Reveal in Finder\n  [P] Play / Queue in mpc\n  [d] Delete (--delete)\n  [t] Toggle Deleted History\n  [R] Refresh List",
             item.title,
             item.video_id,
             item.media_kind,
@@ -165,6 +170,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut AppState) {
             item.webpage_url.as_deref().unwrap_or("-"),
             item.primary_file.as_deref().unwrap_or("-"),
             tags_block,
+            playing_line,
             if app.library_marked.is_empty() {
                 "selected".to_string()
             } else {
