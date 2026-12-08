@@ -16,7 +16,6 @@ use pyytdl_tui::backend::logger::TuiLogger;
 use pyytdl_tui::backend::media::{optimize_library, sync_lyrics};
 use pyytdl_tui::backend::native::NativeRustBackend;
 use pyytdl_tui::backend::ops::{backfill_tags, prune_history, repair_history, track_untracked};
-use pyytdl_tui::backend::python::find_python_script;
 use pyytdl_tui::backend::review::review_metadata;
 use pyytdl_tui::backend::web::serve_web_ui;
 use pyytdl_tui::backend::{DownloadRequest, RedownloadRequest};
@@ -141,9 +140,9 @@ struct Cli {
 }
 
 fn find_repo_file(rel: &str) -> Option<PathBuf> {
-    if let Ok(script) = find_python_script(None) {
-        if let Some(dir) = script.parent() {
-            let p = dir.join(rel);
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors().skip(1) {
+            let p = ancestor.join(rel);
             if p.exists() {
                 return Some(p);
             }
@@ -205,10 +204,11 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&doc)?);
         } else {
             println!("System Check (--doctor):");
-            println!("  python3:   {}", doc.python);
             println!("  yt-dlp:    {}", doc.ytdlp.as_deref().unwrap_or("missing"));
             println!("  ffmpeg:    {}", doc.ffmpeg.as_deref().unwrap_or("missing"));
             println!("  ffprobe:   {}", doc.ffprobe.as_deref().unwrap_or("missing"));
+            println!("  deno:      {}", doc.deno.as_deref().unwrap_or("missing"));
+            println!("  yazi:      {}", doc.yazi.as_deref().unwrap_or("missing"));
             println!("  audio_dir: {} (writable={})", doc.audio_dir, doc.audio_writable);
             println!("  video_dir: {} (writable={})", doc.video_dir, doc.video_writable);
             println!("  backups:   {} file(s) in .pyytdl_backups", baks.len());

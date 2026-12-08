@@ -28,7 +28,7 @@ impl Default for TuiConfig {
         Self {
             theme: ThemeId::Sylphrena,
             maintenance_dry_run: true,
-            default_backend: "hybrid".to_string(),
+            default_backend: "rust".to_string(),
             download_media_type: "audio".to_string(),
             download_codec: "opus".to_string(),
             download_quality: "320k".to_string(),
@@ -61,7 +61,7 @@ impl TuiConfig {
     }
 
     pub fn apply_to_app(&self, app: &mut AppState) {
-        app.backend_mode = self.default_backend.clone();
+        app.backend_mode = "rust".to_string();
         app.maintenance_dry_run = self.maintenance_dry_run;
         app.library_filter = LibraryFilter::from_label(&self.library_filter);
         app.download.media_type = match self.download_media_type.as_str() {
@@ -229,16 +229,6 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
             if let Some(id) = ThemeId::from_name(&v) {
                 a.set_theme(id);
             }
-        },
-    },
-    ConfigField {
-        label: "Default Backend",
-        source: "tui",
-        kind: ConfigKind::Cycle(&["hybrid", "rust", "python"]),
-        get: |a| a.backend_mode.clone(),
-        set: |a, v| {
-            a.backend_mode = v;
-            a.banner = Some("Default backend saved (restart TUI to switch)".to_string());
         },
     },
     ConfigField {

@@ -1,11 +1,9 @@
 pub mod backup;
 pub mod download;
-pub mod hybrid;
 pub mod logger;
 pub mod media;
 pub mod native;
 pub mod ops;
-pub mod python;
 pub mod review;
 pub mod web;
 
@@ -37,7 +35,8 @@ pub struct DeletedItem {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DoctorInfo {
-    pub python: String,
+    pub deno: Option<String>,
+    pub yazi: Option<String>,
     pub ytdlp: Option<String>,
     pub ffmpeg: Option<String>,
     pub ffprobe: Option<String>,

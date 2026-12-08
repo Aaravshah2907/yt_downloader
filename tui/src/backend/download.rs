@@ -98,7 +98,16 @@ pub fn build_ytdlp_args_ex(
     let base_dir = req
         .output_dir
         .as_deref()
-        .map(PathBuf::from)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if let Some(rest) = s.strip_prefix("~/") {
+                if let Some(home) = std::env::var_os("HOME") {
+                    return PathBuf::from(home).join(rest);
+                }
+            }
+            PathBuf::from(s)
+        })
         .unwrap_or_else(|| {
             if req.media_type == "video" {
                 video_dir.to_path_buf()

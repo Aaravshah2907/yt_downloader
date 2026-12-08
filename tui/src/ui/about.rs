@@ -144,9 +144,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         .collect();
 
     let settings_title = if app.about_editing {
-        " Settings [EDITING: type text, Enter/Esc done] "
+        " Settings [EDITING: Tab:Complete  Ctrl+Y:Yazi  Enter/Esc done] "
     } else {
-        " Settings  [↑/↓] Select  [Enter/Space/←/→] Edit "
+        " Settings  [↑/↓] Select  [Enter/Space/←/→] Edit  [y] Yazi "
     };
     let settings_block = Block::default()
         .title(settings_title)

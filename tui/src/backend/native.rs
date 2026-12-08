@@ -189,13 +189,15 @@ impl NativeRustBackend {
     }
 
     pub async fn fetch_doctor(&self) -> Result<DoctorInfo> {
-        let python = find_in_path("python3").unwrap_or_else(|| "missing".to_string());
+        let deno = find_in_path("deno");
+        let yazi = find_in_path("yazi");
         let ytdlp = find_in_path("yt-dlp");
         let ffmpeg = find_in_path("ffmpeg");
         let ffprobe = find_in_path("ffprobe");
 
         Ok(DoctorInfo {
-            python,
+            deno,
+            yazi,
             ytdlp,
             ffmpeg,
             ffprobe,
@@ -439,9 +441,7 @@ impl BackendClient for NativeRustBackend {
                 }
                 Ok(format!("Native batch processed {count} URL(s)."))
             }
-            other => Err(anyhow!(
-                "Operation '{other}' requires --backend hybrid or --backend python"
-            )),
+            other => Err(anyhow!("Unsupported maintenance operation: '{other}'")),
         }
     }
 

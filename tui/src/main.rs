@@ -22,12 +22,10 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use app::{
-    AppState, DownloadField, Modal, Tab, TextInputAction, MAINTENANCE_OPS,
+    AppState, DownloadField, Modal, Tab, TextInputAction, YaziTarget, MAINTENANCE_OPS,
 };
-use backend::hybrid::HybridBackend;
 use backend::logger::TuiLogger;
 use backend::native::NativeRustBackend;
-use backend::python::{find_python_script, PythonBackend};
 use backend::{
     BackendClient, BackupEntry, DeletedItem, DoctorInfo, HistoryItem, RedownloadRequest,
     TaskStatus, TaskSummary,
@@ -35,27 +33,11 @@ use backend::{
 use theme::ThemeId;
 
 #[derive(Parser, Debug)]
-#[command(name = "pyytdl-tui", about = "Ratatui TUI dashboard for pyytdl")]
+#[command(name = "pyytdl-tui", about = "Ratatui TUI dashboard for pyytdl (native Rust)")]
 struct Cli {
-    /// Connect to an already-running pyytdl web server URL (e.g. http://127.0.0.1:8080)
-    #[arg(long)]
-    url: Option<String>,
-
-    /// Path to Songs.Downloader.Youtube.py (auto-detected if omitted)
-    #[arg(long)]
-    script: Option<PathBuf>,
-
-    /// Python executable used to launch the backend
-    #[arg(long, default_value = "python3")]
-    python: String,
-
     /// Initial theme (overrides saved ~/.config/pyytdl-tui/config.json if specified)
     #[arg(long)]
     theme: Option<String>,
-
-    /// Backend mode: rust (standalone), hybrid (Rust + Python fallback), or python (full Python API)
-    #[arg(long)]
-    backend: Option<String>,
 }
 
 enum BgEvent {
@@ -88,32 +70,9 @@ async fn main() -> Result<()> {
         logger.err_path.display().to_string(),
     );
 
-    let backend_mode = cli
-        .backend
-        .clone()
-        .unwrap_or_else(|| saved_cfg.default_backend.clone());
-
-    let mut python_child: Option<Arc<PythonBackend>> = None;
-    let backend: Arc<dyn BackendClient> = if backend_mode.eq_ignore_ascii_case("rust") {
-        Arc::new(NativeRustBackend::from_default_dirs(logger.clone()))
-    } else {
-        let py = if let Some(url) = &cli.url {
-            Arc::new(PythonBackend::connect(url, logger.clone())?)
-        } else {
-            let script = find_python_script(cli.script.as_deref())?;
-            Arc::new(PythonBackend::spawn(&script, &cli.python, logger.clone()).await?)
-        };
-        python_child = Some(py.clone());
-        if backend_mode.eq_ignore_ascii_case("python") {
-            py
-        } else {
-            Arc::new(HybridBackend::new(
-                NativeRustBackend::from_default_dirs(logger.clone()),
-                py,
-                logger.clone(),
-            ))
-        }
-    };
+    let backend_mode = "rust".to_string();
+    let backend: Arc<dyn BackendClient> =
+        Arc::new(NativeRustBackend::from_default_dirs(logger.clone()));
 
     enable_raw_mode()?;
     let picker = ratatui_image::picker::Picker::from_query_stdio()
@@ -127,9 +86,6 @@ async fn main() -> Result<()> {
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
     terminal.show_cursor()?;
-    if let Some(py) = python_child {
-        py.shutdown().await;
-    }
 
     res
 }
@@ -330,6 +286,38 @@ async fn run_app(
                     let before = config::TuiConfig::from_app(&app, &app.backend_mode);
                     let before_env = app.env_paths.clone();
                     handle_key(&mut app, key, &backend, &tx);
+                    if let Some(target) = app.pending_yazi_pick.take() {
+                        let initial = match target {
+                            YaziTarget::DownloadOutputDir => app.download.output_dir.clone(),
+                            YaziTarget::AboutField(idx) => config::CONFIG_FIELDS
+                                .get(idx)
+                                .map(|f| (f.get)(&app))
+                                .unwrap_or_default(),
+                        };
+                        match run_yazi_dir_picker(terminal, &initial) {
+                            Ok(Some(picked)) => {
+                                match target {
+                                    YaziTarget::DownloadOutputDir => {
+                                        app.download.output_dir = picked.clone();
+                                        app.download.editing_text = false;
+                                    }
+                                    YaziTarget::AboutField(idx) => {
+                                        if let Some(field) = config::CONFIG_FIELDS.get(idx) {
+                                            (field.set)(&mut app, picked.clone());
+                                        }
+                                        app.about_editing = false;
+                                    }
+                                }
+                                app.banner = Some(format!("Picked directory: {picked}"));
+                            }
+                            Ok(None) => {
+                                app.banner = Some("Yazi cancelled (directory unchanged)".to_string());
+                            }
+                            Err(e) => {
+                                app.banner = Some(format!("Yazi failed: {e}"));
+                            }
+                        }
+                    }
                     let after = config::TuiConfig::from_app(&app, &app.backend_mode);
                     if after != before {
                         config::save_config(&cfg_path, &after);
@@ -515,6 +503,16 @@ fn handle_key(
 
 fn handle_download_text_key(app: &mut AppState, key: KeyEvent) {
     let field = app.download.focused_field();
+    if field == DownloadField::OutputDir {
+        if key.code == KeyCode::Tab {
+            app.download.output_dir = complete_dir_path(&app.download.output_dir);
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('y') {
+            app.pending_yazi_pick = Some(YaziTarget::DownloadOutputDir);
+            return;
+        }
+    }
     let target = match field {
         DownloadField::Url => &mut app.download.url,
         DownloadField::OutputDir => &mut app.download.output_dir,
@@ -604,6 +602,11 @@ fn handle_download_key(
         }
         KeyCode::PageDown => {
             app.download_scroll = app.download_scroll.saturating_add(5);
+        }
+        KeyCode::Char('y') => {
+            if app.download.focused_field() == DownloadField::OutputDir {
+                app.pending_yazi_pick = Some(YaziTarget::DownloadOutputDir);
+            }
         }
         KeyCode::Char('v') => {
             if let Some(clip) = read_clipboard_youtube_url() {
@@ -855,6 +858,13 @@ fn handle_maintenance_key(
         KeyCode::Down | KeyCode::Char('j') => {
             app.maintenance_selected = (app.maintenance_selected + 1).min(MAINTENANCE_OPS.len() - 1);
         }
+        KeyCode::Char('y') => {
+            if let Some(field) = config::CONFIG_FIELDS.get(app.about_selected) {
+                if field.source == "env" || field.label == "Output Dir" {
+                    app.pending_yazi_pick = Some(YaziTarget::AboutField(app.about_selected));
+                }
+            }
+        }
         KeyCode::PageUp => {
             app.maintenance_scroll = app.maintenance_scroll.saturating_sub(5);
         }
@@ -1000,6 +1010,13 @@ fn handle_about_key(app: &mut AppState, key: KeyEvent) {
         KeyCode::Left | KeyCode::Char('h') => {
             config::step_config_field(app, app.about_selected, false);
         }
+        KeyCode::Char('y') => {
+            if let Some(field) = config::CONFIG_FIELDS.get(app.about_selected) {
+                if field.source == "env" || field.label == "Output Dir" {
+                    app.pending_yazi_pick = Some(YaziTarget::AboutField(app.about_selected));
+                }
+            }
+        }
         KeyCode::PageUp => {
             app.about_scroll = app.about_scroll.saturating_sub(6);
         }
@@ -1015,6 +1032,18 @@ fn handle_about_text_key(app: &mut AppState, key: KeyEvent) {
         app.about_editing = false;
         return;
     };
+    let is_path_field = field.source == "env" || field.label == "Output Dir";
+    if is_path_field {
+        if key.code == KeyCode::Tab {
+            let completed = complete_dir_path(&(field.get)(app));
+            (field.set)(app, completed);
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('y') {
+            app.pending_yazi_pick = Some(YaziTarget::AboutField(app.about_selected));
+            return;
+        }
+    }
     match key.code {
         KeyCode::Esc | KeyCode::Enter => app.about_editing = false,
         KeyCode::Backspace => {
@@ -1450,6 +1479,173 @@ fn handle_mouse(app: &mut AppState, mouse: MouseEvent, _width: u16) {
     }
 }
 
+fn complete_dir_path(input: &str) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return "~/".to_string();
+    }
+    let uses_tilde = trimmed == "~" || trimmed.starts_with("~/");
+    let expanded = if trimmed == "~" {
+        home.clone().unwrap_or_else(|| PathBuf::from("~"))
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        home.as_ref()
+            .map(|h| h.join(rest))
+            .unwrap_or_else(|| PathBuf::from(trimmed))
+    } else {
+        PathBuf::from(trimmed)
+    };
+
+    let (search_dir, prefix) = if trimmed.ends_with('/') || trimmed == "~" {
+        (expanded.clone(), String::new())
+    } else {
+        let parent = expanded
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("/"));
+        let stem = expanded
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        (parent.to_path_buf(), stem)
+    };
+
+    let Ok(rd) = std::fs::read_dir(&search_dir) else {
+        return input.to_string();
+    };
+    let mut matches: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(&prefix) {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    if matches.is_empty() && !prefix.is_empty() {
+        let lower_prefix = prefix.to_lowercase();
+        if let Ok(rd2) = std::fs::read_dir(&search_dir) {
+            matches = rd2
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    name.to_lowercase().starts_with(&lower_prefix).then_some(name)
+                })
+                .collect();
+        }
+    }
+    if matches.is_empty() {
+        return input.to_string();
+    }
+    matches.sort();
+
+    let completed_name = if matches.len() == 1 {
+        format!("{}/", matches[0])
+    } else {
+        let mut lcp = matches[0].clone();
+        for m in &matches[1..] {
+            while !m.starts_with(&lcp) {
+                lcp.pop();
+            }
+        }
+        if lcp.len() <= prefix.len() {
+            return input.to_string();
+        }
+        lcp
+    };
+
+    let full = search_dir.join(completed_name);
+    if uses_tilde {
+        if let Some(h) = &home {
+            if let Ok(rel) = full.strip_prefix(h) {
+                let s = rel.to_string_lossy();
+                return if s.is_empty() {
+                    "~/".to_string()
+                } else {
+                    format!("~/{s}")
+                };
+            }
+        }
+    }
+    full.to_string_lossy().to_string()
+}
+
+fn run_yazi_dir_picker(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    initial: &str,
+) -> Result<Option<String>> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let chooser_file = std::env::temp_dir().join(format!("pyytdl_yazi_choose_{stamp}"));
+    let cwd_file = std::env::temp_dir().join(format!("pyytdl_yazi_cwd_{stamp}"));
+
+    let start_dir = {
+        let trimmed = initial.trim();
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+            std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join(rest))
+                .unwrap_or_else(|| PathBuf::from(trimmed))
+        } else {
+            PathBuf::from(trimmed)
+        };
+        if expanded.is_dir() {
+            Some(expanded)
+        } else if expanded.parent().is_some_and(|p| p.is_dir()) {
+            expanded.parent().map(PathBuf::from)
+        } else {
+            std::env::var_os("HOME").map(PathBuf::from)
+        }
+    };
+
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
+    terminal.show_cursor()?;
+
+    let mut cmd = std::process::Command::new("yazi");
+    cmd.arg("--chooser-file").arg(&chooser_file);
+    cmd.arg("--cwd-file").arg(&cwd_file);
+    if let Some(dir) = &start_dir {
+        cmd.arg(dir);
+    }
+    let status = cmd.status();
+
+    let _ = enable_raw_mode();
+    let _ = execute!(terminal.backend_mut(), EnterAlternateScreen, EnableMouseCapture);
+    let _ = terminal.clear();
+
+    let status = status.map_err(|e| anyhow::anyhow!("Could not launch yazi: {e}"))?;
+    let picked = std::fs::read_to_string(&chooser_file)
+        .ok()
+        .and_then(|s| s.lines().next().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string))
+        .map(|p| {
+            let pb = PathBuf::from(&p);
+            if pb.is_file() {
+                pb.parent().map(|d| d.display().to_string()).unwrap_or(p)
+            } else {
+                p
+            }
+        })
+        .or_else(|| {
+            std::fs::read_to_string(&cwd_file)
+                .ok()
+                .and_then(|s| s.lines().next().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string))
+        });
+
+    let _ = std::fs::remove_file(&chooser_file);
+    let _ = std::fs::remove_file(&cwd_file);
+
+    if !status.success() && picked.is_none() {
+        return Ok(None);
+    }
+    Ok(picked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1801,7 +1997,7 @@ mod tests {
         std::fs::write(&legacy_file, r#"{"theme":"nord","maintenance_dry_run":false}"#).unwrap();
         let legacy = config::load_config(&legacy_file);
         assert_eq!(legacy.theme, ThemeId::Nord);
-        assert_eq!(legacy.default_backend, "hybrid");
+        assert_eq!(legacy.default_backend, "rust");
         assert_eq!(legacy.download_codec, "opus");
 
         let song = base.join("track.opus");
@@ -1872,7 +2068,7 @@ mod tests {
         assert!(raw_env.contains("MPD_LYRICS_DIR=\"/new/lyrics\""));
         assert_eq!(config::load_shared_env_paths(&env_file)[0], "/new/music");
 
-        let mut app = AppState::new(ThemeId::Sylphrena, "hybrid".into());
+        let mut app = AppState::new(ThemeId::Sylphrena, "rust".into());
         app.tab = Tab::About;
 
         // 0: Theme -> cycle forward & backward
@@ -1881,28 +2077,19 @@ mod tests {
         handle_about_key(&mut app, KeyEvent::from(KeyCode::Left));
         assert_eq!(app.theme.id, ThemeId::Sylphrena);
 
-        // 1: Default Backend -> cycle forward ("hybrid" -> "rust" -> "python" -> "hybrid")
-        handle_about_key(&mut app, KeyEvent::from(KeyCode::Down));
-        handle_about_key(&mut app, KeyEvent::from(KeyCode::Enter));
-        assert_eq!(app.backend_mode, "rust");
-        handle_about_key(&mut app, KeyEvent::from(KeyCode::Right));
-        assert_eq!(app.backend_mode, "python");
-        handle_about_key(&mut app, KeyEvent::from(KeyCode::Left));
-        assert_eq!(app.backend_mode, "rust");
-
-        // 2: Maint Dry-Run -> toggle bool (true -> false)
+        // 1: Maint Dry-Run -> toggle bool (true -> false)
         handle_about_key(&mut app, KeyEvent::from(KeyCode::Down));
         handle_about_key(&mut app, KeyEvent::from(KeyCode::Char(' ')));
         assert!(!app.maintenance_dry_run);
 
         // Every CONFIG_FIELDS entry is readable and non-panicking
-        assert_eq!(config::CONFIG_FIELDS.len(), 16);
+        assert_eq!(config::CONFIG_FIELDS.len(), 15);
         for field in config::CONFIG_FIELDS {
             let _ = (field.get)(&app);
         }
 
-        // 12: YT_DOWNLOAD_DIR -> text edit mode (typing 'q' should not quit, Backspace edits, Esc exits)
-        app.about_selected = 12;
+        // 11: YT_DOWNLOAD_DIR -> text edit mode (typing 'q' should not quit, Backspace edits, Esc exits)
+        app.about_selected = 11;
         handle_about_key(&mut app, KeyEvent::from(KeyCode::Enter));
         assert!(app.about_editing);
         handle_about_text_key(&mut app, KeyEvent::from(KeyCode::Char('q')));
@@ -1916,7 +2103,7 @@ mod tests {
 
         // Roundtrip TuiConfig <-> AppState preserves all fields
         let snapshot = config::TuiConfig::from_app(&app, &app.backend_mode);
-        let mut restored = AppState::new(ThemeId::Sylphrena, "hybrid".into());
+        let mut restored = AppState::new(ThemeId::Sylphrena, "rust".into());
         snapshot.apply_to_app(&mut restored);
         assert_eq!(restored.backend_mode, "rust");
         assert!(!restored.maintenance_dry_run);
@@ -1924,6 +2111,54 @@ mod tests {
         let backend = TestBackend::new(110, 34);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tab_completion_and_tilde_output_dir_work() {
+        use crate::backend::download;
+
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_tab_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(base.join("music_alpha")).unwrap();
+        std::fs::create_dir_all(base.join("music_beta")).unwrap();
+        std::fs::create_dir_all(base.join("videos")).unwrap();
+        std::fs::write(base.join("music_file.txt"), b"x").unwrap();
+
+        // Unique directory completion adds trailing slash
+        let unique = complete_dir_path(&base.join("vid").display().to_string());
+        assert_eq!(unique, format!("{}/", base.join("videos").display()));
+
+        // Ambiguous prefix completes longest common prefix ("music_")
+        let ambig = complete_dir_path(&base.join("mu").display().to_string());
+        assert_eq!(ambig, base.join("music_").display().to_string());
+
+        // Blank output_dir falls back to default audio_dir instead of ""
+        let req = DownloadRequest {
+            url: "https://youtu.be/abc".into(),
+            media_type: "audio".into(),
+            playlist: false,
+            channel: false,
+            codec: "opus".into(),
+            quality: "320k".into(),
+            compact: true,
+            output_dir: Some("   ".into()),
+            po_token: None,
+            auto_po_token: false,
+            no_musicbrainz: false,
+            no_alerts: false,
+            dry_run: true,
+        };
+        let args = download::build_ytdlp_args(&req, std::path::Path::new("/default_audio"), std::path::Path::new("/default_video"));
+        let out_idx = args.iter().position(|a| a == "-o").unwrap();
+        assert!(args[out_idx + 1].starts_with("/default_audio/"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

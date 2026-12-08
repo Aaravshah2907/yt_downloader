@@ -280,6 +280,12 @@ impl DownloadForm {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YaziTarget {
+    DownloadOutputDir,
+    AboutField(usize),
+}
+
 pub struct AppState {
     pub tab: Tab,
     pub theme: Theme,
@@ -319,6 +325,7 @@ pub struct AppState {
     pub about_editing: bool,
     pub backend_mode: String,
     pub env_paths: [String; 4],
+    pub pending_yazi_pick: Option<YaziTarget>,
 
     pub status: TaskStatus,
     pub banner: Option<String>,
@@ -360,8 +367,9 @@ impl AppState {
             about_scroll: 0,
             about_selected: 0,
             about_editing: false,
-            backend_mode: "hybrid".to_string(),
+            backend_mode: "rust".to_string(),
             env_paths: [String::new(), String::new(), String::new(), String::new()],
+            pending_yazi_pick: None,
             status: TaskStatus::default(),
             banner: None,
             modal: None,

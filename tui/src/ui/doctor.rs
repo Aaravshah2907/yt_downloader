@@ -14,11 +14,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
 
     let doc_text = if let Some(d) = &app.doctor {
         format!(
-            "Python:    {}  |  yt-dlp: {}  |  ffmpeg: {}  |  ffprobe: {}\nAudio Dir: {} (writable={})\nVideo Dir: {} (writable={})\nOut Log:   {}\nErr Log:   {}",
-            d.python,
+            "yt-dlp: {} | ffmpeg: {} | ffprobe: {} | deno: {} | yazi: {}\nAudio Dir: {} (writable={})\nVideo Dir: {} (writable={})\nOut Log:   {}\nErr Log:   {}",
             d.ytdlp.as_deref().unwrap_or("missing"),
             d.ffmpeg.as_deref().unwrap_or("missing"),
             d.ffprobe.as_deref().unwrap_or("missing"),
+            d.deno.as_deref().unwrap_or("missing"),
+            d.yazi.as_deref().unwrap_or("missing"),
             d.audio_dir,
             d.audio_writable,
             d.video_dir,

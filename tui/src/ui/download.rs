@@ -41,7 +41,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         .map(|(field, label, val)| {
             let is_focused = form.focused_field() == *field;
             let prefix = if is_focused { "▶ " } else { "  " };
-            let edit_hint = if is_focused && form.editing_text { " [typing... Enter/Esc]" } else { "" };
+            let edit_hint = if is_focused && form.editing_text {
+                if *field == DownloadField::OutputDir {
+                    " [typing... Tab:Complete  Ctrl+Y:Yazi  Enter/Esc]"
+                } else {
+                    " [typing... Enter/Esc]"
+                }
+            } else {
+                ""
+            };
             let label_style = if is_focused {
                 Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
             } else {
@@ -61,7 +69,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         .collect();
 
     let form_block = Block::default()
-        .title(" Download  [↑/↓] Move  [Enter] Edit  [v] Paste  [s] Start  [i] Info ")
+        .title(" Download  [↑/↓] Move  [Enter] Edit  [y] Yazi  [v] Paste  [s] Start  [i] Info ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.border_focus))
         .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
