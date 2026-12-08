@@ -9,7 +9,7 @@
   - Persist `YT_AUDIO_FORMAT`, `YT_AUDIO_QUALITY`, `YT_VIDEO_FORMAT`, and `YT_VIDEO_QUALITY` in `~/.config/pyytdl/env` so `ruytdl` CLI, Web GUI, and TUI share the same defaults.
 - [ ] **1.2 Shared `env` preferences & unified precedence (`CLI > config.json > env > defaults`)**
   - Add `YT_COOKIES_FROM_BROWSER`, `YT_COOKIES_FILE`, `YT_PO_TOKEN`, `YT_AUTO_PO_TOKEN`, `YT_BACKUP_KEEP`, `YT_NO_ALERTS`, and `YT_AUTO_SYNC_LYRICS` to `~/.config/pyytdl/env` and `CONFIG_FIELDS`.
-  - Ensure `ruytdl` CLI (all download, maintenance, backup, doctor, and web subcommands) uses prefs from `config.json` and `~/.config/pyytdl/env` whenever flags are omitted — including output/library/lyrics/playlist locations, audio/video format & quality, compact mode, cookies/PO token, `--keep N`, dry-run/no-alerts, backend, and theme — following `CLI flags > config.json > env > built-in defaults`.
+  - Ensure `ruytdl` CLI (all download, maintenance, move, backup, doctor, and web subcommands) uses prefs from `config.json` and `~/.config/pyytdl/env` whenever flags are omitted — including output/library/lyrics/playlist locations, audio/video format & quality, compact mode, cookies/PO token, `--keep N`, dry-run/no-alerts, and theme — following `CLI flags > config.json > env > built-in defaults`.
 - [ ] **1.3 TUI user preferences (`~/.config/pyytdl-tui/config.json`)**
   - Add `auto_paste_clipboard` (toggle clipboard auto-fill on launch), `show_cover_art` (persist `[a]` cover-art preview state), `library_sort` (`newest`/`title`/`artist`), and `default_hard_delete` to `TuiConfig`, `AppState`, and `CONFIG_FIELDS`.
 - [ ] **1.4 Settings UX, directory validation & hot-reload**
@@ -40,12 +40,12 @@
 ## Milestone 5: Comprehensive Rust Test Suite (`ruytdl` + `pyytdl-tui`)
 
 - [ ] **5.1 CLI & Argument Parsing Tests (`tui/src/bin/ruytdl.rs`)**
-  - Cover all flag combinations (`-a`/`-v`, `-p`/`-c`, `--batch-file`, `--info`, `--tui`, `--web`, `--doctor`, `--backfill-covers --force`, `--clean-backups --keep N`, `--list-history --search-history --filter`, `--list-deleted`, `--dry-run`), invalid/conflicting flag rejection, and exit codes.
+  - Cover all flag combinations (`-a`/`-v`, `-p`/`-c`, `--batch-file`, `--info`, `--tui`, `--web`, `--doctor`, `--move --to`, `--backfill-covers --force`, `--clean-backups --keep N`, `--list-history --search-history --filter`, `--list-deleted`, `--dry-run`), invalid/conflicting flag rejection, and exit codes.
 - [ ] **5.2 Native Backend, Config Precedence & History/Backup Integrity Tests (`tui/src/backend/`, `tui/src/config.rs`)**
-  - Test `CLI > config.json > env > defaults` precedence, `history.json` / `deleted_history.json` schema v2 read/write atomicity, concurrent-safe job tracking, `track_untracked`, `repair_history`, `prune_history`, `delete_entry` (soft vs hard delete), `.pyytdl_backups` backup/retention/restore, and `PYYTDL_ENV_FILE` loading.
+  - Test `CLI > config.json > env > defaults` precedence, `history.json` / `deleted_history.json` schema v2 read/write atomicity, concurrent-safe job tracking, `track_untracked`, `repair_history`, `prune_history`, `move_entry_file` (duplicate/missing/cross-dir), `delete_entry` (soft vs hard delete), `.pyytdl_backups` backup/retention/restore, and `PYYTDL_ENV_FILE` loading.
 - [ ] **5.3 Media Pipeline & Metadata Tests (`tui/src/backend/media.rs`)**
   - Test `build_ytdlp_args_ex` (audio/video formats, qualities, compact mode, cookies, PO token, SponsorBlock, custom output dir), `ffmpeg` / `ffprobe` dry-run & command-builder behavior, cover-art square-pad / `backfill-covers --force` skip-vs-overwrite logic, `optimize_library` artwork preservation, and `sync_lyrics` `.lrc` matching logic.
 - [ ] **5.4 TUI State, Key/Mouse Event & Snapshot Render Tests (`tui/src/ui/`, `tui/src/main.rs`)**
-  - Test `TestBackend` rendering across all tabs at narrow/wide terminal sizes (`80x24`, `120x40`), every modal (`Help`, `ThemePicker`, `EditTags`, `ConfirmDelete`, `ConfirmRestore`), mouse tab-click hitboxes & scroll bounds, URL cleaner/clipboard helper edge cases, and all `CONFIG_FIELDS` persistence & hot-reload behavior.
-- [ ] **5.5 Web Server & API Endpoint Tests (`tui/src/web.rs`)**
+  - Test `TestBackend` rendering across all tabs at narrow/wide terminal sizes (`80x24`, `120x40`), every modal (`Help`, `ThemePicker`, `EditTags`, `ConfirmDelete`, `ConfirmRestore`, `TextInput`/`MoveEntry`), mouse tab-click hitboxes & scroll bounds, `Tab` path completion & URL cleaner/clipboard helper edge cases, and all `CONFIG_FIELDS` persistence & hot-reload behavior.
+- [ ] **5.5 Web Server & API Endpoint Tests (`tui/src/backend/web.rs`)**
   - Test native Rust Web GUI routes (`/`, `/api/history`, `/api/deleted`, `/api/doctor`, `/api/status`, `/api/download`, `/api/maintenance`) against an isolated temp library directory.
