@@ -22,7 +22,8 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use app::{
-    AppState, DownloadField, Modal, Tab, TextInputAction, YaziTarget, MAINTENANCE_OPS,
+    AppState, DownloadField, Modal, Tab, TabCompletionState, TextInputAction, YaziTarget,
+    MAINTENANCE_OPS,
 };
 use backend::logger::TuiLogger;
 use backend::native::NativeRustBackend;
@@ -513,15 +514,19 @@ fn handle_key(
 fn handle_download_text_key(app: &mut AppState, key: KeyEvent) {
     let field = app.download.focused_field();
     if field == DownloadField::OutputDir {
-        if key.code == KeyCode::Tab {
-            app.download.output_dir = complete_dir_path(&app.download.output_dir);
+        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+            let cur = app.download.output_dir.clone();
+            app.download.output_dir =
+                step_dir_completion(app, &cur, key.code == KeyCode::Tab);
             return;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('y') {
+            app.tab_completion = None;
             app.pending_yazi_pick = Some(YaziTarget::DownloadOutputDir);
             return;
         }
     }
+    app.tab_completion = None;
     let target = match field {
         DownloadField::Url => &mut app.download.url,
         DownloadField::OutputDir => &mut app.download.output_dir,
@@ -1060,16 +1065,19 @@ fn handle_about_text_key(app: &mut AppState, key: KeyEvent) {
     };
     let is_path_field = field.source == "env" || field.label == "Output Dir";
     if is_path_field {
-        if key.code == KeyCode::Tab {
-            let completed = complete_dir_path(&(field.get)(app));
+        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+            let cur = (field.get)(app);
+            let completed = step_dir_completion(app, &cur, key.code == KeyCode::Tab);
             (field.set)(app, completed);
             return;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('y') {
+            app.tab_completion = None;
             app.pending_yazi_pick = Some(YaziTarget::AboutField(app.about_selected));
             return;
         }
     }
+    app.tab_completion = None;
     match key.code {
         KeyCode::Esc | KeyCode::Enter => app.about_editing = false,
         KeyCode::Backspace => {
@@ -1339,19 +1347,25 @@ fn handle_modal_key(
             action,
             mut input,
         } => match key.code {
-            KeyCode::Esc => {}
-            KeyCode::Tab if matches!(action, TextInputAction::MoveEntry { .. }) => {
-                input = complete_dir_path(&input);
+            KeyCode::Esc => {
+                app.tab_completion = None;
+            }
+            KeyCode::Tab | KeyCode::BackTab
+                if matches!(action, TextInputAction::MoveEntry { .. }) =>
+            {
+                input = step_dir_completion(app, &input, key.code == KeyCode::Tab);
                 app.modal = Some(Modal::TextInput { title, action, input });
             }
             KeyCode::Char('y')
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(action, TextInputAction::MoveEntry { .. }) =>
             {
+                app.tab_completion = None;
                 app.modal = Some(Modal::TextInput { title, action, input });
                 app.pending_yazi_pick = Some(YaziTarget::MoveModal);
             }
             KeyCode::Backspace => {
+                app.tab_completion = None;
                 input.pop();
                 app.modal = Some(Modal::TextInput { title, action, input });
             }
@@ -1532,11 +1546,27 @@ fn handle_mouse(app: &mut AppState, mouse: MouseEvent, _width: u16) {
     }
 }
 
-fn complete_dir_path(input: &str) -> String {
+fn format_dir_candidate(path: &std::path::Path, uses_tilde: bool, home: Option<&PathBuf>) -> String {
+    if uses_tilde {
+        if let Some(h) = home {
+            if let Ok(rel) = path.strip_prefix(h) {
+                let s = rel.to_string_lossy();
+                return if s.is_empty() {
+                    "~/".to_string()
+                } else {
+                    format!("~/{s}")
+                };
+            }
+        }
+    }
+    path.to_string_lossy().to_string()
+}
+
+fn collect_dir_completions(input: &str) -> (Vec<String>, Vec<String>, Option<String>) {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return "~/".to_string();
+        return (vec!["~/".to_string()], vec!["~/".to_string()], Some("~/".to_string()));
     }
     let uses_tilde = trimmed == "~" || trimmed.starts_with("~/");
     let expanded = if trimmed == "~" {
@@ -1564,24 +1594,20 @@ fn complete_dir_path(input: &str) -> String {
     };
 
     let Ok(rd) = std::fs::read_dir(&search_dir) else {
-        return input.to_string();
+        return (Vec::new(), Vec::new(), None);
     };
-    let mut matches: Vec<String> = rd
+    let mut names: Vec<String> = rd
         .flatten()
         .filter(|e| e.path().is_dir())
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with(&prefix) {
-                Some(name)
-            } else {
-                None
-            }
+            name.starts_with(&prefix).then_some(name)
         })
         .collect();
-    if matches.is_empty() && !prefix.is_empty() {
+    if names.is_empty() && !prefix.is_empty() {
         let lower_prefix = prefix.to_lowercase();
         if let Ok(rd2) = std::fs::read_dir(&search_dir) {
-            matches = rd2
+            names = rd2
                 .flatten()
                 .filter(|e| e.path().is_dir())
                 .filter_map(|e| {
@@ -1591,40 +1617,119 @@ fn complete_dir_path(input: &str) -> String {
                 .collect();
         }
     }
-    if matches.is_empty() {
-        return input.to_string();
+    if names.is_empty() {
+        return (Vec::new(), Vec::new(), None);
     }
-    matches.sort();
+    names.sort();
 
-    let completed_name = if matches.len() == 1 {
-        format!("{}/", matches[0])
-    } else {
-        let mut lcp = matches[0].clone();
-        for m in &matches[1..] {
+    let lcp_ext = if names.len() > 1 {
+        let mut lcp = names[0].clone();
+        for m in &names[1..] {
             while !m.starts_with(&lcp) {
                 lcp.pop();
             }
         }
-        if lcp.len() <= prefix.len() {
-            return input.to_string();
-        }
-        lcp
+        (lcp.len() > prefix.len())
+            .then(|| format_dir_candidate(&search_dir.join(lcp), uses_tilde, home.as_ref()))
+    } else {
+        None
     };
 
-    let full = search_dir.join(completed_name);
-    if uses_tilde {
-        if let Some(h) = &home {
-            if let Ok(rel) = full.strip_prefix(h) {
-                let s = rel.to_string_lossy();
-                return if s.is_empty() {
-                    "~/".to_string()
-                } else {
-                    format!("~/{s}")
-                };
+    let candidates: Vec<String> = names
+        .iter()
+        .map(|n| format_dir_candidate(&search_dir.join(format!("{n}/")), uses_tilde, home.as_ref()))
+        .collect();
+    (names, candidates, lcp_ext)
+}
+
+fn format_candidate_banner(names: &[String], active_idx: Option<usize>) -> String {
+    let preview: Vec<String> = names
+        .iter()
+        .take(6)
+        .enumerate()
+        .map(|(i, n)| {
+            if active_idx == Some(i) {
+                format!("[{n}/]")
+            } else {
+                format!("{n}/")
             }
+        })
+        .collect();
+    let extra = if names.len() > 6 {
+        format!(" (+{} more)", names.len() - 6)
+    } else {
+        String::new()
+    };
+    match active_idx {
+        Some(idx) => format!("Dirs ({}/{}): {}{}", idx + 1, names.len(), preview.join("  "), extra),
+        None => format!("Matches ({}): {}{}", names.len(), preview.join("  "), extra),
+    }
+}
+
+fn step_dir_completion(app: &mut AppState, current: &str, forward: bool) -> String {
+    if let Some(st) = &mut app.tab_completion {
+        if !st.candidates.is_empty() && st.candidates.get(st.index).map(String::as_str) == Some(current) {
+            let len = st.candidates.len();
+            st.index = if forward {
+                (st.index + 1) % len
+            } else {
+                (st.index + len - 1) % len
+            };
+            let short_names: Vec<String> = st
+                .candidates
+                .iter()
+                .map(|p| {
+                    std::path::Path::new(p.trim_end_matches('/'))
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| p.clone())
+                })
+                .collect();
+            app.banner = Some(format_candidate_banner(&short_names, Some(st.index)));
+            return st.candidates[st.index].clone();
         }
     }
-    full.to_string_lossy().to_string()
+
+    let (names, candidates, lcp_ext) = collect_dir_completions(current);
+    if candidates.is_empty() {
+        app.tab_completion = None;
+        app.banner = Some("No matching directories".to_string());
+        return current.to_string();
+    }
+    if candidates.len() == 1 {
+        app.tab_completion = None;
+        app.banner = Some(format!("Completed: {}", candidates[0]));
+        return candidates[0].clone();
+    }
+    if let Some(lcp) = lcp_ext {
+        app.tab_completion = Some(TabCompletionState {
+            candidates,
+            index: usize::MAX,
+        });
+        app.banner = Some(format_candidate_banner(&names, None));
+        return lcp;
+    }
+
+    let idx = if forward { 0 } else { candidates.len() - 1 };
+    let chosen = candidates[idx].clone();
+    app.tab_completion = Some(TabCompletionState {
+        candidates,
+        index: idx,
+    });
+    app.banner = Some(format_candidate_banner(&names, Some(idx)));
+    chosen
+}
+
+#[cfg(test)]
+fn complete_dir_path(input: &str) -> String {
+    let (_, candidates, lcp_ext) = collect_dir_completions(input);
+    if candidates.len() == 1 {
+        candidates[0].clone()
+    } else if let Some(lcp) = lcp_ext {
+        lcp
+    } else {
+        input.to_string()
+    }
 }
 
 fn run_yazi_dir_picker(
@@ -2214,6 +2319,47 @@ mod tests {
         let args = download::build_ytdlp_args(&req, std::path::Path::new("/default_audio"), std::path::Path::new("/default_video"));
         let out_idx = args.iter().position(|a| a == "-o").unwrap();
         assert!(args[out_idx + 1].starts_with("/default_audio/"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tab_backtab_cycling_and_candidates_work() {
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_tabcycle_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(base.join("alpha")).unwrap();
+        std::fs::create_dir_all(base.join("beta")).unwrap();
+        std::fs::create_dir_all(base.join("gamma")).unwrap();
+
+        let mut app = AppState::new(ThemeId::Sylphrena, "rust".into());
+        app.download.focused = 6; // OutputDir
+        app.download.editing_text = true;
+        app.download.output_dir = format!("{}/", base.display());
+
+        // Tab 1 -> alpha/, banner shows candidate list
+        handle_download_text_key(&mut app, KeyEvent::from(KeyCode::Tab));
+        assert_eq!(app.download.output_dir, format!("{}/", base.join("alpha").display()));
+        assert!(app.banner.as_deref().unwrap_or("").contains("1/3"));
+
+        // Tab 2 -> beta/
+        handle_download_text_key(&mut app, KeyEvent::from(KeyCode::Tab));
+        assert_eq!(app.download.output_dir, format!("{}/", base.join("beta").display()));
+        assert!(app.banner.as_deref().unwrap_or("").contains("2/3"));
+
+        // BackTab -> alpha/
+        handle_download_text_key(&mut app, KeyEvent::from(KeyCode::BackTab));
+        assert_eq!(app.download.output_dir, format!("{}/", base.join("alpha").display()));
+
+        // BackTab wraps around -> gamma/
+        handle_download_text_key(&mut app, KeyEvent::from(KeyCode::BackTab));
+        assert_eq!(app.download.output_dir, format!("{}/", base.join("gamma").display()));
+        assert!(app.banner.as_deref().unwrap_or("").contains("3/3"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

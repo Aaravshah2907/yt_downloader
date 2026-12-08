@@ -288,6 +288,12 @@ pub enum YaziTarget {
     MoveModal,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct TabCompletionState {
+    pub candidates: Vec<String>,
+    pub index: usize,
+}
+
 pub struct AppState {
     pub tab: Tab,
     pub theme: Theme,
@@ -328,6 +334,7 @@ pub struct AppState {
     pub backend_mode: String,
     pub env_paths: [String; 4],
     pub pending_yazi_pick: Option<YaziTarget>,
+    pub tab_completion: Option<TabCompletionState>,
 
     pub status: TaskStatus,
     pub banner: Option<String>,
@@ -372,6 +379,7 @@ impl AppState {
             backend_mode: "rust".to_string(),
             env_paths: [String::new(), String::new(), String::new(), String::new()],
             pending_yazi_pick: None,
+            tab_completion: None,
             status: TaskStatus::default(),
             banner: None,
             modal: None,

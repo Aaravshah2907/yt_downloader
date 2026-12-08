@@ -4,7 +4,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
+use clap_complete::{generate, Shell};
 use serde_json::json;
 
 use pyytdl_tui::backend::backup::clean_backups;
@@ -135,6 +136,8 @@ struct Cli {
     tui: bool,
     #[arg(long)]
     theme: Option<String>,
+    #[arg(long, value_enum)]
+    completions: Option<Shell>,
     #[arg(long, default_value_t = 8080)]
     port: u16,
     #[arg(long)]
@@ -162,6 +165,11 @@ fn find_repo_file(rel: &str) -> Option<PathBuf> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(shell) = cli.completions {
+        let mut cmd = Cli::command();
+        generate(shell, &mut cmd, "ruytdl", &mut std::io::stdout());
+        return Ok(());
+    }
     let logger = Arc::new(TuiLogger::from_default_dir());
     let native = NativeRustBackend::from_default_dirs(logger.clone());
 
@@ -592,5 +600,8 @@ mod tests {
         assert!(c5.move_entry);
         assert_eq!(c5.target_id.as_deref(), Some("vid1"));
         assert_eq!(c5.move_to.as_deref(), Some("/tmp/dest"));
+
+        let c6 = Cli::try_parse_from(["ruytdl", "--completions", "zsh"]).unwrap();
+        assert_eq!(c6.completions, Some(Shell::Zsh));
     }
 }

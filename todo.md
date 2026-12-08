@@ -46,9 +46,6 @@
 
 - [ ] **5.1 Move sidecar files, playlist paths & batch move**
   - Extend `move_entry_file` to also move matching sidecar `.lrc` / `.srt` / `.vtt` files, update any matching paths in `MPD_PLAYLIST_DIR` `.m3u` files, and support `[Space]`-marked batch moves in `[2] Library`.
-- [ ] **5.2 Shell completions & TUI `Tab`/`BackTab` directory cycling**
-  - Add `ruytdl --completions <zsh|bash|fish>` (via `clap_complete`) for CLI flag/subcommand completion.
-  - Upgrade `complete_dir_path` in the TUI to cycle through multiple matching subdirectories on repeated `Tab`/`BackTab` and display matching candidates.
 
 ## Milestone 6: Comprehensive Rust Test Suite (`ruytdl` + `pyytdl-tui`)
 
