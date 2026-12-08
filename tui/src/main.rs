@@ -245,7 +245,9 @@ async fn run_app(
     app.image_picker = picker;
     saved_cfg.apply_to_app(&mut app);
     app.backend_mode = backend_mode.to_string();
-    app.env_paths = config::load_shared_env_paths(&config::default_env_path());
+    let env_path = config::default_env_path();
+    app.env_paths = config::load_shared_env_paths(&env_path);
+    app.env_ytdlp = config::load_shared_env_ytdlp(&env_path);
     if app.download.url.is_empty() {
         if let Some(clip) = read_clipboard_youtube_url() {
             let (cleaned, _) = clean_youtube_url(&clip);
@@ -286,6 +288,7 @@ async fn run_app(
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     let before = config::TuiConfig::from_app(&app, &app.backend_mode);
                     let before_env = app.env_paths.clone();
+                    let before_ytdlp = app.env_ytdlp.clone();
                     handle_key(&mut app, key, &backend, &tx);
                     if let Some(target) = app.pending_yazi_pick.take() {
                         let initial = match target {
@@ -334,6 +337,9 @@ async fn run_app(
                     }
                     if app.env_paths != before_env {
                         config::save_shared_env_paths(&config::default_env_path(), &app.env_paths);
+                    }
+                    if app.env_ytdlp != before_ytdlp {
+                        config::save_shared_env_ytdlp(&config::default_env_path(), &app.env_ytdlp);
                     }
                 }
                 Event::Mouse(mouse) => {
@@ -891,7 +897,7 @@ fn handle_maintenance_key(
         }
         KeyCode::Char('y') => {
             if let Some(field) = config::CONFIG_FIELDS.get(app.about_selected) {
-                if field.source == "env" || field.label == "Output Dir" {
+                if config::ENV_PATH_KEYS.contains(&field.label) || field.label == "Output Dir" {
                     app.pending_yazi_pick = Some(YaziTarget::AboutField(app.about_selected));
                 }
             }
@@ -1043,7 +1049,7 @@ fn handle_about_key(app: &mut AppState, key: KeyEvent) {
         }
         KeyCode::Char('y') => {
             if let Some(field) = config::CONFIG_FIELDS.get(app.about_selected) {
-                if field.source == "env" || field.label == "Output Dir" {
+                if config::ENV_PATH_KEYS.contains(&field.label) || field.label == "Output Dir" {
                     app.pending_yazi_pick = Some(YaziTarget::AboutField(app.about_selected));
                 }
             }
@@ -1063,7 +1069,7 @@ fn handle_about_text_key(app: &mut AppState, key: KeyEvent) {
         app.about_editing = false;
         return;
     };
-    let is_path_field = field.source == "env" || field.label == "Output Dir";
+    let is_path_field = config::ENV_PATH_KEYS.contains(&field.label) || field.label == "Output Dir";
     if is_path_field {
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             let cur = (field.get)(app);
@@ -2243,7 +2249,7 @@ mod tests {
         assert!(!app.maintenance_dry_run);
 
         // Every CONFIG_FIELDS entry is readable and non-panicking
-        assert_eq!(config::CONFIG_FIELDS.len(), 15);
+        assert_eq!(config::CONFIG_FIELDS.len(), 17);
         for field in config::CONFIG_FIELDS {
             let _ = (field.get)(&app);
         }
@@ -2379,6 +2385,26 @@ mod tests {
         let (bin, args) = notification_command("Done", "linux");
         assert_eq!(bin, "notify-send");
         assert_eq!(args, vec!["ruytdl", "Done"]);
+
+        // Test 1.5: yt-dlp env persistence & arg injection
+        let mut dl_args = vec!["--newline".to_string()];
+        crate::backend::download::append_ytdlp_env_args(
+            &mut dl_args,
+            "ejs:github",
+            "--cookies-from-browser firefox --sleep-interval 1",
+        );
+        assert_eq!(
+            dl_args,
+            vec![
+                "--newline",
+                "--remote-components",
+                "ejs:github",
+                "--cookies-from-browser",
+                "firefox",
+                "--sleep-interval",
+                "1"
+            ]
+        );
     }
 
     #[test]

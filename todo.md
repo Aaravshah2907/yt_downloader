@@ -15,8 +15,6 @@
 - [ ] **1.4 Settings UX, directory validation & hot-reload**
   - Group `CONFIG_FIELDS` by section (`[Paths]`, `[Download]`, `[Behavior]`, `[TUI]`) or split `[5] Settings` and `[6] About` as the list grows, and show `~/.config/pyytdl/` in **App & Environment**.
   - Validate edited directory paths on save (warn or offer to create missing dirs) and hot-reload `NativeRustBackend` directories + `refresh_all()` immediately without restarting the TUI.
-- [ ] **1.5 `yt-dlp` JS solver & extra args config**
-  - Add `YT_YTDLP_REMOTE_COMPONENTS` (e.g. `ejs:github`) and optional `YT_YTDLP_EXTRA_ARGS` to `~/.config/pyytdl/env` and `CONFIG_FIELDS` for handling YouTube `[jsc]` challenge updates without recompiling.
 - [ ] **1.6 CLI duplicate guard (`--force`) & dry-run safety**
   - Check `download_history.json` before `ruytdl` CLI downloads (warn/skip if `video_id` already exists unless `--force` is passed, matching the TUI's duplicate modal).
   - Add a clear `[DRY-RUN]` warning badge on `[1] Download` and an option to not persist `download_dry_run` across TUI restarts so real downloads aren't silently dry-run.

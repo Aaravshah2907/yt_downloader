@@ -57,6 +57,11 @@ pub async fn preview_info(url: &str, playlist: bool, logger: &TuiLogger) -> Resu
         cmd.arg("--no-playlist");
     }
     cmd.arg(url);
+    let env_path = crate::config::default_env_path();
+    let rc = crate::config::load_shared_env_key(&env_path, "YT_YTDLP_REMOTE_COMPONENTS");
+    if !rc.trim().is_empty() {
+        cmd.args(["--remote-components", rc.trim()]);
+    }
 
     logger.log_out("yt-dlp:info", &format!("Fetching info for {url}"));
     let out = cmd.output().await.context("Failed to execute yt-dlp")?;
@@ -155,12 +160,48 @@ pub fn build_ytdlp_args_ex(
             format!("youtube:po_token={tok}"),
         ]);
     }
+    let env_path = crate::config::default_env_path();
+    let rc = crate::config::load_shared_env_key(&env_path, "YT_YTDLP_REMOTE_COMPONENTS");
+    let extra = crate::config::load_shared_env_key(&env_path, "YT_YTDLP_EXTRA_ARGS");
+    append_ytdlp_env_args(&mut args, &rc, &extra);
     args.extend([
         "--print".to_string(),
         "after_move:PYYTDL_RECORD:%(id)s\t%(title)s\t%(webpage_url)s\t%(filepath)s".to_string(),
     ]);
     args.push(req.url.clone());
     args
+}
+
+pub fn split_shell_words(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in raw.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '\'' || ch == '"' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+pub fn append_ytdlp_env_args(args: &mut Vec<String>, remote_components: &str, extra_args: &str) {
+    let rc = remote_components.trim();
+    if !rc.is_empty() {
+        args.push("--remote-components".to_string());
+        args.push(rc.to_string());
+    }
+    args.extend(split_shell_words(extra_args));
 }
 
 pub async fn run_download_job(

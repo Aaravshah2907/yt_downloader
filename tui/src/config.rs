@@ -121,6 +121,11 @@ pub const ENV_PATH_KEYS: [&str; 4] = [
     "MPD_PLAYLIST_DIR",
 ];
 
+pub const ENV_YTDLP_KEYS: [&str; 2] = [
+    "YT_YTDLP_REMOTE_COMPONENTS",
+    "YT_YTDLP_EXTRA_ARGS",
+];
+
 pub fn default_env_path() -> PathBuf {
     if let Ok(p) = std::env::var("PYYTDL_ENV_FILE") {
         if !p.trim().is_empty() {
@@ -157,12 +162,44 @@ pub fn load_shared_env_paths(path: &Path) -> [String; 4] {
     vals
 }
 
-pub fn save_shared_env_paths(path: &Path, values: &[String; 4]) {
+pub fn load_shared_env_key(path: &Path, target_key: &str) -> String {
+    if let Ok(v) = std::env::var(target_key) {
+        if !v.trim().is_empty() {
+            return v;
+        }
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return String::new();
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().strip_prefix("export ").unwrap_or(k.trim()).trim();
+        if key == target_key {
+            return v.trim().trim_matches('"').trim_matches('\'').to_string();
+        }
+    }
+    String::new()
+}
+
+pub fn load_shared_env_ytdlp(path: &Path) -> [String; 2] {
+    [
+        load_shared_env_key(path, ENV_YTDLP_KEYS[0]),
+        load_shared_env_key(path, ENV_YTDLP_KEYS[1]),
+    ]
+}
+
+pub fn save_shared_env_pairs(path: &Path, pairs: &[(&str, &str)]) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let existing = fs::read_to_string(path).unwrap_or_default();
-    let mut seen = [false; 4];
+    let mut seen = vec![false; pairs.len()];
     let mut out_lines: Vec<String> = existing
         .lines()
         .map(|line| {
@@ -170,9 +207,9 @@ pub fn save_shared_env_paths(path: &Path, values: &[String; 4]) {
             if !trimmed.is_empty() && !trimmed.starts_with('#') {
                 if let Some((k, _)) = trimmed.split_once('=') {
                     let key = k.trim().strip_prefix("export ").unwrap_or(k.trim()).trim();
-                    if let Some(idx) = ENV_PATH_KEYS.iter().position(|&ek| ek == key) {
+                    if let Some(idx) = pairs.iter().position(|(pk, _)| *pk == key) {
                         seen[idx] = true;
-                        let clean = values[idx].trim().replace('"', "");
+                        let clean = pairs[idx].1.trim().replace('"', "");
                         return format!("{key}=\"{clean}\"");
                     }
                 }
@@ -182,8 +219,8 @@ pub fn save_shared_env_paths(path: &Path, values: &[String; 4]) {
         .collect();
     for (idx, &was_seen) in seen.iter().enumerate() {
         if !was_seen {
-            let clean = values[idx].trim().replace('"', "");
-            out_lines.push(format!("{}=\"{clean}\"", ENV_PATH_KEYS[idx]));
+            let clean = pairs[idx].1.trim().replace('"', "");
+            out_lines.push(format!("{}=\"{clean}\"", pairs[idx].0));
         }
     }
     let mut body = out_lines.join("\n");
@@ -191,6 +228,23 @@ pub fn save_shared_env_paths(path: &Path, values: &[String; 4]) {
         body.push('\n');
     }
     let _ = fs::write(path, body);
+}
+
+pub fn save_shared_env_paths(path: &Path, values: &[String; 4]) {
+    let pairs: Vec<(&str, &str)> = ENV_PATH_KEYS
+        .iter()
+        .enumerate()
+        .map(|(i, &k)| (k, values[i].as_str()))
+        .collect();
+    save_shared_env_pairs(path, &pairs);
+}
+
+pub fn save_shared_env_ytdlp(path: &Path, values: &[String; 2]) {
+    let pairs = [
+        (ENV_YTDLP_KEYS[0], values[0].as_str()),
+        (ENV_YTDLP_KEYS[1], values[1].as_str()),
+    ];
+    save_shared_env_pairs(path, &pairs);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,6 +400,20 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         kind: ConfigKind::Text,
         get: |a| a.env_paths[3].clone(),
         set: |a, v| a.env_paths[3] = v,
+    },
+    ConfigField {
+        label: "YT_YTDLP_REMOTE_COMPONENTS",
+        source: "env",
+        kind: ConfigKind::Cycle(&["", "ejs:github", "ejs:npm"]),
+        get: |a| a.env_ytdlp[0].clone(),
+        set: |a, v| a.env_ytdlp[0] = v,
+    },
+    ConfigField {
+        label: "YT_YTDLP_EXTRA_ARGS",
+        source: "env",
+        kind: ConfigKind::Text,
+        get: |a| a.env_ytdlp[1].clone(),
+        set: |a, v| a.env_ytdlp[1] = v,
     },
 ];
 

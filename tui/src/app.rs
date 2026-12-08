@@ -333,6 +333,7 @@ pub struct AppState {
     pub about_editing: bool,
     pub backend_mode: String,
     pub env_paths: [String; 4],
+    pub env_ytdlp: [String; 2],
     pub pending_yazi_pick: Option<YaziTarget>,
     pub tab_completion: Option<TabCompletionState>,
 
@@ -378,6 +379,7 @@ impl AppState {
             about_editing: false,
             backend_mode: "rust".to_string(),
             env_paths: [String::new(), String::new(), String::new(), String::new()],
+            env_ytdlp: [String::new(), String::new()],
             pending_yazi_pick: None,
             tab_completion: None,
             status: TaskStatus::default(),
