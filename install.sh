@@ -31,11 +31,11 @@ for cmd in cargo yt-dlp ffmpeg ffprobe; do
     printf "  [!!] %-8s -> missing (install before running)\n" "$cmd"
   fi
 done
-for cmd in deno yazi; do
+for cmd in deno yazi ffplay; do
   if command -v "$cmd" >/dev/null 2>&1; then
     printf "  [ok] %-8s -> %s\n" "$cmd" "$(command -v "$cmd")"
   else
-    printf "  [opt] %-7s -> not found (optional: JS solver / directory picker)\n" "$cmd"
+    printf "  [opt] %-7s -> not found (optional: JS solver / directory picker / audio preview)\n" "$cmd"
   fi
 done
 
