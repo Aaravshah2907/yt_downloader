@@ -209,11 +209,12 @@ pub enum Modal {
     TextInput { title: String, action: TextInputAction, input: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextInputAction {
     Subtitles {},
     ArtworkTimestamp,
     BatchUrls,
+    MoveEntry { video_id: String },
 }
 
 pub struct DownloadForm {
@@ -284,6 +285,7 @@ impl DownloadForm {
 pub enum YaziTarget {
     DownloadOutputDir,
     AboutField(usize),
+    MoveModal,
 }
 
 pub struct AppState {

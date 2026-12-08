@@ -343,6 +343,19 @@ impl BackendClient for NativeRustBackend {
         .await?
     }
 
+    async fn move_entry(&self, video_id: &str, dest: &str) -> Result<String> {
+        let archive = self.archive_json.clone();
+        let vid = video_id.to_string();
+        let dest_owned = dest.to_string();
+        let (src, target) = tokio::task::spawn_blocking(move || {
+            download::move_entry_file(&archive, &vid, &dest_owned, false)
+        })
+        .await??;
+        let msg = format!("Moved {} -> {}", src.display(), target.display());
+        self.logger.log_out("move", &msg);
+        Ok(msg)
+    }
+
     async fn run_maintenance(&self, operation: &str, payload: Value) -> Result<String> {
         let dry_run = payload
             .get("dry_run")

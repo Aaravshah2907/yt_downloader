@@ -293,6 +293,10 @@ async fn run_app(
                                 .get(idx)
                                 .map(|f| (f.get)(&app))
                                 .unwrap_or_default(),
+                            YaziTarget::MoveModal => match &app.modal {
+                                Some(Modal::TextInput { input, .. }) => input.clone(),
+                                _ => String::new(),
+                            },
                         };
                         match run_yazi_dir_picker(terminal, &initial) {
                             Ok(Some(picked)) => {
@@ -306,6 +310,11 @@ async fn run_app(
                                             (field.set)(&mut app, picked.clone());
                                         }
                                         app.about_editing = false;
+                                    }
+                                    YaziTarget::MoveModal => {
+                                        if let Some(Modal::TextInput { input, .. }) = &mut app.modal {
+                                            *input = picked.clone();
+                                        }
                                     }
                                 }
                                 app.banner = Some(format!("Picked directory: {picked}"));
@@ -749,6 +758,23 @@ fn handle_library_key(
                     title: "Subtitle Language (e.g. en, all)".to_string(),
                     action: TextInputAction::Subtitles {},
                     input: "en".to_string(),
+                });
+            }
+        }
+        KeyCode::Char('m') if !app.show_deleted => {
+            if let Some(item) = app.selected_history_item() {
+                let initial = item
+                    .primary_file
+                    .as_deref()
+                    .and_then(|p| std::path::Path::new(p).parent())
+                    .map(|d| format!("{}/", d.display()))
+                    .unwrap_or_default();
+                app.modal = Some(Modal::TextInput {
+                    title: "Move File To (Tab:Complete  Ctrl+Y:Yazi  Enter:Move)".to_string(),
+                    action: TextInputAction::MoveEntry {
+                        video_id: item.video_id.clone(),
+                    },
+                    input: initial,
                 });
             }
         }
@@ -1314,6 +1340,17 @@ fn handle_modal_key(
             mut input,
         } => match key.code {
             KeyCode::Esc => {}
+            KeyCode::Tab if matches!(action, TextInputAction::MoveEntry { .. }) => {
+                input = complete_dir_path(&input);
+                app.modal = Some(Modal::TextInput { title, action, input });
+            }
+            KeyCode::Char('y')
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(action, TextInputAction::MoveEntry { .. }) =>
+            {
+                app.modal = Some(Modal::TextInput { title, action, input });
+                app.pending_yazi_pick = Some(YaziTarget::MoveModal);
+            }
             KeyCode::Backspace => {
                 input.pop();
                 app.modal = Some(Modal::TextInput { title, action, input });
@@ -1371,6 +1408,22 @@ fn handle_modal_key(
                             let _ = t.send(BgEvent::Banner(msg));
                             let _ = t.send(BgEvent::History(b.fetch_history().await));
                             let _ = t.send(BgEvent::Backups(b.fetch_backups().await));
+                        });
+                    }
+                }
+                TextInputAction::MoveEntry { video_id } => {
+                    let dest = input.trim().to_string();
+                    if !dest.is_empty() {
+                        app.library_inspector = None;
+                        let b = backend.clone();
+                        let t = tx.clone();
+                        tokio::spawn(async move {
+                            let msg = match b.move_entry(&video_id, &dest).await {
+                                Ok(m) => m,
+                                Err(e) => format!("Move error: {e}"),
+                            };
+                            let _ = t.send(BgEvent::Banner(msg));
+                            let _ = t.send(BgEvent::History(b.fetch_history().await));
                         });
                     }
                 }
@@ -2161,6 +2214,61 @@ mod tests {
         let args = download::build_ytdlp_args(&req, std::path::Path::new("/default_audio"), std::path::Path::new("/default_video"));
         let out_idx = args.iter().position(|a| a == "-o").unwrap();
         assert!(args[out_idx + 1].starts_with("/default_audio/"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn move_entry_updates_file_and_history() {
+        use crate::backend::download;
+
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_move_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let src_dir = base.join("src");
+        let dst_dir = base.join("dst");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let src_file = src_dir.join("song.opus");
+        std::fs::write(&src_file, b"opus-audio").unwrap();
+
+        let archive = base.join("download_history.json");
+        download::record_downloaded_entry(
+            &archive,
+            "vid123",
+            "Song",
+            "https://youtu.be/vid123",
+            &src_file.display().to_string(),
+            "audio",
+        )
+        .unwrap();
+
+        // Dry-run leaves source untouched
+        let (dry_src, dry_dst) =
+            download::move_entry_file(&archive, "vid123", &dst_dir.display().to_string(), true)
+                .unwrap();
+        assert_eq!(dry_src, src_file.canonicalize().unwrap());
+        assert_eq!(dry_dst, dst_dir.join("song.opus"));
+        assert!(src_file.exists());
+        assert!(!dry_dst.exists());
+
+        // Real move relocates file and updates primary_file + files
+        let (_, moved_to) =
+            download::move_entry_file(&archive, "vid123", &dst_dir.display().to_string(), false)
+                .unwrap();
+        assert!(!src_file.exists());
+        assert!(moved_to.is_file());
+        assert_eq!(std::fs::read(&moved_to).unwrap(), b"opus-audio");
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+        let entry = &raw["entries"]["vid123"];
+        assert_eq!(entry["primary_file"].as_str(), Some(moved_to.to_string_lossy().as_ref()));
+        assert_eq!(entry["files"][0].as_str(), Some(moved_to.to_string_lossy().as_ref()));
 
         let _ = std::fs::remove_dir_all(&base);
     }

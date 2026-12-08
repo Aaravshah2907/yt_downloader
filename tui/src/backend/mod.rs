@@ -117,6 +117,7 @@ pub trait BackendClient: Send + Sync {
     async fn start_subtitles(&self, video_id: &str, language: &str) -> Result<String>;
     async fn start_artwork(&self, video_id: &str, timestamp: Option<&str>) -> Result<String>;
     async fn delete_entry(&self, video_id: &str, delete_files: bool) -> Result<String>;
+    async fn move_entry(&self, video_id: &str, dest: &str) -> Result<String>;
     async fn run_maintenance(&self, operation: &str, payload: Value) -> Result<String>;
     async fn answer_prompt(&self, answer: &str) -> Result<()>;
     async fn cancel_active(&self) -> Result<()>;

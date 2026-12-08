@@ -100,14 +100,7 @@ pub fn build_ytdlp_args_ex(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| {
-            if let Some(rest) = s.strip_prefix("~/") {
-                if let Some(home) = std::env::var_os("HOME") {
-                    return PathBuf::from(home).join(rest);
-                }
-            }
-            PathBuf::from(s)
-        })
+        .map(expand_tilde)
         .unwrap_or_else(|| {
             if req.media_type == "video" {
                 video_dir.to_path_buf()
@@ -987,4 +980,106 @@ pub fn record_downloaded_entry(
         "downloaded_at": Utc::now().to_rfc3339(),
     });
     atomic_write_json(archive_json, &doc)
+}
+
+pub fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home);
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Move a tracked media file on disk and update `primary_file` / `files` in `download_history.json`.
+pub fn move_entry_file(
+    archive_json: &Path,
+    video_id: &str,
+    dest_raw: &str,
+    dry_run: bool,
+) -> Result<(PathBuf, PathBuf)> {
+    let dest_trimmed = dest_raw.trim();
+    if dest_trimmed.is_empty() {
+        return Err(anyhow!("Destination path cannot be empty"));
+    }
+    if !archive_json.is_file() {
+        return Err(anyhow!("Archive not found: {}", archive_json.display()));
+    }
+    let mut doc: Value = serde_json::from_str(&fs::read_to_string(archive_json)?)?;
+    let entry = doc
+        .get_mut("entries")
+        .and_then(|v| v.get_mut(video_id))
+        .ok_or_else(|| anyhow!("Video ID not found in history: {video_id}"))?;
+
+    let src_str = entry
+        .get("primary_file")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("Entry {video_id} has no primary_file"))?;
+    let src = PathBuf::from(&src_str);
+    if !src.is_file() {
+        return Err(anyhow!("Source file does not exist: {}", src.display()));
+    }
+
+    let dest_expanded = expand_tilde(dest_trimmed);
+    let treat_as_dir = dest_trimmed.ends_with('/')
+        || dest_expanded.is_dir()
+        || (dest_expanded.extension().is_none() && src.extension().is_some());
+    let target = if treat_as_dir {
+        let name = src
+            .file_name()
+            .ok_or_else(|| anyhow!("Source path has no filename"))?;
+        dest_expanded.join(name)
+    } else {
+        dest_expanded
+    };
+
+    if target == src {
+        return Err(anyhow!("Source and destination are identical"));
+    }
+    if target.exists() {
+        return Err(anyhow!("Destination already exists: {}", target.display()));
+    }
+    if dry_run {
+        return Ok((src, target));
+    }
+
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if fs::rename(&src, &target).is_err() {
+        fs::copy(&src, &target)?;
+        fs::remove_file(&src)?;
+    }
+    let norm = target
+        .canonicalize()
+        .unwrap_or_else(|_| target.clone());
+    let norm_str = norm.display().to_string();
+    let old_str = src.display().to_string();
+
+    if let Some(obj) = entry.as_object_mut() {
+        obj.insert("primary_file".to_string(), json!(norm_str));
+        let updated_files: Vec<Value> = match obj.get("files").and_then(|v| v.as_array()) {
+            Some(arr) if !arr.is_empty() => arr
+                .iter()
+                .map(|v| {
+                    if v.as_str() == Some(old_str.as_str()) || v.as_str() == Some(src_str.as_str()) {
+                        json!(norm_str)
+                    } else {
+                        v.clone()
+                    }
+                })
+                .collect(),
+            _ => vec![json!(norm_str)],
+        };
+        obj.insert("files".to_string(), Value::Array(updated_files));
+    }
+    atomic_write_json(archive_json, &doc)?;
+    Ok((src, norm))
 }

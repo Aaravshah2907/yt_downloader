@@ -65,6 +65,10 @@ struct Cli {
 
     #[arg(short = 'd', long)]
     delete: bool,
+    #[arg(long = "move", visible_alias = "mv")]
+    move_entry: bool,
+    #[arg(long = "to", visible_alias = "dest")]
+    move_to: Option<String>,
     #[arg(long)]
     list_history: bool,
     #[arg(long)]
@@ -268,6 +272,26 @@ async fn main() -> Result<()> {
                 );
             }
             println!("Total deleted: {}", items.len());
+        }
+        return Ok(());
+    }
+
+    if cli.move_entry {
+        let dest = cli
+            .move_to
+            .as_deref()
+            .ok_or_else(|| anyhow!("--move requires --to <DEST_DIR_OR_PATH>"))?;
+        let vid = resolve_entry_id(
+            &native.archive_json,
+            cli.target_id.as_deref(),
+            cli.target_url.as_deref(),
+            cli.target_path.as_deref(),
+        )?;
+        let (src, target) = download::move_entry_file(&native.archive_json, &vid, dest, cli.dry_run)?;
+        if cli.dry_run {
+            println!("[dry-run] Would move {} -> {}", src.display(), target.display());
+        } else {
+            println!("Moved {} -> {}", src.display(), target.display());
         }
         return Ok(());
     }
@@ -563,5 +587,10 @@ mod tests {
 
         let c4 = Cli::try_parse_from(["ruytdl", "--repair-history", "--dry-run"]).unwrap();
         assert!(c4.repair_history && c4.dry_run);
+
+        let c5 = Cli::try_parse_from(["ruytdl", "--move", "--id", "vid1", "--to", "/tmp/dest"]).unwrap();
+        assert!(c5.move_entry);
+        assert_eq!(c5.target_id.as_deref(), Some("vid1"));
+        assert_eq!(c5.move_to.as_deref(), Some("/tmp/dest"));
     }
 }
