@@ -36,14 +36,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         (DownloadField::DryRun, "Dry Run", if form.dry_run { "ON (--dry-run)" } else { "OFF" }),
     ];
 
-    let lines: Vec<Line> = rows
+    let mut lines: Vec<Line> = rows
         .iter()
         .map(|(field, label, val)| {
             let is_focused = form.focused_field() == *field;
             let prefix = if is_focused { "▶ " } else { "  " };
             let edit_hint = if is_focused && form.editing_text {
                 if *field == DownloadField::OutputDir {
-                    " [typing... Tab:Complete  Ctrl+Y:Yazi  Enter/Esc]"
+                    " [Tab:Complete  Ctrl+Y:Yazi  Enter/Esc]"
                 } else {
                     " [typing... Enter/Esc]"
                 }
@@ -67,13 +67,18 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
             ])
         })
         .collect();
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "  Keys: [Enter] Edit  [y] Yazi  [Tab] Complete  [v] Paste  [i] Info  [s] Start",
+        Style::default().fg(t.text_muted),
+    )));
 
     let form_block = Block::default()
-        .title(" Download  [↑/↓] Move  [Enter] Edit  [y] Yazi  [v] Paste  [s] Start  [i] Info ")
+        .title(" Download Form ")
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.border_focus))
         .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
-    frame.render_widget(Paragraph::new(lines).block(form_block), cols[0]);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(form_block), cols[0]);
 
     // Right: Progress + Live Output / Info Preview
     let right = Layout::default()

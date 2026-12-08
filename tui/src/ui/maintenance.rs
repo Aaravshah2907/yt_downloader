@@ -30,7 +30,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
     let list = List::new(items)
         .block(
             Block::default()
-                .title(format!(" Maintenance Tasks ({dry_badge})  [Space] Dry-Run  [Enter] Run "))
+                .title(format!(" Tasks ({dry_badge})  [Space/Enter] "))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(t.border_focus))
                 .style(Style::default().bg(t.bg_surface)),

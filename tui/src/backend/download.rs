@@ -150,7 +150,9 @@ pub fn build_ytdlp_args_ex(
             codec.to_string(),
             "--audio-quality".to_string(),
             if q.is_empty() { "0" } else { q }.to_string(),
-            "--embed-thumbnail".to_string(),
+            "--write-thumbnail".to_string(),
+            "--convert-thumbnails".to_string(),
+            "jpg".to_string(),
             "--embed-metadata".to_string(),
         ]);
     }
@@ -262,6 +264,9 @@ pub async fn run_download_job_ex(
             if let Some(rec) = line.strip_prefix("PYYTDL_RECORD:") {
                 let parts: Vec<&str> = rec.splitn(4, '\t').collect();
                 if parts.len() == 4 {
+                    if req.media_type != "video" {
+                        embed_downloaded_thumbnail(Path::new(parts[3]), &logger);
+                    }
                     let archive_json = audio_dir.join("download_history.json");
                     let _ = record_downloaded_entry(
                         &archive_json,
@@ -655,6 +660,27 @@ pub async fn refresh_artwork(
 
     let _ = fs::remove_dir_all(&tmp_dir);
     apply_res
+}
+
+fn embed_downloaded_thumbnail(media_path: &Path, logger: &TuiLogger) {
+    for ext in ["jpg", "jpeg", "webp", "png"] {
+        let thumb = media_path.with_extension(ext);
+        if !thumb.is_file() {
+            continue;
+        }
+        match fs::read(&thumb) {
+            Ok(bytes) => {
+                if let Err(e) = embed_cover_art_bytes(media_path, bytes) {
+                    logger.log_err(
+                        "yt-dlp:cover",
+                        &format!("{}: {e}", media_path.display()),
+                    );
+                }
+            }
+            Err(e) => logger.log_err("yt-dlp:cover", &format!("{}: {e}", thumb.display())),
+        }
+        let _ = fs::remove_file(&thumb);
+    }
 }
 
 pub fn embed_cover_art_bytes(audio_path: &Path, bytes: Vec<u8>) -> Result<()> {

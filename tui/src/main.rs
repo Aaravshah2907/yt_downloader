@@ -1913,6 +1913,8 @@ mod tests {
         };
         let args = download::build_ytdlp_args(&req, std::path::Path::new("/a"), std::path::Path::new("/v"));
         assert!(args.contains(&"opus".to_string()));
+        assert!(args.contains(&"--write-thumbnail".to_string()));
+        assert!(!args.contains(&"--embed-thumbnail".to_string()));
         assert!(args.contains(&"https://youtu.be/abc".to_string()));
 
         let base = std::env::temp_dir().join(format!(
