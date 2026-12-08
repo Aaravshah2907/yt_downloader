@@ -24,11 +24,18 @@ for arg in "$@"; do
 done
 
 echo "==> Checking dependencies..."
-for cmd in cargo yt-dlp ffmpeg ffprobe python3; do
+for cmd in cargo yt-dlp ffmpeg ffprobe; do
   if command -v "$cmd" >/dev/null 2>&1; then
     printf "  [ok] %-8s -> %s\n" "$cmd" "$(command -v "$cmd")"
   else
     printf "  [!!] %-8s -> missing (install before running)\n" "$cmd"
+  fi
+done
+for cmd in deno yazi; do
+  if command -v "$cmd" >/dev/null 2>&1; then
+    printf "  [ok] %-8s -> %s\n" "$cmd" "$(command -v "$cmd")"
+  else
+    printf "  [opt] %-7s -> not found (optional: JS solver / directory picker)\n" "$cmd"
   fi
 done
 
@@ -64,13 +71,19 @@ LYRICS_DIR="$(prompt_path "Lyrics directory (MPD_LYRICS_DIR)" "$default_lyrics")
 PLAYLIST_DIR="$(prompt_path "Playlist directory (MPD_PLAYLIST_DIR)" "$default_playlists")"
 
 mkdir -p "$(dirname "$ENV_FILE")"
-cat > "$ENV_FILE" <<EOF
-# Shared pyytdl / ruytdl directory configuration
-YT_DOWNLOAD_DIR="$AUDIO_DIR"
-YT_VIDEO_DIR="$VIDEO_DIR"
-MPD_LYRICS_DIR="$LYRICS_DIR"
-MPD_PLAYLIST_DIR="$PLAYLIST_DIR"
-EOF
+TMP_ENV="$(mktemp)"
+if [ -f "$ENV_FILE" ]; then
+  grep -Ev '^(export[[:space:]]+)?(YT_DOWNLOAD_DIR|YT_VIDEO_DIR|MPD_LYRICS_DIR|MPD_PLAYLIST_DIR)=' "$ENV_FILE" > "$TMP_ENV" || true
+else
+  echo "# Shared ruytdl / pyytdl-tui directory configuration" > "$TMP_ENV"
+fi
+{
+  echo "YT_DOWNLOAD_DIR=\"$AUDIO_DIR\""
+  echo "YT_VIDEO_DIR=\"$VIDEO_DIR\""
+  echo "MPD_LYRICS_DIR=\"$LYRICS_DIR\""
+  echo "MPD_PLAYLIST_DIR=\"$PLAYLIST_DIR\""
+} >> "$TMP_ENV"
+mv "$TMP_ENV" "$ENV_FILE"
 echo "  [✓] Wrote $ENV_FILE"
 
 if [ "$SKIP_CARGO" -eq 0 ]; then
@@ -90,7 +103,7 @@ fi
 
 echo ""
 echo "==> Done!"
-echo "Make sure ~/.cargo/bin is on your PATH, or add aliases to your shell:"
+echo "Make sure ~/.cargo/bin is on your PATH, then run:"
 echo "  ruytdl --doctor"
 echo "  ruytdl-tui"
-echo "  python3 \"$REPO_DIR/Songs.Downloader.Youtube.py\" --help"
+echo "  ruytdl --help"
