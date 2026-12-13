@@ -24,6 +24,7 @@ use pyytdl_tui::backend::{DownloadRequest, RedownloadRequest};
 #[derive(Parser, Debug)]
 #[command(
     name = "ruytdl",
+    version,
     about = "Standalone Rust YouTube audio/video downloader & library manager (pyytdl parity)"
 )]
 struct Cli {
@@ -150,7 +151,15 @@ struct Cli {
 
 fn find_repo_file(rel: &str) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors().skip(1) {
+        let resolved = exe.canonicalize().unwrap_or(exe);
+        // Homebrew pkgshare layout: <prefix>/Cellar/ruytdl/<ver>/bin/ruytdl -> ../share/ruytdl/<rel>
+        if let Some(bin_dir) = resolved.parent() {
+            let pkgshare = bin_dir.join("..").join("share").join("ruytdl").join(rel);
+            if pkgshare.exists() {
+                return Some(pkgshare);
+            }
+        }
+        for ancestor in resolved.ancestors().skip(1) {
             let p = ancestor.join(rel);
             if p.exists() {
                 return Some(p);

@@ -119,8 +119,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         .label(format!("{pct:.1}% — {status_msg}"));
     frame.render_widget(gauge, right[0]);
 
-    let log_text = if let Some(info) = &app.info_preview {
-        info.clone()
+    let show_info = !app.status.active && app.info_preview.is_some();
+    let log_text = if show_info {
+        app.info_preview.clone().unwrap_or_default()
     } else if let Some(out) = &app.status.output {
         out.clone()
     } else if let Some(err) = &app.status.error {
@@ -134,10 +135,16 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.border))
         .style(Style::default().bg(t.bg_surface).fg(t.text_primary));
+    let scroll_y = if app.status.active && !show_info && app.download_scroll == 0 {
+        let inner_h = right[1].height.saturating_sub(2) as usize;
+        log_text.lines().count().saturating_sub(inner_h) as u16
+    } else {
+        app.download_scroll
+    };
     frame.render_widget(
         Paragraph::new(log_text)
             .wrap(Wrap { trim: false })
-            .scroll((app.download_scroll, 0))
+            .scroll((scroll_y, 0))
             .block(output_block),
         right[1],
     );

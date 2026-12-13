@@ -91,6 +91,8 @@ pub fn build_ytdlp_args_ex(
 ) -> Vec<String> {
     let mut args = vec![
         "--newline".to_string(),
+        "--progress".to_string(),
+        "--no-quiet".to_string(),
         "--no-warnings".to_string(),
         "--ignore-config".to_string(),
     ];
@@ -270,6 +272,7 @@ pub async fn run_download_job_ex(
 
     let mut cmd = Command::new("yt-dlp");
     cmd.args(&args)
+        .env("PYTHONUNBUFFERED", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);

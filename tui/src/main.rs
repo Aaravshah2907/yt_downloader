@@ -34,7 +34,7 @@ use backend::{
 use theme::ThemeId;
 
 #[derive(Parser, Debug)]
-#[command(name = "pyytdl-tui", about = "Ratatui TUI dashboard for pyytdl (native Rust)")]
+#[command(name = "pyytdl-tui", version, about = "Ratatui TUI dashboard for pyytdl (native Rust)")]
 struct Cli {
     /// Initial theme (overrides saved ~/.config/pyytdl-tui/config.json if specified)
     #[arg(long)]
@@ -745,6 +745,8 @@ fn handle_library_key(
                     quality: None,
                     dry_run: false,
                 };
+                app.info_preview = None;
+                app.download_scroll = 0;
                 let b = backend.clone();
                 let t = tx.clone();
                 tokio::spawn(async move {
@@ -1527,6 +1529,7 @@ fn start_download_now(
 ) {
     let req = app.download.to_request();
     app.info_preview = None;
+    app.download_scroll = 0;
     let b = backend.clone();
     let t = tx.clone();
     tokio::spawn(async move {
@@ -2113,6 +2116,8 @@ mod tests {
             dry_run: true,
         };
         let args = download::build_ytdlp_args(&req, std::path::Path::new("/a"), std::path::Path::new("/v"));
+        assert!(args.contains(&"--progress".to_string()));
+        assert!(args.contains(&"--no-quiet".to_string()));
         assert!(args.contains(&"opus".to_string()));
         assert!(args.contains(&"--write-thumbnail".to_string()));
         assert!(!args.contains(&"--embed-thumbnail".to_string()));
