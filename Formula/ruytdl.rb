@@ -1,8 +1,8 @@
 class Ruytdl < Formula
   desc "Fast Ratatui TUI dashboard and ruytdl Rust CLI for yt_downloader"
   homepage "https://github.com/Aaravshah2907/yt_downloader"
-  url "https://github.com/Aaravshah2907/yt_downloader/archive/refs/tags/v0.1.0.tar.gz"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  url "https://github.com/Aaravshah2907/yt_downloader/archive/refs/tags/v0.1.1.tar.gz"
+  sha256 "fee695717d8df926e00dce9af12712c775066211b71f83e535581a55964bce59"
   license "MIT"
 
   depends_on "rust" => :build
@@ -17,8 +17,8 @@ class Ruytdl < Formula
   end
 
   test do
-    assert_match "0.1.0", shell_output("#{bin}/ruytdl --version")
+    assert_match "0.1.1", shell_output("#{bin}/ruytdl --version")
     assert_match "ruytdl", shell_output("#{bin}/ruytdl --help")
-    assert_match "0.1.0", shell_output("#{bin}/pyytdl-tui --version")
+    assert_match "0.1.1", shell_output("#{bin}/pyytdl-tui --version")
   end
 end
