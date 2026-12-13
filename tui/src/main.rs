@@ -2775,4 +2775,34 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn migrate_db_file_moves_legacy_without_overwriting() {
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_migrate_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let legacy_dir = base.join("legacy");
+        let data_dir = base.join("share/ruytdl");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+
+        let legacy_db = legacy_dir.join("download_history.json");
+        let target_db = data_dir.join("download_history.json");
+        std::fs::write(&legacy_db, r#"{"entries":{"a":{}}}"#).unwrap();
+
+        config::migrate_db_file(&legacy_db, &target_db);
+        assert!(!legacy_db.exists());
+        assert_eq!(std::fs::read_to_string(&target_db).unwrap(), r#"{"entries":{"a":{}}}"#);
+
+        // Must not overwrite existing target if another legacy file appears
+        std::fs::write(&legacy_db, r#"{"entries":{"old":{}}}"#).unwrap();
+        config::migrate_db_file(&legacy_db, &target_db);
+        assert_eq!(std::fs::read_to_string(&target_db).unwrap(), r#"{"entries":{"a":{}}}"#);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

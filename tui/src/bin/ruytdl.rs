@@ -217,7 +217,10 @@ async fn main() -> Result<()> {
     }
 
     if cli.review_metadata {
-        println!("{}", review_metadata(&native.audio_dir, cli.dry_run, true).await?);
+        println!(
+            "{}",
+            review_metadata(&pyytdl_tui::config::default_data_dir(), cli.dry_run, true).await?
+        );
         return Ok(());
     }
 
@@ -572,6 +575,7 @@ async fn main() -> Result<()> {
             req,
             native.audio_dir.clone(),
             native.video_dir.clone(),
+            native.archive_json.clone(),
             state.clone(),
             logger.clone(),
         )

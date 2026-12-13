@@ -114,6 +114,38 @@ pub fn default_config_path() -> PathBuf {
     home.join(".config/pyytdl-tui/config.json")
 }
 
+pub fn default_data_dir() -> PathBuf {
+    if let Some(custom) = std::env::var_os("RUYTDL_DATA_DIR") {
+        if !custom.is_empty() {
+            return PathBuf::from(custom);
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("ruytdl");
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".local/share/ruytdl")
+}
+
+/// Move a legacy database file from `legacy_path` to `target_path` if `target_path` does not exist yet.
+pub fn migrate_db_file(legacy_path: &Path, target_path: &Path) {
+    if target_path.exists() || !legacy_path.is_file() {
+        return;
+    }
+    if let Some(parent) = target_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::rename(legacy_path, target_path).is_err() {
+        if fs::copy(legacy_path, target_path).is_ok() {
+            let _ = fs::remove_file(legacy_path);
+        }
+    }
+}
+
 pub fn load_config(path: &Path) -> TuiConfig {
     let Ok(raw) = fs::read_to_string(path) else {
         return TuiConfig::default();

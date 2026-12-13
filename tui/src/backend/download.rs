@@ -223,16 +223,18 @@ pub async fn run_download_job(
     req: DownloadRequest,
     audio_dir: PathBuf,
     video_dir: PathBuf,
+    archive_json: PathBuf,
     state: NativeJobState,
     logger: Arc<TuiLogger>,
 ) {
-    run_download_job_ex(req, audio_dir, video_dir, false, state, logger).await;
+    run_download_job_ex(req, audio_dir, video_dir, archive_json, false, state, logger).await;
 }
 
 pub async fn run_download_job_ex(
     req: DownloadRequest,
     audio_dir: PathBuf,
     video_dir: PathBuf,
+    archive_json: PathBuf,
     force_overwrites: bool,
     state: NativeJobState,
     logger: Arc<TuiLogger>,
@@ -317,7 +319,6 @@ pub async fn run_download_job_ex(
                     if req.media_type != "video" {
                         embed_downloaded_thumbnail(Path::new(parts[3]), &logger);
                     }
-                    let archive_json = audio_dir.join("download_history.json");
                     let _ = record_downloaded_entry(
                         &archive_json,
                         parts[0],
@@ -543,8 +544,18 @@ pub async fn redownload_entry(
         dry_run: req.dry_run,
     };
 
+    let archive_buf = archive_json.to_path_buf();
     tokio::spawn(async move {
-        run_download_job_ex(dl_req, audio_dir, video_dir, true, state, logger).await;
+        run_download_job_ex(
+            dl_req,
+            audio_dir,
+            video_dir,
+            archive_buf,
+            true,
+            state,
+            logger,
+        )
+        .await;
     });
     Ok(format!("Redownload started for {}", req.video_id))
 }
@@ -991,7 +1002,16 @@ pub async fn redownload_all(
             sponsorblock: false,
             dry_run: false,
         };
-        run_download_job_ex(req, audio_dir.clone(), video_dir.clone(), true, state.clone(), logger.clone()).await;
+        run_download_job_ex(
+            req,
+            audio_dir.clone(),
+            video_dir.clone(),
+            archive_json.to_path_buf(),
+            true,
+            state.clone(),
+            logger.clone(),
+        )
+        .await;
         if state.status.lock().await.status.as_deref() == Some("complete") {
             ok_count += 1;
         } else {

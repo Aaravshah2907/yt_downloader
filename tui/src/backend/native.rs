@@ -105,8 +105,15 @@ impl NativeRustBackend {
         let video_dir = resolve_dir(&env_map, "YT_VIDEO_DIR", home.join("Documents/Personal/Yt-Videos"));
         let lyrics_dir = resolve_dir(&env_map, "MPD_LYRICS_DIR", home.join("Documents/Personal/mpd/lyrics"));
         let mpd_playlist_dir = resolve_dir(&env_map, "MPD_PLAYLIST_DIR", home.join("Documents/Personal/mpd/playlists"));
-        let archive_json = audio_dir.join("download_history.json");
-        let deleted_json = audio_dir.join("deleted_history.json");
+        let data_dir = crate::config::default_data_dir();
+        let archive_json = data_dir.join("download_history.json");
+        let deleted_json = data_dir.join("deleted_history.json");
+        crate::config::migrate_db_file(&audio_dir.join("download_history.json"), &archive_json);
+        crate::config::migrate_db_file(&audio_dir.join("deleted_history.json"), &deleted_json);
+        crate::config::migrate_db_file(
+            &audio_dir.join("metadata_review.json"),
+            &data_dir.join("metadata_review.json"),
+        );
         Self {
             audio_dir,
             video_dir,
@@ -303,10 +310,11 @@ impl BackendClient for NativeRustBackend {
     async fn start_download(&self, req: DownloadRequest) -> Result<String> {
         let audio_dir = self.audio_dir.clone();
         let video_dir = self.video_dir.clone();
+        let archive_json = self.archive_json.clone();
         let jobs = self.jobs.clone();
         let logger = self.logger.clone();
         tokio::spawn(async move {
-            download::run_download_job(req, audio_dir, video_dir, jobs, logger).await;
+            download::run_download_job(req, audio_dir, video_dir, archive_json, jobs, logger).await;
         });
         Ok("Native Rust download started".to_string())
     }
@@ -370,7 +378,9 @@ impl BackendClient for NativeRustBackend {
             "backfill" => self.run_backfill(dry_run).await,
             "lyrics" => self.run_sync_lyrics(dry_run, self.logger.clone()).await,
             "optimize" => self.run_optimize(dry_run, self.logger.clone()).await,
-            "review" => review::review_metadata(&self.audio_dir, dry_run, false).await,
+            "review" => {
+                review::review_metadata(&crate::config::default_data_dir(), dry_run, false).await
+            }
             "backfill-covers" => {
                 let force = payload
                     .get("force")
@@ -447,6 +457,7 @@ impl BackendClient for NativeRustBackend {
                             req,
                             self.audio_dir.clone(),
                             self.video_dir.clone(),
+                            self.archive_json.clone(),
                             self.jobs.clone(),
                             self.logger.clone(),
                         )
