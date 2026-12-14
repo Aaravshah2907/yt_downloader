@@ -223,7 +223,7 @@ pub fn clean_backups(
     let mut to_remove: Vec<(PathBuf, u64)> = Vec::new();
 
     for (_orig, mut items) in groups {
-        items.sort_by(|a, b| b.0.cmp(&a.0));
+        items.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (idx, (ts, path, size)) in items.into_iter().enumerate() {
             let over_keep = keep.map(|k| idx >= k).unwrap_or(false);
             let too_old = older_than_days

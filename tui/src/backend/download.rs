@@ -766,7 +766,7 @@ fn resolve_cover_target_url(p: &Path, stored_url: Option<String>) -> String {
     if let Some(u) = stored_url.filter(|s| !s.trim().is_empty()) {
         return u;
     }
-    let clean = |s: &str| s.replace('_', " ").replace('⧸', " ").replace('｜', " ");
+    let clean = |s: &str| s.replace(['_', '⧸', '｜'], " ");
     if let Ok(tagged) = lofty::read_from_path(p) {
         use lofty::prelude::Accessor;
         if let Some(tag) = tagged.primary_tag() {
@@ -929,6 +929,7 @@ async fn fetch_and_embed_cover_for_file(
     res
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn redownload_all(
     archive_json: &Path,
     audio_dir: PathBuf,

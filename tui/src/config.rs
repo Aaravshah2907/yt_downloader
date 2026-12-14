@@ -139,10 +139,8 @@ pub fn migrate_db_file(legacy_path: &Path, target_path: &Path) {
     if let Some(parent) = target_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if fs::rename(legacy_path, target_path).is_err() {
-        if fs::copy(legacy_path, target_path).is_ok() {
-            let _ = fs::remove_file(legacy_path);
-        }
+    if fs::rename(legacy_path, target_path).is_err() && fs::copy(legacy_path, target_path).is_ok() {
+        let _ = fs::remove_file(legacy_path);
     }
 }
 

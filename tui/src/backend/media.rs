@@ -294,7 +294,7 @@ pub async fn optimize_library(
             // Preserve embedded cover art (padded to square <=600x600 JPEG) into the converted Opus file.
             if let Some(art_bytes) = extract_cover_art_bytes(&src, "audio") {
                 if let Ok(img) = image::load_from_memory(&art_bytes) {
-                    let target = img.width().max(img.height()).min(600).max(1);
+                    let target = img.width().max(img.height()).clamp(1, 600);
                     let fitted = img.resize(target, target, image::imageops::FilterType::Triangle).to_rgb8();
                     let mut canvas = image::RgbImage::from_pixel(target, target, image::Rgb([0, 0, 0]));
                     let x_off = (target - fitted.width()) / 2;
