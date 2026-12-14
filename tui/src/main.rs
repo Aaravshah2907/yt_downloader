@@ -83,7 +83,7 @@ async fn main() -> Result<()> {
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let res = run_app(&mut terminal, backend, theme_id, &saved_cfg, &backend_mode, log_paths, cfg_path, picker).await;
+    let res = run_app(&mut terminal, backend, logger, theme_id, &saved_cfg, &backend_mode, log_paths, cfg_path, picker).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
@@ -213,7 +213,8 @@ fn read_log_tail(out_path: &str, err_path: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 async fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
-    backend: Arc<dyn BackendClient>,
+    mut backend: Arc<dyn BackendClient>,
+    logger: Arc<TuiLogger>,
     theme_id: ThemeId,
     saved_cfg: &config::TuiConfig,
     backend_mode: &str,
@@ -226,10 +227,8 @@ async fn run_app(
     saved_cfg.apply_to_app(&mut app);
     app.backend_mode = backend_mode.to_string();
     let env_path = config::default_env_path();
-    app.env_paths = config::load_shared_env_paths(&env_path);
-    app.env_ytdlp = config::load_shared_env_ytdlp(&env_path);
-    app.env_sponsorblock = config::load_shared_env_key(&env_path, config::ENV_SPONSORBLOCK_KEY);
-    if app.download.url.is_empty() {
+    config::load_shared_env_all_into_app(&env_path, &mut app);
+    if app.auto_paste_clipboard && app.download.url.is_empty() {
         if let Some(clip) = read_clipboard_youtube_url() {
             let (cleaned, _) = clean_youtube_url(&clip);
             app.download.url = cleaned;
@@ -276,6 +275,14 @@ async fn run_app(
                     let before_env = app.env_paths.clone();
                     let before_ytdlp = app.env_ytdlp.clone();
                     let before_sb = app.env_sponsorblock.clone();
+                    let before_extra = (
+                        app.env_cookies_browser.clone(),
+                        app.env_cookies_file.clone(),
+                        app.env_po_token.clone(),
+                        app.env_backup_keep.clone(),
+                        app.env_no_alerts,
+                        app.env_auto_sync_lyrics,
+                    );
                     handle_key(&mut app, key, &backend, &tx);
                     if let Some(target) = app.pending_yazi_pick.take() {
                         let initial = match target {
@@ -319,20 +326,51 @@ async fn run_app(
                         }
                     }
                     let after = config::TuiConfig::from_app(&app, &app.backend_mode);
+                    let format_changed = after.download_codec != before.download_codec
+                        || after.download_quality != before.download_quality
+                        || after.download_video_format != before.download_video_format
+                        || after.download_video_quality != before.download_video_quality
+                        || after.download_auto_po_token != before.download_auto_po_token;
                     if after != before {
                         config::save_config(&cfg_path, &after);
                     }
-                    if app.env_paths != before_env {
-                        config::save_shared_env_paths(&config::default_env_path(), &app.env_paths);
-                    }
-                    if app.env_ytdlp != before_ytdlp {
-                        config::save_shared_env_ytdlp(&config::default_env_path(), &app.env_ytdlp);
-                    }
-                    if app.env_sponsorblock != before_sb {
-                        config::save_shared_env_pairs(
-                            &config::default_env_path(),
-                            &[(config::ENV_SPONSORBLOCK_KEY, app.env_sponsorblock.as_str())],
-                        );
+                    let after_extra = (
+                        app.env_cookies_browser.clone(),
+                        app.env_cookies_file.clone(),
+                        app.env_po_token.clone(),
+                        app.env_backup_keep.clone(),
+                        app.env_no_alerts,
+                        app.env_auto_sync_lyrics,
+                    );
+                    let paths_changed = app.env_paths != before_env;
+                    if paths_changed
+                        || app.env_ytdlp != before_ytdlp
+                        || app.env_sponsorblock != before_sb
+                        || after_extra != before_extra
+                        || format_changed
+                    {
+                        if paths_changed {
+                            let mut err_msg = None;
+                            for raw in &app.env_paths {
+                                let trimmed = raw.trim();
+                                if !trimmed.is_empty() {
+                                    let expanded = backend::download::expand_tilde(trimmed);
+                                    if let Err(e) = std::fs::create_dir_all(&expanded) {
+                                        err_msg = Some(format!("Dir error ({}): {e}", expanded.display()));
+                                        break;
+                                    }
+                                }
+                            }
+                            config::save_shared_env_from_app(&config::default_env_path(), &app);
+                            backend = Arc::new(NativeRustBackend::from_default_dirs(logger.clone()));
+                            app.backend_label = backend.backend_label().to_string();
+                            refresh_all(&backend, &tx);
+                            app.banner = Some(err_msg.unwrap_or_else(|| {
+                                "Saved paths & hot-reloaded library".to_string()
+                            }));
+                        } else {
+                            config::save_shared_env_from_app(&config::default_env_path(), &app);
+                        }
                     }
                 }
                 Event::Mouse(mouse) => {
@@ -581,27 +619,36 @@ fn handle_download_key(
                 }
             }
             DownloadField::Codec => {
-                app.download.codec = match app.download.codec {
-                    "opus" => "mp3",
-                    "mp3" => "m4a",
-                    _ => "opus",
-                };
+                if app.download.media_type == "video" {
+                    app.download.video_format = match app.download.video_format {
+                        "mp4" => "mkv",
+                        "mkv" => "webm",
+                        _ => "mp4",
+                    };
+                } else {
+                    app.download.codec = match app.download.codec {
+                        "opus" => "mp3",
+                        "mp3" => "m4a",
+                        _ => "opus",
+                    };
+                }
             }
             DownloadField::Quality => {
-                app.download.quality = if app.download.media_type == "audio" {
-                    match app.download.quality {
+                if app.download.media_type == "video" {
+                    app.download.video_quality = match app.download.video_quality {
+                        "480p" => "720p",
+                        "720p" => "1080p",
+                        "1080p" => "best",
+                        _ => "480p",
+                    };
+                } else {
+                    app.download.quality = match app.download.quality {
                         "128k" => "192k",
                         "192k" => "256k",
                         "256k" => "320k",
                         _ => "128k",
-                    }
-                } else {
-                    match app.download.quality {
-                        "720p" => "1080p",
-                        "1080p" => "best",
-                        _ => "720p",
-                    }
-                };
+                    };
+                }
             }
             DownloadField::Compact => app.download.compact = !app.download.compact,
             DownloadField::AutoPoToken => app.download.auto_po_token = !app.download.auto_po_token,
@@ -769,18 +816,22 @@ fn handle_library_key(
             }
         }
         KeyCode::Char('m') if !app.show_deleted => {
-            if let Some(item) = app.selected_history_item() {
-                let initial = item
-                    .primary_file
-                    .as_deref()
+            let ids = target_library_ids(app);
+            if !ids.is_empty() {
+                let initial = app
+                    .selected_history_item()
+                    .and_then(|item| item.primary_file.as_deref())
                     .and_then(|p| std::path::Path::new(p).parent())
                     .map(|d| format!("{}/", d.display()))
                     .unwrap_or_default();
+                let title = if ids.len() > 1 {
+                    format!("Move {} Marked Files To Dir (Tab:Complete  Ctrl+Y:Yazi  Enter:Move)", ids.len())
+                } else {
+                    "Move File To (Tab:Complete  Ctrl+Y:Yazi  Enter:Move)".to_string()
+                };
                 app.modal = Some(Modal::TextInput {
-                    title: "Move File To (Tab:Complete  Ctrl+Y:Yazi  Enter:Move)".to_string(),
-                    action: TextInputAction::MoveEntry {
-                        video_id: item.video_id.clone(),
-                    },
+                    title,
+                    action: TextInputAction::MoveEntry { video_ids: ids },
                     input: initial,
                 });
             }
@@ -876,7 +927,7 @@ fn handle_library_key(
                 app.modal = Some(Modal::ConfirmDelete {
                     video_ids: ids,
                     title,
-                    delete_files: true,
+                    delete_files: app.default_hard_delete,
                 });
             }
         }
@@ -1470,16 +1521,29 @@ fn handle_modal_key(
                         });
                     }
                 }
-                TextInputAction::MoveEntry { video_id } => {
+                TextInputAction::MoveEntry { video_ids } => {
                     let dest = input.trim().to_string();
                     if !dest.is_empty() {
                         app.library_inspector = None;
+                        app.library_marked.clear();
                         let b = backend.clone();
                         let t = tx.clone();
                         tokio::spawn(async move {
-                            let msg = match b.move_entry(&video_id, &dest).await {
-                                Ok(m) => m,
-                                Err(e) => format!("Move error: {e}"),
+                            let mut moved = 0usize;
+                            let mut last = String::new();
+                            for vid in &video_ids {
+                                match b.move_entry(vid, &dest).await {
+                                    Ok(m) => {
+                                        moved += 1;
+                                        last = m;
+                                    }
+                                    Err(e) => last = format!("Move error ({vid}): {e}"),
+                                }
+                            }
+                            let msg = if video_ids.len() > 1 {
+                                format!("Moved {moved}/{} file(s) -> {dest}", video_ids.len())
+                            } else {
+                                last
                             };
                             let _ = t.send(BgEvent::Banner(msg));
                             let _ = t.send(BgEvent::History(b.fetch_history().await));
@@ -2199,6 +2263,7 @@ mod tests {
             download_dry_run: true,
             persist_download_dry_run: true,
             library_filter: "audio".into(),
+            ..Default::default()
         };
         config::save_config(&cfg_file, &cfg);
         let loaded = config::load_config(&cfg_file);
@@ -2295,13 +2360,16 @@ mod tests {
         assert!(!app.maintenance_dry_run);
 
         // Every CONFIG_FIELDS entry is readable and non-panicking
-        assert_eq!(config::CONFIG_FIELDS.len(), 20);
+        assert_eq!(config::CONFIG_FIELDS.len(), 32);
         for field in config::CONFIG_FIELDS {
             let _ = (field.get)(&app);
         }
 
         // 13: YT_DOWNLOAD_DIR -> text edit mode (typing 'q' should not quit, Backspace edits, Esc exits)
-        app.about_selected = 13;
+        app.about_selected = config::CONFIG_FIELDS
+            .iter()
+            .position(|f| f.label == "YT_DOWNLOAD_DIR")
+            .unwrap();
         handle_about_key(&mut app, KeyEvent::from(KeyCode::Enter));
         assert!(app.about_editing);
         handle_about_text_key(&mut app, KeyEvent::from(KeyCode::Char('q')));
@@ -2803,6 +2871,88 @@ mod tests {
         std::fs::write(&legacy_db, r#"{"entries":{"old":{}}}"#).unwrap();
         config::migrate_db_file(&legacy_db, &target_db);
         assert_eq!(std::fs::read_to_string(&target_db).unwrap(), r#"{"entries":{"a":{}}}"#);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn move_sidecars_playlists_and_resolve_prefs_work() {
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_tui_51_1_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let src_dir = base.join("src");
+        let dst_dir = base.join("dst");
+        let pl_dir = base.join("playlists");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        std::fs::create_dir_all(&pl_dir).unwrap();
+
+        let track = src_dir.join("song.opus");
+        let lrc = src_dir.join("song.lrc");
+        let srt = src_dir.join("song.en.srt");
+        std::fs::write(&track, b"opus").unwrap();
+        std::fs::write(&lrc, b"[00:00.00] hi").unwrap();
+        std::fs::write(&srt, b"1\n00:00:00,000 --> 00:00:01,000\nhi\n").unwrap();
+
+        let track_canon = track.canonicalize().unwrap_or_else(|_| track.clone());
+        let m3u = pl_dir.join("favs.m3u");
+        std::fs::write(&m3u, format!("{}\n", track_canon.display())).unwrap();
+
+        let archive = base.join("download_history.json");
+        std::fs::write(
+            &archive,
+            serde_json::json!({
+                "schema_version": 2,
+                "entries": {
+                    "s1": {
+                        "title": "Song",
+                        "media_kind": "audio",
+                        "primary_file": track_canon.display().to_string(),
+                        "files": [track_canon.display().to_string(), lrc.display().to_string()]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let (_old, new_p) = backend::download::move_entry_file_with_playlists(
+            &archive,
+            "s1",
+            &dst_dir.display().to_string(),
+            Some(&pl_dir),
+            false,
+        )
+        .unwrap();
+        assert!(!track.exists() && !lrc.exists() && !srt.exists());
+        assert!(new_p.is_file());
+        assert!(dst_dir.join("song.lrc").is_file());
+        assert!(dst_dir.join("song.en.srt").is_file());
+        let m3u_after = std::fs::read_to_string(&m3u).unwrap();
+        assert!(m3u_after.contains(&new_p.display().to_string()), "{m3u_after}");
+
+        // Config precedence: config.json > env > defaults
+        let env_p = base.join("env");
+        let cfg_p = base.join("config.json");
+        std::fs::write(&env_p, "YT_AUDIO_FORMAT=\"mp3\"\nYT_BACKUP_KEEP=\"4\"\nYT_NO_ALERTS=\"true\"\n").unwrap();
+        let p_env = config::resolve_prefs(&env_p, &cfg_p);
+        assert_eq!(p_env.audio_format, "mp3");
+        assert_eq!(p_env.backup_keep, Some(4));
+        assert!(p_env.no_alerts);
+
+        let cfg = config::TuiConfig {
+            download_codec: "m4a".to_string(),
+            ..Default::default()
+        };
+        config::save_config(&cfg_p, &cfg);
+        let p_cfg = config::resolve_prefs(&env_p, &cfg_p);
+        assert_eq!(p_cfg.audio_format, "m4a");
+        assert_eq!(p_cfg.backup_keep, Some(4));
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -15,6 +15,8 @@ pub struct TuiConfig {
     pub download_media_type: String,
     pub download_codec: String,
     pub download_quality: String,
+    pub download_video_format: String,
+    pub download_video_quality: String,
     pub download_compact: bool,
     pub download_output_dir: String,
     pub download_auto_po_token: bool,
@@ -23,6 +25,10 @@ pub struct TuiConfig {
     pub download_dry_run: bool,
     pub persist_download_dry_run: bool,
     pub library_filter: String,
+    pub auto_paste_clipboard: bool,
+    pub show_cover_art: bool,
+    pub library_sort: String,
+    pub default_hard_delete: bool,
 }
 
 impl Default for TuiConfig {
@@ -34,6 +40,8 @@ impl Default for TuiConfig {
             download_media_type: "audio".to_string(),
             download_codec: "opus".to_string(),
             download_quality: "320k".to_string(),
+            download_video_format: "mp4".to_string(),
+            download_video_quality: "1080p".to_string(),
             download_compact: true,
             download_output_dir: String::new(),
             download_auto_po_token: false,
@@ -42,6 +50,10 @@ impl Default for TuiConfig {
             download_dry_run: false,
             persist_download_dry_run: false,
             library_filter: "all".to_string(),
+            auto_paste_clipboard: true,
+            show_cover_art: false,
+            library_sort: "newest".to_string(),
+            default_hard_delete: true,
         }
     }
 }
@@ -55,6 +67,8 @@ impl TuiConfig {
             download_media_type: app.download.media_type.to_string(),
             download_codec: app.download.codec.to_string(),
             download_quality: app.download.quality.to_string(),
+            download_video_format: app.download.video_format.to_string(),
+            download_video_quality: app.download.video_quality.to_string(),
             download_compact: app.download.compact,
             download_output_dir: app.download.output_dir.clone(),
             download_auto_po_token: app.download.auto_po_token,
@@ -67,6 +81,10 @@ impl TuiConfig {
             },
             persist_download_dry_run: app.persist_download_dry_run,
             library_filter: app.library_filter.label().to_string(),
+            auto_paste_clipboard: app.auto_paste_clipboard,
+            show_cover_art: app.show_cover_art,
+            library_sort: app.library_sort.to_string(),
+            default_hard_delete: app.default_hard_delete,
         }
     }
 
@@ -87,11 +105,18 @@ impl TuiConfig {
             "128k" => "128k",
             "192k" => "192k",
             "256k" => "256k",
-            "720p" => "720p",
-            "1080p" => "1080p",
-            "best" => "best",
-            _ if app.download.media_type == "video" => "1080p",
             _ => "320k",
+        };
+        app.download.video_format = match self.download_video_format.as_str() {
+            "mkv" => "mkv",
+            "webm" => "webm",
+            _ => "mp4",
+        };
+        app.download.video_quality = match self.download_video_quality.as_str() {
+            "480p" => "480p",
+            "720p" => "720p",
+            "best" => "best",
+            _ => "1080p",
         };
         app.download.compact = self.download_compact;
         app.download.output_dir = self.download_output_dir.clone();
@@ -104,6 +129,14 @@ impl TuiConfig {
         } else {
             false
         };
+        app.auto_paste_clipboard = self.auto_paste_clipboard;
+        app.show_cover_art = self.show_cover_art;
+        app.library_sort = match self.library_sort.as_str() {
+            "title" => "title",
+            "artist" => "artist",
+            _ => "newest",
+        };
+        app.default_hard_delete = self.default_hard_delete;
     }
 }
 
@@ -174,6 +207,120 @@ pub const ENV_YTDLP_KEYS: [&str; 2] = [
 
 pub const ENV_SPONSORBLOCK_KEY: &str = "YT_SPONSORBLOCK_CATEGORIES";
 pub const DEFAULT_SPONSORBLOCK_CATEGORIES: &str = "music_offtopic,intro,outro,sponsor";
+
+#[derive(Debug, Clone)]
+pub struct ResolvedPrefs {
+    pub audio_format: String,
+    pub audio_quality: String,
+    pub video_format: String,
+    pub video_quality: String,
+    pub compact: bool,
+    pub output_dir: Option<String>,
+    pub po_token: Option<String>,
+    pub auto_po_token: bool,
+    pub no_musicbrainz: bool,
+    pub no_alerts: bool,
+    pub sponsorblock: bool,
+    pub cookies_from_browser: Option<String>,
+    pub cookies_file: Option<String>,
+    pub backup_keep: Option<usize>,
+    pub auto_sync_lyrics: bool,
+    pub dry_run: bool,
+    pub theme: ThemeId,
+}
+
+/// Resolve effective preferences with precedence: `config.json > env > built-in defaults`.
+pub fn resolve_prefs(env_path: &Path, cfg_path: &Path) -> ResolvedPrefs {
+    let cfg_exists = cfg_path.is_file();
+    let cfg = load_config(cfg_path);
+    let env_opt = |k: &str| {
+        let v = load_shared_env_key(env_path, k);
+        let t = v.trim();
+        if t.is_empty() { None } else { Some(t.to_string()) }
+    };
+    let env_bool = |k: &str| env_opt(k).is_some_and(|v| parse_bool(&v));
+
+    ResolvedPrefs {
+        audio_format: if cfg_exists {
+            cfg.download_codec.clone()
+        } else {
+            env_opt("YT_AUDIO_FORMAT").unwrap_or_else(|| "opus".to_string())
+        },
+        audio_quality: if cfg_exists {
+            cfg.download_quality.clone()
+        } else {
+            env_opt("YT_AUDIO_QUALITY").unwrap_or_else(|| "320k".to_string())
+        },
+        video_format: if cfg_exists {
+            cfg.download_video_format.clone()
+        } else {
+            env_opt("YT_VIDEO_FORMAT").unwrap_or_else(|| "mp4".to_string())
+        },
+        video_quality: if cfg_exists {
+            cfg.download_video_quality.clone()
+        } else {
+            env_opt("YT_VIDEO_QUALITY").unwrap_or_else(|| "1080p".to_string())
+        },
+        compact: if cfg_exists {
+            cfg.download_compact
+        } else {
+            env_opt("YT_COMPACT").is_none_or(|v| parse_bool(&v))
+        },
+        output_dir: if cfg_exists && !cfg.download_output_dir.trim().is_empty() {
+            Some(cfg.download_output_dir.trim().to_string())
+        } else {
+            None
+        },
+        po_token: env_opt("YT_PO_TOKEN"),
+        auto_po_token: (cfg_exists && cfg.download_auto_po_token) || env_bool("YT_AUTO_PO_TOKEN"),
+        no_musicbrainz: (cfg_exists && cfg.download_no_musicbrainz) || env_bool("YT_NO_MUSICBRAINZ"),
+        no_alerts: env_bool("YT_NO_ALERTS"),
+        sponsorblock: cfg_exists && cfg.download_sponsorblock,
+        cookies_from_browser: env_opt("YT_COOKIES_FROM_BROWSER"),
+        cookies_file: env_opt("YT_COOKIES_FILE"),
+        backup_keep: env_opt("YT_BACKUP_KEEP").and_then(|v| v.parse::<usize>().ok()),
+        auto_sync_lyrics: env_bool("YT_AUTO_SYNC_LYRICS"),
+        dry_run: cfg_exists && cfg.persist_download_dry_run && cfg.download_dry_run,
+        theme: cfg.theme,
+    }
+}
+
+pub fn load_shared_env_all_into_app(path: &Path, app: &mut AppState) {
+    app.env_paths = load_shared_env_paths(path);
+    app.env_ytdlp = load_shared_env_ytdlp(path);
+    app.env_sponsorblock = load_shared_env_key(path, ENV_SPONSORBLOCK_KEY);
+    app.env_cookies_browser = load_shared_env_key(path, "YT_COOKIES_FROM_BROWSER");
+    app.env_cookies_file = load_shared_env_key(path, "YT_COOKIES_FILE");
+    app.env_po_token = load_shared_env_key(path, "YT_PO_TOKEN");
+    app.env_backup_keep = load_shared_env_key(path, "YT_BACKUP_KEEP");
+    app.env_no_alerts = parse_bool(&load_shared_env_key(path, "YT_NO_ALERTS"));
+    app.env_auto_sync_lyrics = parse_bool(&load_shared_env_key(path, "YT_AUTO_SYNC_LYRICS"));
+}
+
+pub fn save_shared_env_from_app(path: &Path, app: &AppState) {
+    save_shared_env_paths(path, &app.env_paths);
+    save_shared_env_ytdlp(path, &app.env_ytdlp);
+    let no_alerts = bstr(app.env_no_alerts);
+    let auto_lyrics = bstr(app.env_auto_sync_lyrics);
+    let auto_po = bstr(app.download.auto_po_token);
+    save_shared_env_pairs(
+        path,
+        &[
+            (ENV_SPONSORBLOCK_KEY, app.env_sponsorblock.as_str()),
+            ("YT_AUDIO_FORMAT", app.download.codec),
+            ("YT_AUDIO_QUALITY", app.download.quality),
+            ("YT_VIDEO_FORMAT", app.download.video_format),
+            ("YT_VIDEO_QUALITY", app.download.video_quality),
+            ("YT_COOKIES_FROM_BROWSER", app.env_cookies_browser.as_str()),
+            ("YT_COOKIES_FILE", app.env_cookies_file.as_str()),
+            ("YT_PO_TOKEN", app.env_po_token.as_str()),
+            ("YT_AUTO_PO_TOKEN", auto_po.as_str()),
+            ("YT_BACKUP_KEEP", app.env_backup_keep.as_str()),
+            ("YT_NO_ALERTS", no_alerts.as_str()),
+            ("YT_AUTO_SYNC_LYRICS", auto_lyrics.as_str()),
+        ],
+    );
+}
 
 pub fn default_env_path() -> PathBuf {
     if let Ok(p) = std::env::var("PYYTDL_ENV_FILE") {
@@ -305,6 +452,7 @@ pub enum ConfigKind {
 }
 
 pub struct ConfigField {
+    pub section: &'static str,
     pub label: &'static str,
     pub source: &'static str,
     pub kind: ConfigKind,
@@ -323,7 +471,9 @@ fn parse_bool(s: &str) -> bool {
 /// Data-driven registry of all editable TUI and shared env settings.
 /// Add new config options here to expose them automatically in `[5] About`.
 pub const CONFIG_FIELDS: &[ConfigField] = &[
+    // ── [TUI] ────────────────────────────────────────────────────────────────
     ConfigField {
+        section: "TUI",
         label: "Theme",
         source: "tui",
         kind: ConfigKind::Theme,
@@ -335,6 +485,7 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         },
     },
     ConfigField {
+        section: "TUI",
         label: "Maint Dry-Run",
         source: "tui",
         kind: ConfigKind::Bool,
@@ -342,6 +493,62 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.maintenance_dry_run = parse_bool(&v),
     },
     ConfigField {
+        section: "TUI",
+        label: "Auto Paste URL",
+        source: "tui",
+        kind: ConfigKind::Bool,
+        get: |a| bstr(a.auto_paste_clipboard),
+        set: |a, v| a.auto_paste_clipboard = parse_bool(&v),
+    },
+    ConfigField {
+        section: "TUI",
+        label: "Show Cover Art",
+        source: "tui",
+        kind: ConfigKind::Bool,
+        get: |a| bstr(a.show_cover_art),
+        set: |a, v| a.show_cover_art = parse_bool(&v),
+    },
+    ConfigField {
+        section: "TUI",
+        label: "Library Filter",
+        source: "tui",
+        kind: ConfigKind::Cycle(&["all", "audio", "video", "missing"]),
+        get: |a| a.library_filter.label().to_string(),
+        set: |a, v| a.library_filter = LibraryFilter::from_label(&v),
+    },
+    ConfigField {
+        section: "TUI",
+        label: "Library Sort",
+        source: "tui",
+        kind: ConfigKind::Cycle(&["newest", "title", "artist"]),
+        get: |a| a.library_sort.to_string(),
+        set: |a, v| {
+            a.library_sort = match v.as_str() {
+                "title" => "title",
+                "artist" => "artist",
+                _ => "newest",
+            };
+        },
+    },
+    ConfigField {
+        section: "TUI",
+        label: "Default Hard Del",
+        source: "tui",
+        kind: ConfigKind::Bool,
+        get: |a| bstr(a.default_hard_delete),
+        set: |a, v| a.default_hard_delete = parse_bool(&v),
+    },
+    ConfigField {
+        section: "TUI",
+        label: "Persist DL Dry-Run",
+        source: "tui",
+        kind: ConfigKind::Bool,
+        get: |a| bstr(a.persist_download_dry_run),
+        set: |a, v| a.persist_download_dry_run = parse_bool(&v),
+    },
+    // ── [Download] ───────────────────────────────────────────────────────────
+    ConfigField {
+        section: "Download",
         label: "Media Type",
         source: "tui",
         kind: ConfigKind::Cycle(&["audio", "video"]),
@@ -351,7 +558,8 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         },
     },
     ConfigField {
-        label: "Audio Codec",
+        section: "Download",
+        label: "Audio Format",
         source: "tui",
         kind: ConfigKind::Cycle(&["opus", "mp3", "m4a"]),
         get: |a| a.download.codec.to_string(),
@@ -364,23 +572,51 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         },
     },
     ConfigField {
-        label: "Quality",
+        section: "Download",
+        label: "Audio Quality",
         source: "tui",
-        kind: ConfigKind::Cycle(&["320k", "256k", "192k", "128k", "1080p", "720p", "best"]),
+        kind: ConfigKind::Cycle(&["320k", "256k", "192k", "128k"]),
         get: |a| a.download.quality.to_string(),
         set: |a, v| {
             a.download.quality = match v.as_str() {
                 "128k" => "128k",
                 "192k" => "192k",
                 "256k" => "256k",
-                "720p" => "720p",
-                "1080p" => "1080p",
-                "best" => "best",
                 _ => "320k",
             };
         },
     },
     ConfigField {
+        section: "Download",
+        label: "Video Format",
+        source: "tui",
+        kind: ConfigKind::Cycle(&["mp4", "mkv", "webm"]),
+        get: |a| a.download.video_format.to_string(),
+        set: |a, v| {
+            a.download.video_format = match v.as_str() {
+                "mkv" => "mkv",
+                "webm" => "webm",
+                _ => "mp4",
+            };
+        },
+    },
+    ConfigField {
+        section: "Download",
+        label: "Video Quality",
+        source: "tui",
+        kind: ConfigKind::Cycle(&["best", "1080p", "720p", "480p"]),
+        get: |a| a.download.video_quality.to_string(),
+        set: |a, v| {
+            a.download.video_quality = match v.as_str() {
+                "best" => "best",
+                "720p" => "720p",
+                "480p" => "480p",
+                _ => "1080p",
+            };
+        },
+    },
+    ConfigField {
+        section: "Download",
         label: "Compact Mode",
         source: "tui",
         kind: ConfigKind::Bool,
@@ -388,6 +624,7 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.download.compact = parse_bool(&v),
     },
     ConfigField {
+        section: "Download",
         label: "Output Dir",
         source: "tui",
         kind: ConfigKind::Text,
@@ -395,6 +632,7 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.download.output_dir = v,
     },
     ConfigField {
+        section: "Download",
         label: "Auto PO Token",
         source: "tui",
         kind: ConfigKind::Bool,
@@ -402,6 +640,7 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.download.auto_po_token = parse_bool(&v),
     },
     ConfigField {
+        section: "Download",
         label: "No MusicBrainz",
         source: "tui",
         kind: ConfigKind::Bool,
@@ -409,20 +648,7 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.download.no_musicbrainz = parse_bool(&v),
     },
     ConfigField {
-        label: "Download Dry-Run",
-        source: "tui",
-        kind: ConfigKind::Bool,
-        get: |a| bstr(a.download.dry_run),
-        set: |a, v| a.download.dry_run = parse_bool(&v),
-    },
-    ConfigField {
-        label: "Persist DL Dry-Run",
-        source: "tui",
-        kind: ConfigKind::Bool,
-        get: |a| bstr(a.persist_download_dry_run),
-        set: |a, v| a.persist_download_dry_run = parse_bool(&v),
-    },
-    ConfigField {
+        section: "Download",
         label: "SponsorBlock",
         source: "tui",
         kind: ConfigKind::Bool,
@@ -430,13 +656,16 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.download.sponsorblock = parse_bool(&v),
     },
     ConfigField {
-        label: "Library Filter",
+        section: "Download",
+        label: "Download Dry-Run",
         source: "tui",
-        kind: ConfigKind::Cycle(&["all", "audio", "video", "missing"]),
-        get: |a| a.library_filter.label().to_string(),
-        set: |a, v| a.library_filter = LibraryFilter::from_label(&v),
+        kind: ConfigKind::Bool,
+        get: |a| bstr(a.download.dry_run),
+        set: |a, v| a.download.dry_run = parse_bool(&v),
     },
+    // ── [Paths] ──────────────────────────────────────────────────────────────
     ConfigField {
+        section: "Paths",
         label: "YT_DOWNLOAD_DIR",
         source: "env",
         kind: ConfigKind::Text,
@@ -444,6 +673,7 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.env_paths[0] = v,
     },
     ConfigField {
+        section: "Paths",
         label: "YT_VIDEO_DIR",
         source: "env",
         kind: ConfigKind::Text,
@@ -451,6 +681,7 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.env_paths[1] = v,
     },
     ConfigField {
+        section: "Paths",
         label: "MPD_LYRICS_DIR",
         source: "env",
         kind: ConfigKind::Text,
@@ -458,13 +689,64 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.env_paths[2] = v,
     },
     ConfigField {
+        section: "Paths",
         label: "MPD_PLAYLIST_DIR",
         source: "env",
         kind: ConfigKind::Text,
         get: |a| a.env_paths[3].clone(),
         set: |a, v| a.env_paths[3] = v,
     },
+    // ── [Behavior / Env] ─────────────────────────────────────────────────────
     ConfigField {
+        section: "Behavior",
+        label: "YT_COOKIES_FROM_BROWSER",
+        source: "env",
+        kind: ConfigKind::Cycle(&["", "chrome", "safari", "firefox", "brave"]),
+        get: |a| a.env_cookies_browser.clone(),
+        set: |a, v| a.env_cookies_browser = v,
+    },
+    ConfigField {
+        section: "Behavior",
+        label: "YT_COOKIES_FILE",
+        source: "env",
+        kind: ConfigKind::Text,
+        get: |a| a.env_cookies_file.clone(),
+        set: |a, v| a.env_cookies_file = v,
+    },
+    ConfigField {
+        section: "Behavior",
+        label: "YT_PO_TOKEN",
+        source: "env",
+        kind: ConfigKind::Text,
+        get: |a| a.env_po_token.clone(),
+        set: |a, v| a.env_po_token = v,
+    },
+    ConfigField {
+        section: "Behavior",
+        label: "YT_BACKUP_KEEP",
+        source: "env",
+        kind: ConfigKind::Text,
+        get: |a| a.env_backup_keep.clone(),
+        set: |a, v| a.env_backup_keep = v,
+    },
+    ConfigField {
+        section: "Behavior",
+        label: "YT_NO_ALERTS",
+        source: "env",
+        kind: ConfigKind::Bool,
+        get: |a| bstr(a.env_no_alerts),
+        set: |a, v| a.env_no_alerts = parse_bool(&v),
+    },
+    ConfigField {
+        section: "Behavior",
+        label: "YT_AUTO_SYNC_LYRICS",
+        source: "env",
+        kind: ConfigKind::Bool,
+        get: |a| bstr(a.env_auto_sync_lyrics),
+        set: |a, v| a.env_auto_sync_lyrics = parse_bool(&v),
+    },
+    ConfigField {
+        section: "Behavior",
         label: "YT_YTDLP_REMOTE_COMPONENTS",
         source: "env",
         kind: ConfigKind::Cycle(&["", "ejs:github", "ejs:npm"]),
@@ -472,6 +754,7 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.env_ytdlp[0] = v,
     },
     ConfigField {
+        section: "Behavior",
         label: "YT_YTDLP_EXTRA_ARGS",
         source: "env",
         kind: ConfigKind::Text,
@@ -479,6 +762,7 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         set: |a, v| a.env_ytdlp[1] = v,
     },
     ConfigField {
+        section: "Behavior",
         label: "YT_SPONSORBLOCK_CATEGORIES",
         source: "env",
         kind: ConfigKind::Text,

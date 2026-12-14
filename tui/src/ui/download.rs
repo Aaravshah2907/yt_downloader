@@ -23,12 +23,17 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
         "Single URL"
     };
 
+    let (fmt_label, fmt_val, q_label, q_val) = if form.media_type == "video" {
+        ("Video Format", form.video_format, "Video Quality", form.video_quality)
+    } else {
+        ("Audio Format", form.codec, "Audio Quality", form.quality)
+    };
     let rows = [
         (DownloadField::Url, "URL", if form.url.is_empty() { "<press Enter to type YouTube URL>" } else { &form.url }),
         (DownloadField::MediaType, "Media Type", form.media_type),
         (DownloadField::Mode, "Mode", mode_label),
-        (DownloadField::Codec, "Audio Codec", form.codec),
-        (DownloadField::Quality, "Quality", form.quality),
+        (DownloadField::Codec, fmt_label, fmt_val),
+        (DownloadField::Quality, q_label, q_val),
         (DownloadField::Compact, "Compact Opus", if form.compact { "ON" } else { "OFF (--no-compact)" }),
         (DownloadField::OutputDir, "Output Dir (-o)", if form.output_dir.is_empty() { "<default>" } else { &form.output_dir }),
         (DownloadField::AutoPoToken, "Auto PO Token", if form.auto_po_token { "ON" } else { "OFF" }),

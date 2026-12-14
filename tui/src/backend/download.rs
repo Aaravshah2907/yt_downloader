@@ -132,11 +132,16 @@ pub fn build_ytdlp_args_ex(
         } else {
             "bestvideo+bestaudio/best".to_string()
         };
+        let container = match req.codec.trim() {
+            "mkv" => "mkv",
+            "webm" => "webm",
+            _ => "mp4",
+        };
         args.extend([
             "-f".to_string(),
             fmt,
             "--merge-output-format".to_string(),
-            "mp4".to_string(),
+            container.to_string(),
             "--write-subs".to_string(),
             "--sub-langs".to_string(),
             "en".to_string(),
@@ -156,13 +161,34 @@ pub fn build_ytdlp_args_ex(
             "--embed-metadata".to_string(),
         ]);
     }
-    if let Some(tok) = &req.po_token {
+    let env_path = crate::config::default_env_path();
+    let env_po = crate::config::load_shared_env_key(&env_path, "YT_PO_TOKEN");
+    let effective_po = req
+        .po_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let t = env_po.trim();
+            if t.is_empty() { None } else { Some(t) }
+        });
+    if let Some(tok) = effective_po {
         args.extend([
             "--extractor-args".to_string(),
             format!("youtube:po_token={tok}"),
         ]);
     }
-    let env_path = crate::config::default_env_path();
+    let cookies_browser = crate::config::load_shared_env_key(&env_path, "YT_COOKIES_FROM_BROWSER");
+    if !cookies_browser.trim().is_empty() {
+        args.extend([
+            "--cookies-from-browser".to_string(),
+            cookies_browser.trim().to_string(),
+        ]);
+    }
+    let cookies_file = crate::config::load_shared_env_key(&env_path, "YT_COOKIES_FILE");
+    if !cookies_file.trim().is_empty() {
+        args.extend(["--cookies".to_string(), cookies_file.trim().to_string()]);
+    }
     let rc = crate::config::load_shared_env_key(&env_path, "YT_YTDLP_REMOTE_COMPONENTS");
     let extra = crate::config::load_shared_env_key(&env_path, "YT_YTDLP_EXTRA_ARGS");
     append_ytdlp_env_args(&mut args, &rc, &extra);
@@ -1076,11 +1102,118 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
+fn move_file_cross_fs(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if fs::rename(src, dst).is_err() {
+        fs::copy(src, dst)?;
+        fs::remove_file(src)?;
+    }
+    Ok(())
+}
+
+fn move_matching_sidecars(src: &Path, target: &Path) -> Vec<(String, String)> {
+    let mut moved = Vec::new();
+    let (Some(src_dir), Some(dst_dir)) = (src.parent(), target.parent()) else {
+        return moved;
+    };
+    let (Some(src_stem), Some(dst_stem)) = (
+        src.file_stem().and_then(|s| s.to_str()),
+        target.file_stem().and_then(|s| s.to_str()),
+    ) else {
+        return moved;
+    };
+    let prefix = format!("{src_stem}.");
+    let Ok(rd) = fs::read_dir(src_dir) else {
+        return moved;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if !p.is_file() || p == src {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let lower = rest.to_ascii_lowercase();
+        let is_sidecar = matches!(lower.as_str(), "lrc" | "srt" | "vtt")
+            || lower.ends_with(".lrc")
+            || lower.ends_with(".srt")
+            || lower.ends_with(".vtt");
+        if !is_sidecar {
+            continue;
+        }
+        let dst_sidecar = dst_dir.join(format!("{dst_stem}.{rest}"));
+        if dst_sidecar.exists() {
+            continue;
+        }
+        if move_file_cross_fs(&p, &dst_sidecar).is_ok() {
+            let norm_dst = dst_sidecar.canonicalize().unwrap_or(dst_sidecar);
+            moved.push((p.display().to_string(), norm_dst.display().to_string()));
+        }
+    }
+    moved
+}
+
+fn update_m3u_playlists(playlist_dir: &Path, old_paths: &[&str], new_path: &str) {
+    let Ok(rd) = fs::read_dir(playlist_dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let is_m3u = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8"));
+        if !is_m3u || !p.is_file() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let mut changed = false;
+        let updated: Vec<String> = raw
+            .lines()
+            .map(|line| {
+                let trimmed = line.trim();
+                if old_paths.contains(&trimmed) {
+                    changed = true;
+                    new_path.to_string()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
+        if changed {
+            let mut body = updated.join("\n");
+            if raw.ends_with('\n') {
+                body.push('\n');
+            }
+            let _ = fs::write(&p, body);
+        }
+    }
+}
+
 /// Move a tracked media file on disk and update `primary_file` / `files` in `download_history.json`.
 pub fn move_entry_file(
     archive_json: &Path,
     video_id: &str,
     dest_raw: &str,
+    dry_run: bool,
+) -> Result<(PathBuf, PathBuf)> {
+    move_entry_file_with_playlists(archive_json, video_id, dest_raw, None, dry_run)
+}
+
+/// Move a tracked media file, matching sidecars (`.lrc`/`.srt`/`.vtt`), and update `.m3u` playlists.
+pub fn move_entry_file_with_playlists(
+    archive_json: &Path,
+    video_id: &str,
+    dest_raw: &str,
+    playlist_dir: Option<&Path>,
     dry_run: bool,
 ) -> Result<(PathBuf, PathBuf)> {
     let dest_trimmed = dest_raw.trim();
@@ -1130,18 +1263,17 @@ pub fn move_entry_file(
         return Ok((src, target));
     }
 
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if fs::rename(&src, &target).is_err() {
-        fs::copy(&src, &target)?;
-        fs::remove_file(&src)?;
-    }
+    move_file_cross_fs(&src, &target)?;
+    let sidecars = move_matching_sidecars(&src, &target);
     let norm = target
         .canonicalize()
         .unwrap_or_else(|_| target.clone());
     let norm_str = norm.display().to_string();
     let old_str = src.display().to_string();
+
+    if let Some(pdir) = playlist_dir.filter(|p| p.is_dir()) {
+        update_m3u_playlists(pdir, &[old_str.as_str(), src_str.as_str()], &norm_str);
+    }
 
     if let Some(obj) = entry.as_object_mut() {
         obj.insert("primary_file".to_string(), json!(norm_str));
@@ -1151,6 +1283,8 @@ pub fn move_entry_file(
                 .map(|v| {
                     if v.as_str() == Some(old_str.as_str()) || v.as_str() == Some(src_str.as_str()) {
                         json!(norm_str)
+                    } else if let Some((_, new_sc)) = sidecars.iter().find(|(old_sc, _)| v.as_str() == Some(old_sc.as_str())) {
+                        json!(new_sc)
                     } else {
                         v.clone()
                     }

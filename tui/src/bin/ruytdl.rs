@@ -42,8 +42,8 @@ struct Cli {
     output_dir: Option<PathBuf>,
     #[arg(short = 'q', long)]
     quality: Option<String>,
-    #[arg(long, default_value = "opus")]
-    codec: String,
+    #[arg(long)]
+    codec: Option<String>,
     #[arg(long, default_value_t = true, action = clap::ArgAction::SetTrue)]
     compact: bool,
     #[arg(long = "no-compact", action = clap::ArgAction::SetFalse)]
@@ -182,6 +182,11 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     pyytdl_tui::backend::ops::cleanup_old_rust_builds();
+    let prefs = pyytdl_tui::config::resolve_prefs(
+        &pyytdl_tui::config::default_env_path(),
+        &pyytdl_tui::config::default_config_path(),
+    );
+    let eff_dry_run = cli.dry_run || prefs.dry_run;
     let logger = Arc::new(TuiLogger::from_default_dir());
     let native = NativeRustBackend::from_default_dirs(logger.clone());
 
@@ -193,9 +198,8 @@ async fn main() -> Result<()> {
             .filter(|p| p.is_file())
             .unwrap_or_else(|| PathBuf::from("pyytdl-tui"));
         let mut cmd = Command::new(tui_bin);
-        if let Some(theme) = &cli.theme {
-            cmd.args(["--theme", theme]);
-        }
+        let theme_arg = cli.theme.as_deref().unwrap_or(prefs.theme.label());
+        cmd.args(["--theme", theme_arg]);
         let status = cmd.status()?;
         std::process::exit(status.code().unwrap_or(1));
     }
@@ -310,7 +314,13 @@ async fn main() -> Result<()> {
             cli.target_url.as_deref(),
             cli.target_path.as_deref(),
         )?;
-        let (src, target) = download::move_entry_file(&native.archive_json, &vid, dest, cli.dry_run)?;
+        let (src, target) = download::move_entry_file_with_playlists(
+            &native.archive_json,
+            &vid,
+            dest,
+            Some(&native.mpd_playlist_dir),
+            cli.dry_run,
+        )?;
         if cli.dry_run {
             println!("[dry-run] Would move {} -> {}", src.display(), target.display());
         } else {
@@ -339,7 +349,7 @@ async fn main() -> Result<()> {
         }
         println!(
             "{}",
-            clean_backups(&roots, cli.keep, cli.older_than, cli.dry_run)?
+            clean_backups(&roots, cli.keep.or(prefs.backup_keep), cli.older_than, eff_dry_run)?
         );
         return Ok(());
     }
@@ -461,9 +471,9 @@ async fn main() -> Result<()> {
                 &native.archive_json,
                 native.audio_dir.clone(),
                 native.video_dir.clone(),
-                Some(cli.codec),
-                cli.quality,
-                cli.dry_run,
+                Some(cli.codec.clone().unwrap_or_else(|| prefs.audio_format.clone())),
+                cli.quality.clone().or_else(|| Some(prefs.audio_quality.clone())),
+                eff_dry_run,
                 NativeJobState::default(),
                 logger,
             )
@@ -483,9 +493,9 @@ async fn main() -> Result<()> {
             &native.archive_json,
             RedownloadRequest {
                 video_id: vid,
-                codec: Some(cli.codec),
-                quality: cli.quality,
-                dry_run: cli.dry_run,
+                codec: cli.codec.clone().or_else(|| Some(prefs.audio_format.clone())),
+                quality: cli.quality.clone(),
+                dry_run: eff_dry_run,
             },
             native.audio_dir.clone(),
             native.video_dir.clone(),
@@ -519,15 +529,27 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let compact = cli.compact && cli.no_compact;
+    let compact = if !cli.no_compact { false } else { cli.compact && prefs.compact };
     let media_type = if cli.video { "video" } else { "audio" };
-    let quality = cli.quality.unwrap_or_else(|| {
+    let codec = cli.codec.unwrap_or_else(|| {
         if media_type == "video" {
-            "1080p".to_string()
+            prefs.video_format.clone()
         } else {
-            "320k".to_string()
+            prefs.audio_format.clone()
         }
     });
+    let quality = cli.quality.unwrap_or_else(|| {
+        if media_type == "video" {
+            prefs.video_quality.clone()
+        } else {
+            prefs.audio_quality.clone()
+        }
+    });
+    let output_dir = cli
+        .output_dir
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .or_else(|| prefs.output_dir.clone());
 
     let urls: Vec<String> = if let Some(batch) = &cli.batch_file {
         fs::read_to_string(batch)?
@@ -559,16 +581,16 @@ async fn main() -> Result<()> {
             media_type: media_type.to_string(),
             playlist: cli.playlist,
             channel: cli.channel,
-            codec: cli.codec.clone(),
+            codec: codec.clone(),
             quality: quality.clone(),
             compact,
-            output_dir: cli.output_dir.as_ref().map(|p| p.display().to_string()),
-            po_token: cli.po_token.clone(),
-            auto_po_token: cli.auto_po_token,
-            no_musicbrainz: cli.no_musicbrainz,
-            no_alerts: cli.no_alerts || cli.quiet,
-            sponsorblock: cli.sponsorblock,
-            dry_run: cli.dry_run,
+            output_dir: output_dir.clone(),
+            po_token: cli.po_token.clone().or_else(|| prefs.po_token.clone()),
+            auto_po_token: cli.auto_po_token || prefs.auto_po_token,
+            no_musicbrainz: cli.no_musicbrainz || prefs.no_musicbrainz,
+            no_alerts: cli.no_alerts || cli.quiet || prefs.no_alerts,
+            sponsorblock: cli.sponsorblock || prefs.sponsorblock,
+            dry_run: eff_dry_run,
         };
         let state = NativeJobState::default();
         run_download_job(

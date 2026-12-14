@@ -216,7 +216,7 @@ pub enum TextInputAction {
     Subtitles {},
     ArtworkTimestamp,
     BatchUrls,
-    MoveEntry { video_id: String },
+    MoveEntry { video_ids: Vec<String> },
 }
 
 pub struct DownloadForm {
@@ -226,6 +226,8 @@ pub struct DownloadForm {
     pub channel: bool,
     pub codec: &'static str,
     pub quality: &'static str,
+    pub video_format: &'static str,
+    pub video_quality: &'static str,
     pub compact: bool,
     pub output_dir: String,
     pub auto_po_token: bool,
@@ -245,6 +247,8 @@ impl Default for DownloadForm {
             channel: false,
             codec: "opus",
             quality: "320k",
+            video_format: "mp4",
+            video_quality: "1080p",
             compact: true,
             output_dir: String::new(),
             auto_po_token: false,
@@ -263,13 +267,18 @@ impl DownloadForm {
     }
 
     pub fn to_request(&self) -> DownloadRequest {
+        let (codec, quality) = if self.media_type == "video" {
+            (self.video_format, self.video_quality)
+        } else {
+            (self.codec, self.quality)
+        };
         DownloadRequest {
             url: self.url.trim().to_string(),
             media_type: self.media_type.to_string(),
             playlist: self.playlist,
             channel: self.channel,
-            codec: self.codec.to_string(),
-            quality: self.quality.to_string(),
+            codec: codec.to_string(),
+            quality: quality.to_string(),
             compact: self.compact,
             output_dir: if self.output_dir.trim().is_empty() {
                 None
@@ -353,6 +362,15 @@ pub struct AppState {
     pub env_paths: [String; 4],
     pub env_ytdlp: [String; 2],
     pub env_sponsorblock: String,
+    pub env_cookies_browser: String,
+    pub env_cookies_file: String,
+    pub env_po_token: String,
+    pub env_backup_keep: String,
+    pub env_no_alerts: bool,
+    pub env_auto_sync_lyrics: bool,
+    pub auto_paste_clipboard: bool,
+    pub library_sort: &'static str,
+    pub default_hard_delete: bool,
     pub persist_download_dry_run: bool,
     pub pending_yazi_pick: Option<YaziTarget>,
     pub tab_completion: Option<TabCompletionState>,
@@ -402,6 +420,15 @@ impl AppState {
             env_paths: [String::new(), String::new(), String::new(), String::new()],
             env_ytdlp: [String::new(), String::new()],
             env_sponsorblock: String::new(),
+            env_cookies_browser: String::new(),
+            env_cookies_file: String::new(),
+            env_po_token: String::new(),
+            env_backup_keep: String::new(),
+            env_no_alerts: false,
+            env_auto_sync_lyrics: false,
+            auto_paste_clipboard: true,
+            library_sort: "newest",
+            default_hard_delete: true,
             persist_download_dry_run: false,
             pending_yazi_pick: None,
             tab_completion: None,
@@ -419,7 +446,8 @@ impl AppState {
 
     pub fn filtered_history(&self) -> Vec<&HistoryItem> {
         let q = self.library_search.trim().to_ascii_lowercase();
-        self.history
+        let mut items: Vec<&HistoryItem> = self
+            .history
             .iter()
             .filter(|item| match self.library_filter {
                 LibraryFilter::All => true,
@@ -432,7 +460,16 @@ impl AppState {
                     || item.title.to_ascii_lowercase().contains(&q)
                     || item.video_id.to_ascii_lowercase().contains(&q)
             })
-            .collect()
+            .collect();
+        match self.library_sort {
+            "title" => items.sort_by_key(|i| i.title.to_ascii_lowercase()),
+            "artist" => items.sort_by_key(|i| {
+                let artist = i.title.split(" - ").next().unwrap_or(&i.title);
+                (artist.to_ascii_lowercase(), i.title.to_ascii_lowercase())
+            }),
+            _ => {}
+        }
+        items
     }
 
     pub fn selected_history_item(&self) -> Option<&HistoryItem> {

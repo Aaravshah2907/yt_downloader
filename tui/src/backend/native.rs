@@ -353,10 +353,17 @@ impl BackendClient for NativeRustBackend {
 
     async fn move_entry(&self, video_id: &str, dest: &str) -> Result<String> {
         let archive = self.archive_json.clone();
+        let playlist_dir = self.mpd_playlist_dir.clone();
         let vid = video_id.to_string();
         let dest_owned = dest.to_string();
         let (src, target) = tokio::task::spawn_blocking(move || {
-            download::move_entry_file(&archive, &vid, &dest_owned, false)
+            download::move_entry_file_with_playlists(
+                &archive,
+                &vid,
+                &dest_owned,
+                Some(&playlist_dir),
+                false,
+            )
         })
         .await??;
         let msg = format!("Moved {} -> {}", src.display(), target.display());

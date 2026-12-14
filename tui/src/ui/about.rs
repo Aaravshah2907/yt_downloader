@@ -17,7 +17,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
     let left = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(10),
+            Constraint::Length(11),
             Constraint::Length(7),
             Constraint::Min(5),
         ])
@@ -25,13 +25,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
 
     // 1. App & Environment Overview
     let env_path = default_env_path();
+    let data_dir = crate::config::default_data_dir();
     let overview = format!(
-        "Version:  pyytdl-tui / ruytdl v{}\nBackend:  {}\nTheme:    {}\nConfig:   {}\nEnv File: {}\nOut Log:  {}\nErr Log:  {}",
+        "Version:  pyytdl-tui / ruytdl v{}\nBackend:  {}\nTheme:    {}\nConfig:   {}\nEnv File: {}\nData DBs: {}\nOut Log:  {}\nErr Log:  {}",
         env!("CARGO_PKG_VERSION"),
         app.backend_label,
         app.theme.id.label(),
         default_config_path().display(),
         env_path.display(),
+        data_dir.display(),
         app.log_paths.0,
         app.log_paths.1,
     );
@@ -131,8 +133,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
             };
             ListItem::new(Line::from(vec![
                 Span::styled(if selected { "▸ " } else { "  " }, Style::default().fg(t.accent)),
-                Span::styled(format!("[{}] ", f.source), Style::default().fg(badge_color)),
-                Span::styled(format!("{:<17} ", f.label), row_style),
+                Span::styled(format!("[{:<8}] ", f.section), Style::default().fg(badge_color)),
+                Span::styled(format!("{:<24} ", f.label), row_style),
                 Span::styled(format!("{val}{edit_suffix}"), Style::default().fg(val_color)),
             ]))
             .style(if selected {
