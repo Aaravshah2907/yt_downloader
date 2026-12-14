@@ -2,6 +2,13 @@
 
 > Python scripts are kept as a read-only backup; all new work targets `ruytdl` and `pyytdl-tui`.
 
+## Completed
+
+- [x] **Homebrew distribution & verified release pipeline** (`Formula/ruytdl.rb`, `scripts/release.sh`, `RELEASING.md`, `Aaravshah2907/homebrew-ruytdl` tap)
+- [x] **Live download status tracker & output preview** (`--progress --no-quiet`, `PYTHONUNBUFFERED=1`, active job auto-scroll)
+- [x] **Centralized JSON databases** in `~/.local/share/ruytdl/` (`download_history.json`, `deleted_history.json`, `metadata_review.json`) with automatic legacy migration from `YT_DOWNLOAD_DIR`
+- [x] **Clean `cargo clippy --all-targets -- -D warnings` baseline** across `tui/`
+
 ## Milestone 1: Unified Config, Preferences & Live Settings
 
 - [ ] **1.1 Separate Audio/Video format & quality defaults** `[P3 · ~40m]`

@@ -6,7 +6,15 @@ Fast, pure-Rust YouTube audio/video downloader, 5-tab Ratatui TUI, and local Web
 
 ## Quick start
 
-Install system dependencies and build/install the Rust binaries (`ruytdl`, `pyytdl-tui`, and symlink `ruytdl-tui`):
+Install via Homebrew (recommended):
+
+```sh
+brew tap Aaravshah2907/ruytdl https://github.com/Aaravshah2907/homebrew-ruytdl
+brew install Aaravshah2907/ruytdl/ruytdl
+./install.sh --skip-cargo            # optional: interactive path setup (~/.config/pyytdl/env)
+```
+
+Or build from source with Cargo:
 
 ```sh
 brew install yt-dlp ffmpeg deno yazi   # deno & yazi are optional (JS solver / directory picker)
@@ -51,7 +59,7 @@ ruytdl --web # local Web GUI (default port 8080)
 | Redownload tracked entry | `ruytdl --redownload --id <id> [--codec opus\|mp3\|m4a] [-q <quality>] [--dry-run]` |
 | Fetch subtitles for tracked entry | `ruytdl --download-subs --id <id> [--subtitle-lang en\|all]` |
 | Refresh cover art / poster | `ruytdl --redownload-cover --id <id> [--timestamp 01:23]` |
-| Delete entry (soft/hard) | `ruytdl --delete --id <id> [--dry-run]` |
+| Delete entry & tracked file | `ruytdl --delete --id <id> [--dry-run]` |
 | Shell completions | `ruytdl --completions zsh` (`zsh`, `bash`, `fish`, `powershell`, `elvish`) |
 
 ### Maintenance & Recovery
@@ -82,13 +90,15 @@ Five tabs (`[1]`–`[5]`, or `Tab` / `BackTab` / mouse click):
 
 - `~/.config/pyytdl/env` (or `$PYYTDL_ENV_FILE`): `YT_DOWNLOAD_DIR`, `YT_VIDEO_DIR`, `MPD_LYRICS_DIR`, `MPD_PLAYLIST_DIR`.
 - `~/.config/pyytdl-tui/config.json`: Saved TUI theme, download form defaults, maintenance dry-run toggle, and library filter.
-- `<YT_DOWNLOAD_DIR>/download_history.json` & `deleted_history.json`: Tracked library metadata (`schema_version: 2`) and deletion audit log.
+- `~/.local/share/ruytdl/` (or `$RUYTDL_DATA_DIR` / `$XDG_DATA_HOME/ruytdl`): `download_history.json` (`schema_version: 2`), `deleted_history.json` (deletion audit log), and `metadata_review.json` (auto-migrated from `YT_DOWNLOAD_DIR`).
 - `<YT_DOWNLOAD_DIR>/.pyytdl_backups/`: Timestamped backups created before destructive/mutating operations.
 - `~/.local/state/pyytdl/tui.out.log` & `tui.err.log`: Structured stdout/stderr logs.
 
-## Tests & Build
+## Tests, Build & Release
 
 ```sh
 cargo test --manifest-path tui/Cargo.toml
+cargo clippy --manifest-path tui/Cargo.toml --all-targets -- -D warnings
 cargo build --release --manifest-path tui/Cargo.toml
+./scripts/release.sh --dry-run <version>   # full verification gate (see RELEASING.md)
 ```
