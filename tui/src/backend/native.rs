@@ -60,12 +60,7 @@ struct RawDeletedRecord {
 
 fn load_shared_env_map() -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let env_path = std::env::var_os("PYYTDL_ENV_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config/pyytdl/env"));
+    let env_path = crate::config::default_env_path();
     let Ok(raw) = std::fs::read_to_string(env_path) else {
         return map;
     };

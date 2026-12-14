@@ -36,7 +36,7 @@ pub fn render(frame: &mut Frame, app: &mut AppState) {
     let tabs = Tabs::new(titles)
         .block(
             Block::default()
-                .title(format!(" pyytdl-tui  |  Backend: {}  |  Theme: {} ", app.backend_label, app.theme.id.label()))
+                .title(format!(" ruytdl-tui  |  Backend: {}  |  Theme: {} ", app.backend_label, app.theme.id.label()))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(t.border))
                 .style(Style::default().bg(t.bg_surface).fg(t.text_primary)),

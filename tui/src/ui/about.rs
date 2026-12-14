@@ -27,7 +27,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &AppState) {
     let env_path = default_env_path();
     let data_dir = crate::config::default_data_dir();
     let overview = format!(
-        "Version:  pyytdl-tui / ruytdl v{}\nBackend:  {}\nTheme:    {}\nConfig:   {}\nEnv File: {}\nData DBs: {}\nOut Log:  {}\nErr Log:  {}",
+        "Version:  ruytdl-tui / ruytdl v{}\nBackend:  {}\nTheme:    {}\nConfig:   {}\nEnv File: {}\nData DBs: {}\nOut Log:  {}\nErr Log:  {}",
         env!("CARGO_PKG_VERSION"),
         app.backend_label,
         app.theme.id.label(),

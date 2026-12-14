@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
-ENV_FILE="${PYYTDL_ENV_FILE:-$HOME/.config/pyytdl/env}"
+ENV_FILE="${RUYTDL_ENV_FILE:-${PYYTDL_ENV_FILE:-$HOME/.config/ruytdl/env}}"
 AUTO_YES=0
 SKIP_CARGO=0
 
@@ -13,7 +13,7 @@ for arg in "$@"; do
     -h|--help)
       echo "Usage: ./install.sh [--yes] [--skip-cargo]"
       echo "  --yes         Accept default/existing directory paths without prompting"
-      echo "  --skip-cargo  Only write ~/.config/pyytdl/env and check dependencies"
+      echo "  --skip-cargo  Only write ~/.config/ruytdl/env and check dependencies"
       exit 0
       ;;
     *)

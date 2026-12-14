@@ -34,9 +34,9 @@ use backend::{
 use theme::ThemeId;
 
 #[derive(Parser, Debug)]
-#[command(name = "pyytdl-tui", version, about = "Ratatui TUI dashboard for pyytdl (native Rust)")]
+#[command(name = "ruytdl-tui", version, about = "Ratatui TUI dashboard for ruytdl (native Rust)")]
 struct Cli {
-    /// Initial theme (overrides saved ~/.config/pyytdl-tui/config.json if specified)
+    /// Initial theme (overrides saved ~/.config/ruytdl-tui/config.json if specified)
     #[arg(long)]
     theme: Option<String>,
 }

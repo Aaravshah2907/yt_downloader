@@ -144,7 +144,10 @@ pub fn default_config_path() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".config/pyytdl-tui/config.json")
+    let target = home.join(".config/ruytdl-tui/config.json");
+    let legacy = home.join(".config/pyytdl-tui/config.json");
+    migrate_db_file(&legacy, &target);
+    target
 }
 
 pub fn default_data_dir() -> PathBuf {
@@ -323,15 +326,20 @@ pub fn save_shared_env_from_app(path: &Path, app: &AppState) {
 }
 
 pub fn default_env_path() -> PathBuf {
-    if let Ok(p) = std::env::var("PYYTDL_ENV_FILE") {
-        if !p.trim().is_empty() {
-            return PathBuf::from(p);
+    for var in ["RUYTDL_ENV_FILE", "PYYTDL_ENV_FILE"] {
+        if let Ok(p) = std::env::var(var) {
+            if !p.trim().is_empty() {
+                return PathBuf::from(p);
+            }
         }
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".config/pyytdl/env")
+    let target = home.join(".config/ruytdl/env");
+    let legacy = home.join(".config/pyytdl/env");
+    migrate_db_file(&legacy, &target);
+    target
 }
 
 pub fn load_shared_env_paths(path: &Path) -> [String; 4] {

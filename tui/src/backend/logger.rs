@@ -13,13 +13,19 @@ pub struct TuiLogger {
 
 impl TuiLogger {
     pub fn from_default_dir() -> Self {
-        let dir = if let Some(custom) = std::env::var_os("PYYTDL_LOG_DIR") {
+        let dir = if let Some(custom) = std::env::var_os("RUYTDL_LOG_DIR")
+            .or_else(|| std::env::var_os("PYYTDL_LOG_DIR"))
+        {
             PathBuf::from(custom)
         } else {
             let home = std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("."));
-            home.join(".local/state/pyytdl")
+            let target = home.join(".local/state/ruytdl");
+            let legacy = home.join(".local/state/pyytdl");
+            crate::config::migrate_db_file(&legacy.join("tui.out.log"), &target.join("tui.out.log"));
+            crate::config::migrate_db_file(&legacy.join("tui.err.log"), &target.join("tui.err.log"));
+            target
         };
         Self::in_dir(dir)
     }
