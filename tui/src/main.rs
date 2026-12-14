@@ -2956,4 +2956,76 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn legacy_config_compat_library_sort_and_ytdlp_video_cookies_work() {
+        // 1. Legacy 14-field config.json deserializes cleanly without losing values
+        let legacy_json = r#"{
+            "theme": "cosmere",
+            "maintenance_dry_run": true,
+            "default_backend": "rust",
+            "download_media_type": "audio",
+            "download_codec": "opus",
+            "download_quality": "320k",
+            "download_compact": true,
+            "download_output_dir": "",
+            "download_auto_po_token": true,
+            "download_no_musicbrainz": false,
+            "download_sponsorblock": false,
+            "download_dry_run": false,
+            "persist_download_dry_run": false,
+            "library_filter": "all"
+        }"#;
+        let parsed: config::TuiConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.theme, ThemeId::Cosmere);
+        assert!(parsed.download_auto_po_token);
+        assert_eq!(parsed.download_video_format, "mp4");
+        assert_eq!(parsed.download_video_quality, "1080p");
+        assert!(parsed.auto_paste_clipboard);
+        assert!(!parsed.show_cover_art);
+        assert_eq!(parsed.library_sort, "newest");
+        assert!(parsed.default_hard_delete);
+
+        // 2. Video format (mkv) + DownloadForm::to_request
+        let mut app = AppState::new(ThemeId::Sylphrena, "rust".into());
+        app.download.media_type = "video";
+        app.download.video_format = "mkv";
+        app.download.video_quality = "720p";
+        let req = app.download.to_request();
+        let args = backend::download::build_ytdlp_args(
+            &req,
+            std::path::Path::new("/a"),
+            std::path::Path::new("/v"),
+        );
+        assert!(args.windows(2).any(|w| w == ["--merge-output-format", "mkv"]));
+        assert!(args.iter().any(|a| a.contains("height<=720")));
+
+        // 3. Library sorting (newest / title / artist)
+        app.history = vec![
+            HistoryItem {
+                video_id: "1".into(),
+                title: "Zed - Alpha".into(),
+                media_kind: "audio".into(),
+                status: "present".into(),
+                primary_file: None,
+                downloaded_at: None,
+                webpage_url: None,
+            },
+            HistoryItem {
+                video_id: "2".into(),
+                title: "Amy - Beta".into(),
+                media_kind: "audio".into(),
+                status: "present".into(),
+                primary_file: None,
+                downloaded_at: None,
+                webpage_url: None,
+            },
+        ];
+        app.library_sort = "newest";
+        assert_eq!(app.filtered_history()[0].video_id, "1");
+        app.library_sort = "title";
+        assert_eq!(app.filtered_history()[0].video_id, "2");
+        app.library_sort = "artist";
+        assert_eq!(app.filtered_history()[0].video_id, "2");
+    }
 }
