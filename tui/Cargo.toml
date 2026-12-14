@@ -1,6 +1,6 @@
 [package]
 name = "pyytdl-tui"
-version = "0.2.0"
+version = "0.2.5"
 edition = "2021"
 default-run = "pyytdl-tui"
 description = "Fast Ratatui TUI dashboard and ruytdl Rust CLI for pyytdl"
