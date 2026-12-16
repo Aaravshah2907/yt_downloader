@@ -102,6 +102,9 @@ success "Version bumped to $NEW_VERSION"
 
 # ── Stage 3: Stable Release Verification ────────────────────────────────────────
 
+info "Cleaning tui/target to remove stale build artifacts ..."
+rm -rf tui/target
+
 info "Running Rust test suite ..."
 (cd tui && cargo test -q)
 success "All Rust tests passed"

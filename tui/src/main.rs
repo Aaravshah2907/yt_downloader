@@ -3086,4 +3086,191 @@ mod tests {
         assert!(!state.status.lock().await.active);
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn lrc_sponsorblock_adjustment_stays_within_final_duration() {
+        let lrc = "[00:02.00] Intro\n[00:15.00] Verse 1\n[00:45.00] Chorus\n[01:10.00] Outro\n";
+        // Segment [0.0, 10.0] and [60.0, 75.0] removed from 75.0s -> final 50.0s
+        let (adj, overflow) = backend::download::adjust_lrc_for_removed_segments(
+            lrc,
+            &[(0.0, 10.0), (60.0, 75.0)],
+            75.0,
+            50.0,
+        );
+        assert!(overflow < 0.01, "unexpected overflow: {overflow}");
+        assert!(adj.contains("[00:00.00] Intro"), "{adj}");
+        assert!(adj.contains("[00:05.00] Verse 1"), "{adj}");
+        assert!(adj.contains("[00:35.00] Chorus"), "{adj}");
+        assert!(adj.contains("[00:50.00] Outro"), "{adj}");
+        let max_t = backend::download::max_lrc_timestamp(&adj).unwrap();
+        assert!(max_t <= 50.01, "max_t={max_t}");
+    }
+
+    #[tokio::test]
+    async fn concurrent_record_downloaded_entry_is_atomic() {
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_concurrent_rec_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let archive = Arc::new(base.join("download_history.json"));
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let a = archive.clone();
+            let f = base.join(format!("track_{i}.opus"));
+            std::fs::write(&f, b"opus").unwrap();
+            handles.push(tokio::task::spawn_blocking(move || {
+                backend::download::record_downloaded_entry(
+                    &a,
+                    &format!("vid_{i}"),
+                    &format!("Track {i}"),
+                    &format!("https://youtu.be/vid_{i}"),
+                    &f.display().to_string(),
+                    "audio",
+                )
+                .unwrap();
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&*archive).unwrap()).unwrap();
+        assert_eq!(doc["entries"].as_object().unwrap().len(), 8);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn web_api_routes_work_on_isolated_backend() {
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_web_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let track = base.join("song.opus");
+        std::fs::write(&track, b"opus").unwrap();
+        let archive = base.join("download_history.json");
+        std::fs::write(
+            &archive,
+            serde_json::json!({
+                "schema_version": 2,
+                "entries": {
+                    "w1": {
+                        "title": "Web Song",
+                        "media_kind": "audio",
+                        "primary_file": track.display().to_string()
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let nb = backend::native::NativeRustBackend {
+            audio_dir: base.clone(),
+            video_dir: base.clone(),
+            archive_json: archive,
+            deleted_json: base.join("deleted_history.json"),
+            lyrics_dir: base.join("lyrics"),
+            mpd_playlist_dir: base.join("playlists"),
+            jobs: backend::download::NativeJobState::default(),
+            logger: Arc::new(backend::logger::TuiLogger::in_dir(base.join("logs"))),
+        };
+
+        let (st, ct, html) = backend::web::dispatch_request(&nb, "GET", "/", serde_json::json!({})).await;
+        assert_eq!(st, "200 OK");
+        assert!(ct.contains("text/html"));
+        assert!(html.contains("ruytdl"));
+
+        let (st_h, _, body_h) = backend::web::dispatch_request(&nb, "GET", "/api/history", serde_json::json!({})).await;
+        assert_eq!(st_h, "200 OK");
+        assert!(body_h.contains("Web Song"));
+
+        for route in ["/api/deleted", "/api/doctor", "/api/status", "/api/task-history", "/api/backups"] {
+            let (s, _, _) = backend::web::dispatch_request(&nb, "GET", route, serde_json::json!({})).await;
+            assert_eq!(s, "200 OK", "route {route}");
+        }
+
+        let (st_dl, _, _) = backend::web::dispatch_request(
+            &nb,
+            "POST",
+            "/api/download",
+            serde_json::json!({ "url": "https://youtu.be/abc", "dry_run": true }),
+        )
+        .await;
+        assert_eq!(st_dl, "200 OK");
+
+        let (st_m, _, body_m) = backend::web::dispatch_request(
+            &nb,
+            "POST",
+            "/api/maintenance",
+            serde_json::json!({ "operation": "prune", "dry_run": true }),
+        )
+        .await;
+        assert_eq!(st_m, "200 OK");
+        assert!(body_m.contains("dry-run") || body_m.contains("Prune") || body_m.contains("0"));
+
+        let (st_del, _, body_del) = backend::web::dispatch_request(
+            &nb,
+            "POST",
+            "/api/delete",
+            serde_json::json!({ "video_id": "w1", "delete_files": false }),
+        )
+        .await;
+        assert_eq!(st_del, "200 OK");
+        assert!(body_del.contains("Removed w1"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tui_renders_all_tabs_sizes_modals_and_mouse_hitboxes() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let mut app = AppState::new(ThemeId::Cosmere, "rust (standalone)".into());
+        for (w, h) in [(80u16, 24u16), (120u16, 40u16)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            for tab in [Tab::Download, Tab::Library, Tab::Maintenance, Tab::Doctor, Tab::About] {
+                app.tab = tab;
+                terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+            }
+        }
+
+        // Modals
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let modals = vec![
+            Modal::Help,
+            Modal::ThemePicker { selected: 0 },
+            Modal::DuplicateWarning { url: "https://youtu.be/x".into(), title: "Dup".into(), path: "/tmp/x.opus".into() },
+            Modal::PlaylistChoice { url: "https://youtu.be/x".into(), start_immediately: false },
+            Modal::ConfirmDelete { video_ids: vec!["x".into()], title: "Song".into(), delete_files: true },
+            Modal::ConfirmRestore { backup_path: "/tmp/b.bak".into(), backup_name: "b.bak".into(), target_path: "/tmp/b.opus".into() },
+            Modal::TextInput { title: "Move".into(), action: TextInputAction::MoveEntry { video_ids: vec!["x".into()] }, input: "/tmp/".into() },
+        ];
+        for m in modals {
+            app.modal = Some(m);
+            terminal.draw(|f| ui::render(f, &mut app)).unwrap();
+        }
+        app.modal = None;
+
+        // Mouse tab clicks & scroll bounds
+        for (col, expected) in [(5, Tab::Download), (20, Tab::Library), (35, Tab::Maintenance), (55, Tab::Doctor), (75, Tab::About)] {
+            handle_mouse(&mut app, MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: col, row: 1, modifiers: KeyModifiers::NONE }, 100);
+            assert_eq!(app.tab, expected);
+        }
+        app.tab = Tab::Download;
+        handle_mouse(&mut app, MouseEvent { kind: MouseEventKind::ScrollDown, column: 10, row: 10, modifiers: KeyModifiers::NONE }, 100);
+        assert!(app.download_scroll > 0);
+        handle_mouse(&mut app, MouseEvent { kind: MouseEventKind::ScrollUp, column: 10, row: 10, modifiers: KeyModifiers::NONE }, 100);
+        assert_eq!(app.download_scroll, 0);
+    }
 }

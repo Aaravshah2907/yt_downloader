@@ -1457,12 +1457,7 @@ pub fn find_history_duplicate(
     Some((vid, title, pf))
 }
 
-/// Given total `duration` and SponsorBlock `[start, end]` skip segments, compute merged
-/// non-overlapping `[keep_start, keep_end]` intervals to retain.
-pub fn compute_keep_ranges(duration: f64, segments: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    if duration <= 0.05 {
-        return Vec::new();
-    }
+fn merge_skip_segments(duration: f64, segments: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let mut clamped: Vec<(f64, f64)> = segments
         .iter()
         .map(|&(s, e)| (s.clamp(0.0, duration), e.clamp(0.0, duration)))
@@ -1480,7 +1475,16 @@ pub fn compute_keep_ranges(duration: f64, segments: &[(f64, f64)]) -> Vec<(f64, 
         }
         merged.push((s, e));
     }
+    merged
+}
 
+/// Given total `duration` and SponsorBlock `[start, end]` skip segments, compute merged
+/// non-overlapping `[keep_start, keep_end]` intervals to retain.
+pub fn compute_keep_ranges(duration: f64, segments: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if duration <= 0.05 {
+        return Vec::new();
+    }
+    let merged = merge_skip_segments(duration, segments);
     let mut keep = Vec::new();
     let mut cursor = 0.0f64;
     for (s, e) in merged {
@@ -1495,12 +1499,142 @@ pub fn compute_keep_ranges(duration: f64, segments: &[(f64, f64)]) -> Vec<(f64, 
     keep
 }
 
+pub fn parse_lrc_timestamp(inner: &str) -> Option<f64> {
+    let (m_str, s_str) = inner.trim().split_once(':')?;
+    let mins: f64 = m_str.parse().ok()?;
+    let secs: f64 = s_str.parse().ok()?;
+    if mins < 0.0 || secs < 0.0 || secs >= 60.0 {
+        return None;
+    }
+    Some(mins * 60.0 + secs)
+}
+
+pub fn format_lrc_timestamp(secs: f64) -> String {
+    let clamped = secs.max(0.0);
+    let total_cs = (clamped * 100.0).round() as u64;
+    let mins = total_cs / 6000;
+    let rem_cs = total_cs % 6000;
+    let whole_s = rem_cs / 100;
+    let cs = rem_cs % 100;
+    format!("[{mins:02}:{whole_s:02}.{cs:02}]")
+}
+
+pub fn max_lrc_timestamp(lrc: &str) -> Option<f64> {
+    let mut max_t: Option<f64> = None;
+    for line in lrc.lines() {
+        let mut rest = line;
+        while let Some(start) = rest.find('[') {
+            let after = &rest[start + 1..];
+            if let Some(end) = after.find(']') {
+                if let Some(t) = parse_lrc_timestamp(&after[..end]) {
+                    max_t = Some(max_t.map_or(t, |m| m.max(t)));
+                }
+                rest = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+    }
+    max_t
+}
+
+/// Shift `.lrc` timestamps for removed SponsorBlock segments and clamp within `[0, final_duration]`.
+/// Returns `(adjusted_lrc, unshifted_overflow_secs)` where `unshifted_overflow_secs` is how far
+/// the latest shifted lyric timestamp exceeded `final_duration` before clamping.
+pub fn adjust_lrc_for_removed_segments(
+    lrc: &str,
+    segments: &[(f64, f64)],
+    original_duration: f64,
+    final_duration: f64,
+) -> (String, f64) {
+    let merged = merge_skip_segments(original_duration, segments);
+    let mut max_overflow = 0.0f64;
+    let mut out_lines = Vec::new();
+
+    for line in lrc.lines() {
+        let mut rebuilt = String::with_capacity(line.len());
+        let mut rest = line;
+        while let Some(start) = rest.find('[') {
+            rebuilt.push_str(&rest[..start]);
+            let after = &rest[start + 1..];
+            if let Some(end) = after.find(']') {
+                let inner = &after[..end];
+                if let Some(t) = parse_lrc_timestamp(inner) {
+                    let removed_before: f64 = merged
+                        .iter()
+                        .filter(|&&(s, _)| s < t)
+                        .map(|&(s, e)| t.min(e) - s)
+                        .sum();
+                    let shifted = (t - removed_before).max(0.0);
+                    if shifted > final_duration {
+                        max_overflow = max_overflow.max(shifted - final_duration);
+                    }
+                    rebuilt.push_str(&format_lrc_timestamp(shifted.min(final_duration)));
+                } else {
+                    rebuilt.push('[');
+                    rebuilt.push_str(inner);
+                    rebuilt.push(']');
+                }
+                rest = &after[end + 1..];
+            } else {
+                rebuilt.push('[');
+                rebuilt.push_str(after);
+                rest = "";
+                break;
+            }
+        }
+        rebuilt.push_str(rest);
+        out_lines.push(rebuilt);
+    }
+
+    let mut body = out_lines.join("\n");
+    if lrc.ends_with('\n') {
+        body.push('\n');
+    }
+    (body, max_overflow)
+}
+
+fn find_matching_lrc(media_path: &Path, lyrics_dir: Option<&Path>) -> Option<PathBuf> {
+    let sidecar = media_path.with_extension("lrc");
+    if sidecar.is_file() {
+        return Some(sidecar);
+    }
+    if let (Some(ldir), Some(stem)) = (lyrics_dir, media_path.file_stem()) {
+        let candidate = ldir.join(format!("{}.lrc", stem.to_string_lossy()));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 pub async fn strip_sponsorblock_from_file(
     archive_json: &Path,
     target_id: Option<&str>,
     target_url: Option<&str>,
     target_path: Option<&str>,
     dry_run: bool,
+) -> Result<String> {
+    strip_sponsorblock_from_file_ex(
+        archive_json,
+        target_id,
+        target_url,
+        target_path,
+        None,
+        dry_run,
+        false,
+    )
+    .await
+}
+
+pub async fn strip_sponsorblock_from_file_ex(
+    archive_json: &Path,
+    target_id: Option<&str>,
+    target_url: Option<&str>,
+    target_path: Option<&str>,
+    lyrics_dir: Option<&Path>,
+    dry_run: bool,
+    force: bool,
 ) -> Result<String> {
     let vid = resolve_entry_id(archive_json, target_id, target_url, target_path)?;
     let media_path = if let Some(p) = target_path.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1584,10 +1718,34 @@ pub async fn strip_sponsorblock_from_file(
     if keep_ranges.is_empty() {
         return Err(anyhow!("SponsorBlock segments cover entire file; aborting"));
     }
-    let removed_secs: f64 = duration - keep_ranges.iter().map(|(s, e)| e - s).sum::<f64>();
+    let final_duration: f64 = keep_ranges.iter().map(|(s, e)| e - s).sum();
+    let removed_secs: f64 = duration - final_duration;
+
+    let lrc_update = if let Some(lrc_path) = find_matching_lrc(&media_path, lyrics_dir) {
+        if let Ok(raw_lrc) = fs::read_to_string(&lrc_path) {
+            let (adjusted, overflow) =
+                adjust_lrc_for_removed_segments(&raw_lrc, &segments, duration, final_duration);
+            if !force && overflow > 5.0 {
+                return Ok(format!(
+                    "Skipped {vid}: SponsorBlock cut ({final_duration:.1}s) would truncate .lrc lyrics by {overflow:.1}s (pass --force to override)."
+                ));
+            }
+            Some((lrc_path, adjusted))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     if dry_run {
+        let lrc_note = if lrc_update.is_some() {
+            " + sync .lrc timestamps"
+        } else {
+            ""
+        };
         return Ok(format!(
-            "[dry-run] Would strip {} SponsorBlock segment(s) ({removed_secs:.1}s removed) from {} (backup in .pyytdl_backups).",
+            "[dry-run] Would strip {} SponsorBlock segment(s) ({removed_secs:.1}s removed, final {final_duration:.1}s{lrc_note}) from {} (backup in .pyytdl_backups).",
             segments.len(),
             media_path.display()
         ));
@@ -1651,8 +1809,12 @@ pub async fn strip_sponsorblock_from_file(
         if let Some(art) = cover_art {
             let _ = embed_cover_art_bytes(&media_path, art);
         }
+        if let Some((lrc_path, adjusted_lrc)) = lrc_update {
+            let _ = create_timestamped_backup(&lrc_path, Some("strip-sponsorblock"));
+            let _ = fs::write(&lrc_path, adjusted_lrc);
+        }
         Ok(format!(
-            "Stripped {} SponsorBlock segment(s) ({removed_secs:.1}s removed) from {} (backup in .pyytdl_backups).",
+            "Stripped {} SponsorBlock segment(s) ({removed_secs:.1}s removed, final {final_duration:.1}s) from {} (backup in .pyytdl_backups).",
             segments.len(),
             media_path.display()
         ))
@@ -1661,4 +1823,67 @@ pub async fn strip_sponsorblock_from_file(
 
     let _ = fs::remove_dir_all(&tmp_dir);
     res
+}
+
+pub async fn strip_sponsorblock_all(
+    archive_json: &Path,
+    lyrics_dir: Option<&Path>,
+    dry_run: bool,
+    force: bool,
+) -> Result<String> {
+    if !archive_json.is_file() {
+        return Ok(format!("Archive not found: {}", archive_json.display()));
+    }
+    let raw = fs::read_to_string(archive_json)?;
+    let doc: Value = serde_json::from_str(&raw)?;
+    let Some(entries) = doc.get("entries").and_then(|v| v.as_object()) else {
+        return Ok("No entries found in download_history.json.".to_string());
+    };
+
+    let targets: Vec<(String, String)> = entries
+        .iter()
+        .filter_map(|(vid, entry)| {
+            let pf = entry.get("primary_file")?.as_str()?.trim();
+            if pf.is_empty() || !Path::new(pf).is_file() {
+                return None;
+            }
+            Some((vid.clone(), pf.to_string()))
+        })
+        .collect();
+
+    let total = targets.len();
+    let (mut changed, mut clean, mut skipped, mut errors) = (0usize, 0usize, 0usize, 0usize);
+    for (vid, pf) in targets {
+        match strip_sponsorblock_from_file_ex(
+            archive_json,
+            Some(&vid),
+            None,
+            Some(&pf),
+            lyrics_dir,
+            dry_run,
+            force,
+        )
+        .await
+        {
+            Ok(msg) => {
+                if msg.starts_with("No SponsorBlock segments") {
+                    clean += 1;
+                } else if msg.starts_with("Skipped ") {
+                    skipped += 1;
+                    println!("{msg}");
+                } else {
+                    changed += 1;
+                    println!("{msg}");
+                }
+            }
+            Err(e) => {
+                errors += 1;
+                eprintln!("SponsorBlock error ({vid}): {e}");
+            }
+        }
+    }
+
+    Ok(format!(
+        "SponsorBlock scan complete ({total} tracked): stripped/would-strip={changed}, no-segments={clean}, skipped-lrc={skipped}, errors={errors}."
+    ))
 }

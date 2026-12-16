@@ -102,6 +102,8 @@ struct Cli {
     #[arg(long)]
     strip_sponsorblock: bool,
     #[arg(long)]
+    strip_sponsorblock_all: bool,
+    #[arg(long)]
     repair_history: bool,
     #[arg(long)]
     sync_lyrics: bool,
@@ -375,12 +377,28 @@ async fn main() -> Result<()> {
     if cli.strip_sponsorblock {
         println!(
             "{}",
-            download::strip_sponsorblock_from_file(
+            download::strip_sponsorblock_from_file_ex(
                 &native.archive_json,
                 cli.target_id.as_deref(),
                 cli.target_url.as_deref(),
                 cli.target_path.as_deref(),
+                Some(&native.lyrics_dir),
                 eff_dry_run,
+                cli.force,
+            )
+            .await?
+        );
+        return Ok(());
+    }
+
+    if cli.strip_sponsorblock_all {
+        println!(
+            "{}",
+            download::strip_sponsorblock_all(
+                &native.archive_json,
+                Some(&native.lyrics_dir),
+                eff_dry_run,
+                cli.force,
             )
             .await?
         );
@@ -732,6 +750,9 @@ mod tests {
         let c17 = Cli::try_parse_from(["ruytdl", "--strip-sponsorblock", "--id", "v3", "--dry-run"]).unwrap();
         assert!(c17.strip_sponsorblock && c17.dry_run);
         assert_eq!(c17.target_id.as_deref(), Some("v3"));
+
+        let c18 = Cli::try_parse_from(["ruytdl", "--strip-sponsorblock-all", "--dry-run", "--force"]).unwrap();
+        assert!(c18.strip_sponsorblock_all && c18.dry_run && c18.force);
     }
 
     #[test]
