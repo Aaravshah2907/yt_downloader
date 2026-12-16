@@ -3272,5 +3272,13 @@ mod tests {
         assert!(app.download_scroll > 0);
         handle_mouse(&mut app, MouseEvent { kind: MouseEventKind::ScrollUp, column: 10, row: 10, modifiers: KeyModifiers::NONE }, 100);
         assert_eq!(app.download_scroll, 0);
+
+        // All 20 themes resolve cleanly by name and build valid palettes
+        assert_eq!(ThemeId::ALL.len(), 20);
+        for &id in ThemeId::ALL {
+            let t = theme::Theme::from_id(id);
+            assert_eq!(t.id, id);
+            assert!(ThemeId::from_name(id.label()).is_some() || ThemeId::from_name(&format!("{id:?}")).is_some());
+        }
     }
 }

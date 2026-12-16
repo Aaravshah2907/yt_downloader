@@ -13,6 +13,7 @@ class Ruytdl < Formula
     system "cargo", "install", *std_cargo_args(path: "tui")
     bin.install_symlink bin/"pyytdl-tui" => "ruytdl-tui"
     pkgshare.install "edit_metadata.sh" if File.exist?("edit_metadata.sh")
+    pkgshare.install "scripts/strip_sponsorblock_all.sh" if File.exist?("scripts/strip_sponsorblock_all.sh")
     generate_completions_from_executable(bin/"ruytdl", "--completions")
   end
 

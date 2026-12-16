@@ -214,14 +214,26 @@ async fn main() -> Result<()> {
     }
 
     if cli.edit_metadata {
-        let sh = find_repo_file("edit_metadata.sh")
-            .ok_or_else(|| anyhow!("Could not locate edit_metadata.sh"))?;
+        let mut temp_script: Option<PathBuf> = None;
+        let sh = match find_repo_file("edit_metadata.sh") {
+            Some(p) => p,
+            None => {
+                let tmp = std::env::temp_dir().join(format!("ruytdl_edit_metadata_{}.sh", std::process::id()));
+                fs::write(&tmp, include_str!("../../../edit_metadata.sh"))?;
+                temp_script = Some(tmp.clone());
+                tmp
+            }
+        };
         let mut cmd = Command::new("bash");
-        cmd.arg(sh);
+        cmd.arg(&sh);
         if cli.dry_run {
             cmd.arg("--dry-run");
         }
-        std::process::exit(cmd.status()?.code().unwrap_or(1));
+        let status = cmd.status()?;
+        if let Some(tmp) = temp_script {
+            let _ = fs::remove_file(tmp);
+        }
+        std::process::exit(status.code().unwrap_or(1));
     }
 
     if cli.review_metadata {
