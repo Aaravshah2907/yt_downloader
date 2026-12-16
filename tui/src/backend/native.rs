@@ -436,37 +436,41 @@ impl BackendClient for NativeRustBackend {
                     .and_then(|v| v.as_array())
                     .cloned()
                     .unwrap_or_default();
-                let count = urls.len();
-                for item in urls {
-                    if let Some(u) = item.as_str() {
-                        let req = DownloadRequest {
-                            url: u.to_string(),
-                            media_type: "audio".to_string(),
-                            playlist: false,
-                            channel: false,
-                            codec: "opus".to_string(),
-                            quality: "320k".to_string(),
-                            compact: true,
-                            output_dir: None,
-                            po_token: None,
-                            auto_po_token: false,
-                            no_musicbrainz: false,
-                            no_alerts: false,
-                            sponsorblock: false,
-                            dry_run,
-                        };
-                        download::run_download_job(
-                            req,
-                            self.audio_dir.clone(),
-                            self.video_dir.clone(),
-                            self.archive_json.clone(),
-                            self.jobs.clone(),
-                            self.logger.clone(),
-                        )
-                        .await;
-                    }
-                }
-                Ok(format!("Native batch processed {count} URL(s)."))
+                let requests: Vec<DownloadRequest> = urls
+                    .into_iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .map(|u| DownloadRequest {
+                        url: u,
+                        media_type: "audio".to_string(),
+                        playlist: false,
+                        channel: false,
+                        codec: "opus".to_string(),
+                        quality: "320k".to_string(),
+                        compact: true,
+                        output_dir: None,
+                        po_token: None,
+                        auto_po_token: false,
+                        no_musicbrainz: false,
+                        no_alerts: false,
+                        sponsorblock: false,
+                        dry_run,
+                    })
+                    .collect();
+                let concurrency = download::configured_concurrency();
+                let (ok_count, total) = download::run_download_pool(
+                    requests,
+                    self.audio_dir.clone(),
+                    self.video_dir.clone(),
+                    self.archive_json.clone(),
+                    false,
+                    self.jobs.clone(),
+                    self.logger.clone(),
+                    concurrency,
+                )
+                .await;
+                Ok(format!(
+                    "Native batch processed {ok_count}/{total} URL(s) (concurrency={concurrency})."
+                ))
             }
             other => Err(anyhow!("Unsupported maintenance operation: '{other}'")),
         }

@@ -4,21 +4,9 @@
 
 ## Up Next (Recommended Order)
 
-1. **3.2 Concurrent download worker pool** `[P2 · ~30m]`
-2. **2.2 Existing-file `--strip-sponsorblock`** `[P4 · ~1h]`
-3. **6.2–6.5 Remaining Rust & Web GUI tests**
+1. **6.2–6.5 Remaining Rust & Web GUI tests**
 
 ---
-
-## Milestone 2: SponsorBlock Integration
-
-- [ ] **2.2 Existing-file `--strip-sponsorblock`** `[P4 · ~1h]`
-  - Add `ruytdl --strip-sponsorblock --id <id> | --path <file> [--dry-run]` to query the SponsorBlock API and cut/concat non-music segments via `ffmpeg` (retaining `.strip-sponsorblock.bak.` in `.pyytdl_backups`).
-
-## Milestone 3: Concurrent Queue
-
-- [ ] **3.2 Concurrent download worker pool** `[P2 · ~30m]`
-  - Add `YT_CONCURRENT_JOBS` config + bounded parallel downloads (`tokio::sync::Semaphore`) for `--batch-file`, `--redownload-all`, and TUI batch downloads.
 
 ## Milestone 6: Remaining Rust Test Coverage
 

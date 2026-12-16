@@ -282,6 +282,7 @@ async fn run_app(
                         app.env_backup_keep.clone(),
                         app.env_no_alerts,
                         app.env_auto_sync_lyrics,
+                        app.env_concurrent_jobs.clone(),
                     );
                     handle_key(&mut app, key, &backend, &tx);
                     if let Some(target) = app.pending_yazi_pick.take() {
@@ -341,6 +342,7 @@ async fn run_app(
                         app.env_backup_keep.clone(),
                         app.env_no_alerts,
                         app.env_auto_sync_lyrics,
+                        app.env_concurrent_jobs.clone(),
                     );
                     let paths_changed = app.env_paths != before_env;
                     if paths_changed
@@ -2360,7 +2362,7 @@ mod tests {
         assert!(!app.maintenance_dry_run);
 
         // Every CONFIG_FIELDS entry is readable and non-panicking
-        assert_eq!(config::CONFIG_FIELDS.len(), 32);
+        assert_eq!(config::CONFIG_FIELDS.len(), 33);
         for field in config::CONFIG_FIELDS {
             let _ = (field.get)(&app);
         }
@@ -3027,5 +3029,61 @@ mod tests {
         assert_eq!(app.filtered_history()[0].video_id, "2");
         app.library_sort = "artist";
         assert_eq!(app.filtered_history()[0].video_id, "2");
+    }
+
+    #[tokio::test]
+    async fn concurrent_pool_and_sponsorblock_keep_ranges_work() {
+        // 1. compute_keep_ranges merges overlapping segments and drops tiny slivers
+        let keep = backend::download::compute_keep_ranges(
+            100.0,
+            &[(0.0, 5.0), (20.0, 30.0), (28.0, 35.0), (95.0, 100.0)],
+        );
+        assert_eq!(keep, vec![(5.0, 20.0), (35.0, 95.0)]);
+        assert!(backend::download::compute_keep_ranges(10.0, &[(0.0, 10.0)]).is_empty());
+
+        // 2. run_download_pool processes dry-run batch concurrently
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_pool_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let reqs: Vec<DownloadRequest> = (0..4)
+            .map(|i| DownloadRequest {
+                url: format!("https://youtu.be/vid{i}"),
+                media_type: "audio".into(),
+                playlist: false,
+                channel: false,
+                codec: "opus".into(),
+                quality: "320k".into(),
+                compact: true,
+                output_dir: None,
+                po_token: None,
+                auto_po_token: false,
+                no_musicbrainz: false,
+                no_alerts: true,
+                sponsorblock: false,
+                dry_run: true,
+            })
+            .collect();
+        let state = backend::download::NativeJobState::default();
+        let logger = Arc::new(backend::logger::TuiLogger::in_dir(base.join("logs")));
+        let (ok, total) = backend::download::run_download_pool(
+            reqs,
+            base.clone(),
+            base.clone(),
+            base.join("download_history.json"),
+            false,
+            state.clone(),
+            logger,
+            3,
+        )
+        .await;
+        assert_eq!((ok, total), (4, 4));
+        assert!(!state.status.lock().await.active);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

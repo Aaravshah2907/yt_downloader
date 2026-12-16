@@ -11,7 +11,7 @@ use serde_json::json;
 use pyytdl_tui::backend::backup::clean_backups;
 use pyytdl_tui::backend::download::{
     self, backfill_covers, delete_entry, download_subtitles, preview_info, redownload_all,
-    refresh_artwork, resolve_entry_id, run_download_job, NativeJobState,
+    refresh_artwork, resolve_entry_id, NativeJobState,
 };
 use pyytdl_tui::backend::logger::TuiLogger;
 use pyytdl_tui::backend::media::{optimize_library, sync_lyrics};
@@ -99,6 +99,8 @@ struct Cli {
     download_subs: bool,
     #[arg(long)]
     optimize_library: bool,
+    #[arg(long)]
+    strip_sponsorblock: bool,
     #[arg(long)]
     repair_history: bool,
     #[arg(long)]
@@ -370,6 +372,21 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    if cli.strip_sponsorblock {
+        println!(
+            "{}",
+            download::strip_sponsorblock_from_file(
+                &native.archive_json,
+                cli.target_id.as_deref(),
+                cli.target_url.as_deref(),
+                cli.target_path.as_deref(),
+                eff_dry_run,
+            )
+            .await?
+        );
+        return Ok(());
+    }
+
     if cli.optimize_library {
         println!(
             "{}",
@@ -564,6 +581,7 @@ async fn main() -> Result<()> {
         return Err(anyhow!("Provide a URL, --batch-file, or a subcommand (try --help)."));
     };
 
+    let mut requests = Vec::new();
     for u in urls {
         if !cli.force && !cli.playlist && !cli.channel {
             if let Some((vid, title, pf)) = download::find_history_duplicate(&native.archive_json, &u) {
@@ -576,7 +594,7 @@ async fn main() -> Result<()> {
                 continue;
             }
         }
-        let req = DownloadRequest {
+        requests.push(DownloadRequest {
             url: u,
             media_type: media_type.to_string(),
             playlist: cli.playlist,
@@ -591,23 +609,33 @@ async fn main() -> Result<()> {
             no_alerts: cli.no_alerts || cli.quiet || prefs.no_alerts,
             sponsorblock: cli.sponsorblock || prefs.sponsorblock,
             dry_run: eff_dry_run,
-        };
-        let state = NativeJobState::default();
-        run_download_job(
-            req,
-            native.audio_dir.clone(),
-            native.video_dir.clone(),
-            native.archive_json.clone(),
-            state.clone(),
-            logger.clone(),
-        )
-        .await;
-        let st = state.status.lock().await;
-        if let Some(out) = st.output.as_deref() {
-            if !cli.quiet {
-                print!("{out}");
-            }
+        });
+    }
+
+    let state = NativeJobState::default();
+    let (ok_count, total) = download::run_download_pool(
+        requests,
+        native.audio_dir.clone(),
+        native.video_dir.clone(),
+        native.archive_json.clone(),
+        false,
+        state.clone(),
+        logger.clone(),
+        prefs.concurrent_jobs,
+    )
+    .await;
+    let st = state.status.lock().await;
+    if let Some(out) = st.output.as_deref() {
+        if !cli.quiet {
+            print!("{out}");
         }
+    }
+    if total > 0 && ok_count < total {
+        return Err(anyhow!(
+            "{} of {} download(s) failed",
+            total - ok_count,
+            total
+        ));
     }
 
     Ok(())
@@ -700,6 +728,10 @@ mod tests {
 
         let c16 = Cli::try_parse_from(["ruytdl", "--list-deleted", "--delete", "--id", "v2"]).unwrap();
         assert!(c16.list_deleted && c16.delete);
+
+        let c17 = Cli::try_parse_from(["ruytdl", "--strip-sponsorblock", "--id", "v3", "--dry-run"]).unwrap();
+        assert!(c17.strip_sponsorblock && c17.dry_run);
+        assert_eq!(c17.target_id.as_deref(), Some("v3"));
     }
 
     #[test]

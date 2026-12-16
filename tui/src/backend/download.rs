@@ -1003,12 +1003,12 @@ pub async fn redownload_all(
     }
 
     let total = targets.len();
-    let mut ok_count = 0usize;
-    for (vid, url, kind, pf) in targets {
+    let mut requests = Vec::with_capacity(total);
+    for (_vid, url, kind, pf) in targets {
         if let Some(p) = &pf {
             let _ = create_timestamped_backup(Path::new(p), Some("redownload-all"));
         }
-        let req = DownloadRequest {
+        requests.push(DownloadRequest {
             url,
             media_type: kind.clone(),
             playlist: false,
@@ -1028,28 +1028,132 @@ pub async fn redownload_all(
             no_alerts: true,
             sponsorblock: false,
             dry_run: false,
-        };
-        run_download_job_ex(
-            req,
-            audio_dir.clone(),
-            video_dir.clone(),
-            archive_json.to_path_buf(),
-            true,
-            state.clone(),
-            logger.clone(),
-        )
-        .await;
-        if state.status.lock().await.status.as_deref() == Some("complete") {
-            ok_count += 1;
-        } else {
-            logger.log_err("redownload-all", &format!("Failed redownload for {vid}"));
-        }
+        });
     }
+    let concurrency = configured_concurrency();
+    let (ok_count, _) = run_download_pool(
+        requests,
+        audio_dir,
+        video_dir,
+        archive_json.to_path_buf(),
+        true,
+        state,
+        logger,
+        concurrency,
+    )
+    .await;
 
     refresh_mpd_database();
     send_alert_notification(&format!("ruytdl Rebuilt Library: {ok_count}/{total}"), false);
     Ok(format!("Redownloaded {ok_count}/{total} tracked entry(s)."))
 }
+
+pub fn configured_concurrency() -> usize {
+    let env_path = crate::config::default_env_path();
+    crate::config::load_shared_env_key(&env_path, "YT_CONCURRENT_JOBS")
+        .trim()
+        .parse::<usize>()
+        .unwrap_or(1)
+        .clamp(1, 8)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_download_pool(
+    requests: Vec<DownloadRequest>,
+    audio_dir: PathBuf,
+    video_dir: PathBuf,
+    archive_json: PathBuf,
+    force_overwrites: bool,
+    state: NativeJobState,
+    logger: Arc<TuiLogger>,
+    concurrency: usize,
+) -> (usize, usize) {
+    let total = requests.len();
+    if total == 0 {
+        return (0, 0);
+    }
+    let workers = concurrency.clamp(1, 8);
+    if workers == 1 || total == 1 {
+        let mut ok = 0usize;
+        for req in requests {
+            run_download_job_ex(
+                req,
+                audio_dir.clone(),
+                video_dir.clone(),
+                archive_json.clone(),
+                force_overwrites,
+                state.clone(),
+                logger.clone(),
+            )
+            .await;
+            if state.status.lock().await.status.as_deref() == Some("complete") {
+                ok += 1;
+            }
+        }
+        return (ok, total);
+    }
+
+    {
+        let mut st = state.status.lock().await;
+        st.active = true;
+        st.status = Some("downloading".to_string());
+        st.title = Some(format!("Pool: {total} job(s) (x{workers})"));
+        st.percent = Some(0.0);
+        st.message = Some(format!("Running {total} download(s) with {workers} workers..."));
+        st.output = Some(String::new());
+    }
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(workers));
+    let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut handles = Vec::with_capacity(total);
+
+    for req in requests {
+        let permit = sem.clone().acquire_owned().await;
+        let a_dir = audio_dir.clone();
+        let v_dir = video_dir.clone();
+        let arch = archive_json.clone();
+        let log = logger.clone();
+        let parent_state = state.clone();
+        let done_cnt = completed.clone();
+        handles.push(tokio::spawn(async move {
+            let _permit = permit;
+            let worker_state = NativeJobState::default();
+            let url_label = req.url.clone();
+            run_download_job_ex(req, a_dir, v_dir, arch, force_overwrites, worker_state.clone(), log).await;
+            let ok = worker_state.status.lock().await.status.as_deref() == Some("complete");
+            let done = done_cnt.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let mut st = parent_state.status.lock().await;
+            st.percent = Some((done as f64 / total as f64) * 100.0);
+            st.message = Some(format!("Finished {done}/{total}: {url_label}"));
+            if let Some(buf) = st.output.as_mut() {
+                buf.push_str(&format!(
+                    "[pool {done}/{total}] {} — {url_label}\n",
+                    if ok { "OK" } else { "ERR" }
+                ));
+            }
+            ok
+        }));
+    }
+
+    let mut ok_count = 0usize;
+    for h in handles {
+        if let Ok(true) = h.await {
+            ok_count += 1;
+        }
+    }
+
+    {
+        let mut st = state.status.lock().await;
+        st.active = false;
+        st.status = Some(if ok_count == total { "complete" } else { "error" }.to_string());
+        st.percent = Some(100.0);
+        st.message = Some(format!("Pool finished: {ok_count}/{total} succeeded"));
+    }
+
+    (ok_count, total)
+}
+
+static ARCHIVE_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn record_downloaded_entry(
     archive_json: &Path,
@@ -1059,6 +1163,7 @@ pub fn record_downloaded_entry(
     filepath: &str,
     media_kind: &str,
 ) -> Result<()> {
+    let _guard = ARCHIVE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut doc: Value = if archive_json.is_file() {
         serde_json::from_str(&fs::read_to_string(archive_json)?)
             .unwrap_or_else(|_| json!({ "schema_version": 2, "entries": {} }))
@@ -1350,4 +1455,210 @@ pub fn find_history_duplicate(
         .unwrap_or(&vid)
         .to_string();
     Some((vid, title, pf))
+}
+
+/// Given total `duration` and SponsorBlock `[start, end]` skip segments, compute merged
+/// non-overlapping `[keep_start, keep_end]` intervals to retain.
+pub fn compute_keep_ranges(duration: f64, segments: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if duration <= 0.05 {
+        return Vec::new();
+    }
+    let mut clamped: Vec<(f64, f64)> = segments
+        .iter()
+        .map(|&(s, e)| (s.clamp(0.0, duration), e.clamp(0.0, duration)))
+        .filter(|(s, e)| e - s > 0.05)
+        .collect();
+    clamped.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (s, e) in clamped {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 + 0.05 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+
+    let mut keep = Vec::new();
+    let mut cursor = 0.0f64;
+    for (s, e) in merged {
+        if s - cursor > 0.05 {
+            keep.push((cursor, s));
+        }
+        cursor = cursor.max(e);
+    }
+    if duration - cursor > 0.05 {
+        keep.push((cursor, duration));
+    }
+    keep
+}
+
+pub async fn strip_sponsorblock_from_file(
+    archive_json: &Path,
+    target_id: Option<&str>,
+    target_url: Option<&str>,
+    target_path: Option<&str>,
+    dry_run: bool,
+) -> Result<String> {
+    let vid = resolve_entry_id(archive_json, target_id, target_url, target_path)?;
+    let media_path = if let Some(p) = target_path.map(str::trim).filter(|s| !s.is_empty()) {
+        PathBuf::from(p)
+    } else {
+        let raw = fs::read_to_string(archive_json)?;
+        let doc: Value = serde_json::from_str(&raw)?;
+        let pf = doc
+            .get("entries")
+            .and_then(|e| e.get(&vid))
+            .and_then(|e| e.get("primary_file"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow!("No primary_file recorded for {vid}"))?;
+        PathBuf::from(pf)
+    };
+    if !media_path.is_file() {
+        return Err(anyhow!("File does not exist: {}", media_path.display()));
+    }
+
+    let env_path = crate::config::default_env_path();
+    let cats_raw = crate::config::load_shared_env_key(&env_path, crate::config::ENV_SPONSORBLOCK_KEY);
+    let cats: Vec<String> = if cats_raw.trim().is_empty() {
+        crate::config::DEFAULT_SPONSORBLOCK_CATEGORIES
+    } else {
+        cats_raw.trim()
+    }
+    .split(',')
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty())
+    .collect();
+    let cats_json = serde_json::to_string(&cats)?;
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let resp = client
+        .get("https://sponsor.ajay.app/api/skipSegments")
+        .query(&[("videoID", vid.as_str()), ("categories", cats_json.as_str())])
+        .send()
+        .await?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(format!("No SponsorBlock segments found for {vid}."));
+    }
+    if !resp.status().is_success() {
+        return Err(anyhow!("SponsorBlock API returned {}", resp.status()));
+    }
+    let items: Vec<Value> = resp.json().await?;
+    let segments: Vec<(f64, f64)> = items
+        .iter()
+        .filter_map(|it| {
+            let arr = it.get("segment")?.as_array()?;
+            Some((arr.first()?.as_f64()?, arr.get(1)?.as_f64()?))
+        })
+        .collect();
+    if segments.is_empty() {
+        return Ok(format!("No SponsorBlock segments found for {vid}."));
+    }
+
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(&media_path)
+        .output()
+        .await?;
+    if !probe.status.success() {
+        return Err(anyhow!("ffprobe failed on {}", media_path.display()));
+    }
+    let duration: f64 = String::from_utf8_lossy(&probe.stdout)
+        .trim()
+        .parse()
+        .context("Invalid duration from ffprobe")?;
+
+    let keep_ranges = compute_keep_ranges(duration, &segments);
+    if keep_ranges.is_empty() {
+        return Err(anyhow!("SponsorBlock segments cover entire file; aborting"));
+    }
+    let removed_secs: f64 = duration - keep_ranges.iter().map(|(s, e)| e - s).sum::<f64>();
+    if dry_run {
+        return Ok(format!(
+            "[dry-run] Would strip {} SponsorBlock segment(s) ({removed_secs:.1}s removed) from {} (backup in .pyytdl_backups).",
+            segments.len(),
+            media_path.display()
+        ));
+    }
+
+    let _ = create_timestamped_backup(&media_path, Some("strip-sponsorblock"))?;
+    let cover_art = super::ops::extract_cover_art_bytes(&media_path, "audio");
+
+    let ext = media_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("opus");
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "ruytdl_sb_{}_{}",
+        std::process::id(),
+        Utc::now().timestamp_millis()
+    ));
+    fs::create_dir_all(&tmp_dir)?;
+
+    let res = async {
+        let mut list_lines = Vec::new();
+        for (i, (start, end)) in keep_ranges.iter().enumerate() {
+            let part = tmp_dir.join(format!("part_{i}.{ext}"));
+            let out = Command::new("ffmpeg")
+                .args([
+                    "-y",
+                    "-ss",
+                    &format!("{start:.3}"),
+                    "-to",
+                    &format!("{end:.3}"),
+                    "-i",
+                ])
+                .arg(&media_path)
+                .args(["-vn", "-c", "copy"])
+                .arg(&part)
+                .output()
+                .await?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                return Err(anyhow!("ffmpeg segment cut failed: {err}"));
+            }
+            list_lines.push(format!("file '{}'", part.display()));
+        }
+        let list_path = tmp_dir.join("concat.txt");
+        fs::write(&list_path, list_lines.join("\n"))?;
+        let merged = tmp_dir.join(format!("merged.{ext}"));
+        let concat_out = Command::new("ffmpeg")
+            .args(["-y", "-f", "concat", "-safe", "0", "-i"])
+            .arg(&list_path)
+            .arg("-i")
+            .arg(&media_path)
+            .args(["-map", "0", "-map_metadata", "1", "-c", "copy"])
+            .arg(&merged)
+            .output()
+            .await?;
+        if !concat_out.status.success() || !merged.is_file() {
+            let err = String::from_utf8_lossy(&concat_out.stderr);
+            return Err(anyhow!("ffmpeg concat failed: {err}"));
+        }
+        move_file_cross_fs(&merged, &media_path)?;
+        if let Some(art) = cover_art {
+            let _ = embed_cover_art_bytes(&media_path, art);
+        }
+        Ok(format!(
+            "Stripped {} SponsorBlock segment(s) ({removed_secs:.1}s removed) from {} (backup in .pyytdl_backups).",
+            segments.len(),
+            media_path.display()
+        ))
+    }
+    .await;
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+    res
 }

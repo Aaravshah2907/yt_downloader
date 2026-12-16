@@ -228,6 +228,7 @@ pub struct ResolvedPrefs {
     pub cookies_file: Option<String>,
     pub backup_keep: Option<usize>,
     pub auto_sync_lyrics: bool,
+    pub concurrent_jobs: usize,
     pub dry_run: bool,
     pub theme: ThemeId,
 }
@@ -283,6 +284,10 @@ pub fn resolve_prefs(env_path: &Path, cfg_path: &Path) -> ResolvedPrefs {
         cookies_file: env_opt("YT_COOKIES_FILE"),
         backup_keep: env_opt("YT_BACKUP_KEEP").and_then(|v| v.parse::<usize>().ok()),
         auto_sync_lyrics: env_bool("YT_AUTO_SYNC_LYRICS"),
+        concurrent_jobs: env_opt("YT_CONCURRENT_JOBS")
+            .and_then(|v| v.parse::<usize>().ok())
+            .map(|n| n.clamp(1, 8))
+            .unwrap_or(1),
         dry_run: cfg_exists && cfg.persist_download_dry_run && cfg.download_dry_run,
         theme: cfg.theme,
     }
@@ -298,6 +303,7 @@ pub fn load_shared_env_all_into_app(path: &Path, app: &mut AppState) {
     app.env_backup_keep = load_shared_env_key(path, "YT_BACKUP_KEEP");
     app.env_no_alerts = parse_bool(&load_shared_env_key(path, "YT_NO_ALERTS"));
     app.env_auto_sync_lyrics = parse_bool(&load_shared_env_key(path, "YT_AUTO_SYNC_LYRICS"));
+    app.env_concurrent_jobs = load_shared_env_key(path, "YT_CONCURRENT_JOBS");
 }
 
 pub fn save_shared_env_from_app(path: &Path, app: &AppState) {
@@ -321,6 +327,7 @@ pub fn save_shared_env_from_app(path: &Path, app: &AppState) {
             ("YT_BACKUP_KEEP", app.env_backup_keep.as_str()),
             ("YT_NO_ALERTS", no_alerts.as_str()),
             ("YT_AUTO_SYNC_LYRICS", auto_lyrics.as_str()),
+            ("YT_CONCURRENT_JOBS", app.env_concurrent_jobs.as_str()),
         ],
     );
 }
@@ -752,6 +759,14 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         kind: ConfigKind::Bool,
         get: |a| bstr(a.env_auto_sync_lyrics),
         set: |a, v| a.env_auto_sync_lyrics = parse_bool(&v),
+    },
+    ConfigField {
+        section: "Behavior",
+        label: "YT_CONCURRENT_JOBS",
+        source: "env",
+        kind: ConfigKind::Cycle(&["", "1", "2", "3", "4"]),
+        get: |a| a.env_concurrent_jobs.clone(),
+        set: |a, v| a.env_concurrent_jobs = v,
     },
     ConfigField {
         section: "Behavior",
