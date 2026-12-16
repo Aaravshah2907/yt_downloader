@@ -16,7 +16,7 @@ use pyytdl_tui::backend::download::{
 use pyytdl_tui::backend::logger::TuiLogger;
 use pyytdl_tui::backend::media::{optimize_library, sync_lyrics};
 use pyytdl_tui::backend::native::NativeRustBackend;
-use pyytdl_tui::backend::ops::{backfill_tags, prune_history, repair_history, track_untracked};
+use pyytdl_tui::backend::ops::{self, backfill_tags, prune_history, repair_history, track_untracked};
 use pyytdl_tui::backend::review::review_metadata;
 use pyytdl_tui::backend::web::serve_web_ui;
 use pyytdl_tui::backend::{DownloadRequest, RedownloadRequest};
@@ -103,6 +103,14 @@ struct Cli {
     strip_sponsorblock: bool,
     #[arg(long)]
     strip_sponsorblock_all: bool,
+    #[arg(long)]
+    generate_playlists: bool,
+    #[arg(long)]
+    stats: bool,
+    #[arg(long)]
+    export: Option<String>,
+    #[arg(long)]
+    normalize_loudness: bool,
     #[arg(long)]
     repair_history: bool,
     #[arg(long)]
@@ -214,6 +222,17 @@ async fn main() -> Result<()> {
     }
 
     if cli.edit_metadata {
+        #[cfg(windows)]
+        {
+            let has_bash = std::env::var_os("PATH").is_some_and(|pv| {
+                std::env::split_paths(&pv).any(|d| d.join("bash.exe").is_file() || d.join("bash").is_file())
+            });
+            if !has_bash {
+                return Err(anyhow!(
+                    "Interactive shell script requires Git Bash/WSL on Windows. Use `ruytdl --review-metadata` or `ruytdl-tui` ([e] Edit Tags) instead."
+                ));
+            }
+        }
         let mut temp_script: Option<PathBuf> = None;
         let sh = match find_repo_file("edit_metadata.sh") {
             Some(p) => p,
@@ -411,6 +430,53 @@ async fn main() -> Result<()> {
                 Some(&native.lyrics_dir),
                 eff_dry_run,
                 cli.force,
+            )
+            .await?
+        );
+        return Ok(());
+    }
+
+    if cli.generate_playlists {
+        println!(
+            "{}",
+            ops::generate_playlists(
+                &native.archive_json,
+                &native.audio_dir,
+                &native.mpd_playlist_dir,
+                eff_dry_run,
+            )?
+        );
+        return Ok(());
+    }
+
+    if cli.stats {
+        let st = ops::compute_library_stats(&native.archive_json)?;
+        if cli.as_json {
+            println!("{}", serde_json::to_string_pretty(&st)?);
+        } else {
+            let mb = st.total_media_bytes as f64 / (1024.0 * 1024.0);
+            println!(
+                "Library Stats:\n  Entries: {} ({} audio, {} video)\n  On Disk: {} present, {} missing ({:.1} MB)\n  Formats: {:?}",
+                st.total_entries, st.audio_count, st.video_count, st.present_count, st.missing_count, mb, st.by_extension
+            );
+        }
+        return Ok(());
+    }
+
+    if let Some(fmt) = cli.export.as_deref() {
+        print!("{}", ops::export_catalog(&native.archive_json, fmt)?);
+        return Ok(());
+    }
+
+    if cli.normalize_loudness {
+        println!(
+            "{}",
+            ops::normalize_loudness(
+                &native.archive_json,
+                cli.target_id.as_deref(),
+                cli.target_url.as_deref(),
+                cli.target_path.as_deref(),
+                eff_dry_run,
             )
             .await?
         );
@@ -765,6 +831,18 @@ mod tests {
 
         let c18 = Cli::try_parse_from(["ruytdl", "--strip-sponsorblock-all", "--dry-run", "--force"]).unwrap();
         assert!(c18.strip_sponsorblock_all && c18.dry_run && c18.force);
+
+        let c19 = Cli::try_parse_from(["ruytdl", "--generate-playlists", "--dry-run"]).unwrap();
+        assert!(c19.generate_playlists && c19.dry_run);
+
+        let c20 = Cli::try_parse_from(["ruytdl", "--stats", "--json"]).unwrap();
+        assert!(c20.stats && c20.as_json);
+
+        let c21 = Cli::try_parse_from(["ruytdl", "--export", "csv"]).unwrap();
+        assert_eq!(c21.export.as_deref(), Some("csv"));
+
+        let c22 = Cli::try_parse_from(["ruytdl", "--normalize-loudness", "--id", "e1", "--dry-run"]).unwrap();
+        assert!(c22.normalize_loudness && c22.dry_run);
     }
 
     #[test]

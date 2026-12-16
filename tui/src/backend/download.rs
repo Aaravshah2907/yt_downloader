@@ -1196,13 +1196,9 @@ pub fn record_downloaded_entry(
 pub fn expand_tilde(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if trimmed == "~" {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home);
-        }
-    } else if let Some(rest) = trimmed.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
+        return crate::config::user_home_dir();
+    } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        return crate::config::user_home_dir().join(rest);
     }
     PathBuf::from(trimmed)
 }

@@ -159,6 +159,12 @@ pub const MAINTENANCE_OPS: &[MaintenanceOp] = &[
         description: "Backfill missing .lrc lyrics for Yt-Music tracks.",
     },
     MaintenanceOp {
+        id: "playlists",
+        label: "Gen Playlists",
+        cli_flag: "--generate-playlists",
+        description: "Generate Recent.m3u and genre .m3u playlists in MPD_PLAYLIST_DIR.",
+    },
+    MaintenanceOp {
         id: "backfill",
         label: "Backfill Tags",
         cli_flag: "--backfill-tags",

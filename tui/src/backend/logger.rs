@@ -18,9 +18,7 @@ impl TuiLogger {
         {
             PathBuf::from(custom)
         } else {
-            let home = std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("."));
+            let home = crate::config::user_home_dir();
             let target = home.join(".local/state/ruytdl");
             let legacy = home.join(".local/state/pyytdl");
             crate::config::migrate_db_file(&legacy.join("tui.out.log"), &target.join("tui.out.log"));

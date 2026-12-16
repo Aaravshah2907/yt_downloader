@@ -432,4 +432,54 @@ impl Theme {
             },
         }
     }
+
+    /// Load a custom theme from `~/.config/ruytdl-tui/themes/<name>.toml` (`key = "#RRGGBB"`).
+    pub fn load_custom(name: &str) -> Option<Self> {
+        let slug = name.trim().to_ascii_lowercase().replace(' ', "-");
+        if slug.is_empty() {
+            return None;
+        }
+        let path = crate::config::user_home_dir()
+            .join(".config/ruytdl-tui/themes")
+            .join(format!("{slug}.toml"));
+        let raw = std::fs::read_to_string(path).ok()?;
+        let mut t = Self::from_id(ThemeId::Cosmere);
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = trimmed.split_once('=') else {
+                continue;
+            };
+            let hex = v.trim().trim_matches('"').trim_matches('\'').trim_start_matches('#');
+            if hex.len() != 6 {
+                continue;
+            }
+            let (Ok(r), Ok(g), Ok(b)) = (
+                u8::from_str_radix(&hex[0..2], 16),
+                u8::from_str_radix(&hex[2..4], 16),
+                u8::from_str_radix(&hex[4..6], 16),
+            ) else {
+                continue;
+            };
+            let c = Color::Rgb(r, g, b);
+            match k.trim() {
+                "bg_base" => t.bg_base = c,
+                "bg_surface" => t.bg_surface = c,
+                "bg_highlight" => t.bg_highlight = c,
+                "border" => t.border = c,
+                "border_focus" => t.border_focus = c,
+                "text_primary" => t.text_primary = c,
+                "text_muted" => t.text_muted = c,
+                "accent" => t.accent = c,
+                "secondary" => t.secondary = c,
+                "success" => t.success = c,
+                "warning" => t.warning = c,
+                "danger" => t.danger = c,
+                _ => {}
+            }
+        }
+        Some(t)
+    }
 }

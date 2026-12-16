@@ -65,6 +65,7 @@ async fn main() -> Result<()> {
         .as_deref()
         .and_then(ThemeId::from_name)
         .unwrap_or(saved_cfg.theme);
+    let custom_theme = cli.theme.as_deref().and_then(theme::Theme::load_custom);
 
     let logger = Arc::new(TuiLogger::from_default_dir());
     let log_paths = (
@@ -83,7 +84,7 @@ async fn main() -> Result<()> {
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
 
-    let res = run_app(&mut terminal, backend, logger, theme_id, &saved_cfg, &backend_mode, log_paths, cfg_path, picker).await;
+    let res = run_app(&mut terminal, backend, logger, theme_id, custom_theme, &saved_cfg, &backend_mode, log_paths, cfg_path, picker).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
@@ -216,6 +217,7 @@ async fn run_app(
     mut backend: Arc<dyn BackendClient>,
     logger: Arc<TuiLogger>,
     theme_id: ThemeId,
+    custom_theme: Option<theme::Theme>,
     saved_cfg: &config::TuiConfig,
     backend_mode: &str,
     log_paths: (String, String),
@@ -225,6 +227,9 @@ async fn run_app(
     let mut app = AppState::new(theme_id, backend.backend_label().to_string());
     app.image_picker = picker;
     saved_cfg.apply_to_app(&mut app);
+    if let Some(ct) = custom_theme {
+        app.theme = ct;
+    }
     app.backend_mode = backend_mode.to_string();
     let env_path = config::default_env_path();
     config::load_shared_env_all_into_app(&env_path, &mut app);
@@ -1675,7 +1680,7 @@ fn format_dir_candidate(path: &std::path::Path, uses_tilde: bool, home: Option<&
 }
 
 fn collect_dir_completions(input: &str) -> (Vec<String>, Vec<String>, Option<String>) {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = Some(config::user_home_dir());
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return (vec!["~/".to_string()], vec!["~/".to_string()], Some("~/".to_string()));
@@ -1856,20 +1861,13 @@ fn run_yazi_dir_picker(
     let cwd_file = std::env::temp_dir().join(format!("pyytdl_yazi_cwd_{stamp}"));
 
     let start_dir = {
-        let trimmed = initial.trim();
-        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-            std::env::var_os("HOME")
-                .map(|h| PathBuf::from(h).join(rest))
-                .unwrap_or_else(|| PathBuf::from(trimmed))
-        } else {
-            PathBuf::from(trimmed)
-        };
+        let expanded = backend::download::expand_tilde(initial);
         if expanded.is_dir() {
             Some(expanded)
         } else if expanded.parent().is_some_and(|p| p.is_dir()) {
             expanded.parent().map(PathBuf::from)
         } else {
-            std::env::var_os("HOME").map(PathBuf::from)
+            Some(config::user_home_dir())
         }
     };
 
@@ -3280,5 +3278,65 @@ mod tests {
             assert_eq!(t.id, id);
             assert!(ThemeId::from_name(id.label()).is_some() || ThemeId::from_name(&format!("{id:?}")).is_some());
         }
+    }
+
+    #[tokio::test]
+    async fn playlists_stats_export_normalize_and_windows_paths_work() {
+        let base = std::env::temp_dir().join(format!(
+            "pyytdl_extra_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let pl_dir = base.join("playlists");
+        std::fs::create_dir_all(&base).unwrap();
+        let track = base.join("track.opus");
+        std::fs::write(&track, b"opusdata").unwrap();
+        let archive = base.join("download_history.json");
+        std::fs::write(
+            &archive,
+            serde_json::json!({
+                "schema_version": 2,
+                "entries": {
+                    "e1": {
+                        "title": "Test Track",
+                        "media_kind": "audio",
+                        "primary_file": track.display().to_string(),
+                        "downloaded_at": "2026-12-16T00:00:00Z",
+                        "webpage_url": "https://youtu.be/e1"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let pl_msg = backend::ops::generate_playlists(&archive, &base, &pl_dir, false).unwrap();
+        assert!(pl_msg.contains("Generated 1 playlist"), "{pl_msg}");
+        assert!(pl_dir.join("Recent.m3u").is_file());
+
+        let st = backend::ops::compute_library_stats(&archive).unwrap();
+        assert_eq!(st.total_entries, 1);
+        assert_eq!(st.present_count, 1);
+        assert_eq!(st.total_media_bytes, 8);
+
+        let csv = backend::ops::export_catalog(&archive, "csv").unwrap();
+        assert!(csv.contains("video_id,title,media_kind") && csv.contains("Test Track"));
+        let md = backend::ops::export_catalog(&archive, "markdown").unwrap();
+        assert!(md.contains("| e1 | Test Track | audio | present |"));
+
+        let norm_dry = backend::ops::normalize_loudness(&archive, Some("e1"), None, None, true)
+            .await
+            .unwrap();
+        assert!(norm_dry.contains("[dry-run] Would normalize loudness"));
+
+        // Windows-style tilde backslash expansion
+        let win_exp = backend::download::expand_tilde("~\\Music");
+        assert!(win_exp.ends_with("Music"));
+        assert!(!config::user_home_dir().as_os_str().is_empty());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

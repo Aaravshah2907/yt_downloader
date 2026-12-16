@@ -14,12 +14,7 @@ use super::backup::{
 };
 
 fn expand_tilde(raw: &str) -> PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    PathBuf::from(raw)
+    crate::backend::download::expand_tilde(raw)
 }
 
 fn find_sibling_opus(stored: &str) -> Option<String> {
@@ -275,10 +270,7 @@ pub fn send_alert_notification(message: &str, no_alerts: bool) {
     if no_alerts || std::env::var("YTDL_NO_ALERTS").as_deref() == Ok("1") {
         return;
     }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = crate::config::user_home_dir();
     let functions_sh = home.join(".config/shell/functions.sh");
     let msg = message.to_string();
     std::thread::spawn(move || {
@@ -806,4 +798,257 @@ pub fn collect_audio_files(dir: &Path, out: &mut Vec<PathBuf>) {
             }
         }
     }
+}
+
+/// Generate MPD `.m3u` playlists (`Recent.m3u` + per-genre playlists with >= 3 tracks).
+pub fn generate_playlists(
+    archive_json: &Path,
+    audio_dir: &Path,
+    playlist_dir: &Path,
+    dry_run: bool,
+) -> Result<String> {
+    use lofty::prelude::{Accessor, TaggedFileExt};
+    use std::collections::BTreeMap;
+
+    if !archive_json.is_file() {
+        return Ok(format!("Archive not found: {}", archive_json.display()));
+    }
+    let doc: Value = serde_json::from_str(&fs::read_to_string(archive_json)?)?;
+    let Some(entries) = doc.get("entries").and_then(|v| v.as_object()) else {
+        return Ok("No entries found in download_history.json.".to_string());
+    };
+
+    let rel_or_abs = |p: &Path| -> String {
+        p.strip_prefix(audio_dir)
+            .map(|r| r.display().to_string())
+            .unwrap_or_else(|_| p.display().to_string())
+    };
+
+    let mut recent: Vec<(String, String)> = Vec::new();
+    let mut by_genre: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for (_vid, entry) in entries {
+        if entry.get("media_kind").and_then(|v| v.as_str()) == Some("video") {
+            continue;
+        }
+        let Some(pf) = entry.get("primary_file").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let p = PathBuf::from(pf);
+        if !p.is_file() {
+            continue;
+        }
+        let line = rel_or_abs(&p);
+        let dt = entry
+            .get("downloaded_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        recent.push((dt, line.clone()));
+
+        if let Ok(tagged) = lofty::read_from_path(&p) {
+            if let Some(tag) = tagged.primary_tag() {
+                if let Some(g) = tag.genre().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                    let safe_g: String = g
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() || c == ' ' || c == '-' { c } else { '_' })
+                        .collect();
+                    by_genre.entry(safe_g).or_default().push(line);
+                }
+            }
+        }
+    }
+
+    recent.sort_by(|a, b| b.0.cmp(&a.0));
+    let recent_lines: Vec<String> = recent.into_iter().take(50).map(|(_, l)| l).collect();
+    let mut playlists: Vec<(String, Vec<String>)> = Vec::new();
+    if !recent_lines.is_empty() {
+        playlists.push(("Recent.m3u".to_string(), recent_lines));
+    }
+    for (genre, tracks) in by_genre {
+        if tracks.len() >= 3 {
+            playlists.push((format!("{genre}.m3u"), tracks));
+        }
+    }
+
+    if dry_run {
+        return Ok(format!(
+            "[dry-run] Would write {} playlist(s) to {}",
+            playlists.len(),
+            playlist_dir.display()
+        ));
+    }
+    fs::create_dir_all(playlist_dir)?;
+    for (name, lines) in &playlists {
+        fs::write(playlist_dir.join(name), format!("{}\n", lines.join("\n")))?;
+    }
+    refresh_mpd_database();
+    Ok(format!(
+        "Generated {} playlist(s) in {}",
+        playlists.len(),
+        playlist_dir.display()
+    ))
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LibraryStats {
+    pub total_entries: usize,
+    pub audio_count: usize,
+    pub video_count: usize,
+    pub present_count: usize,
+    pub missing_count: usize,
+    pub total_media_bytes: u64,
+    pub by_extension: std::collections::BTreeMap<String, usize>,
+}
+
+pub fn compute_library_stats(archive_json: &Path) -> Result<LibraryStats> {
+    let mut stats = LibraryStats {
+        total_entries: 0,
+        audio_count: 0,
+        video_count: 0,
+        present_count: 0,
+        missing_count: 0,
+        total_media_bytes: 0,
+        by_extension: std::collections::BTreeMap::new(),
+    };
+    if !archive_json.is_file() {
+        return Ok(stats);
+    }
+    let doc: Value = serde_json::from_str(&fs::read_to_string(archive_json)?)?;
+    let Some(entries) = doc.get("entries").and_then(|v| v.as_object()) else {
+        return Ok(stats);
+    };
+    stats.total_entries = entries.len();
+    for (_vid, entry) in entries {
+        if entry.get("media_kind").and_then(|v| v.as_str()) == Some("video") {
+            stats.video_count += 1;
+        } else {
+            stats.audio_count += 1;
+        }
+        let pf = entry.get("primary_file").and_then(|v| v.as_str()).unwrap_or("");
+        let p = Path::new(pf);
+        if !pf.is_empty() && p.is_file() {
+            stats.present_count += 1;
+            if let Ok(meta) = p.metadata() {
+                stats.total_media_bytes += meta.len();
+            }
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("unknown")
+                .to_ascii_lowercase();
+            *stats.by_extension.entry(ext).or_insert(0) += 1;
+        } else {
+            stats.missing_count += 1;
+        }
+    }
+    Ok(stats)
+}
+
+pub fn export_catalog(archive_json: &Path, format: &str) -> Result<String> {
+    if !archive_json.is_file() {
+        return Ok(String::new());
+    }
+    let doc: Value = serde_json::from_str(&fs::read_to_string(archive_json)?)?;
+    let Some(entries) = doc.get("entries").and_then(|v| v.as_object()) else {
+        return Ok(String::new());
+    };
+    match format.trim().to_ascii_lowercase().as_str() {
+        "json" => Ok(serde_json::to_string_pretty(&doc)?),
+        "csv" => {
+            let mut out = String::from("video_id,title,media_kind,status,primary_file,webpage_url\n");
+            let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+            for (vid, e) in entries {
+                let title = e.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let kind = e.get("media_kind").and_then(|v| v.as_str()).unwrap_or("audio");
+                let pf = e.get("primary_file").and_then(|v| v.as_str()).unwrap_or("");
+                let url = e.get("webpage_url").and_then(|v| v.as_str()).unwrap_or("");
+                let st = if !pf.is_empty() && Path::new(pf).is_file() { "present" } else { "missing" };
+                out.push_str(&format!(
+                    "{},{},{},{},{},{}\n",
+                    esc(vid),
+                    esc(title),
+                    esc(kind),
+                    esc(st),
+                    esc(pf),
+                    esc(url)
+                ));
+            }
+            Ok(out)
+        }
+        _ => {
+            let mut out = String::from("| ID | Title | Type | Status |\n| --- | --- | --- | --- |\n");
+            for (vid, e) in entries {
+                let title = e.get("title").and_then(|v| v.as_str()).unwrap_or("").replace('|', "\\|");
+                let kind = e.get("media_kind").and_then(|v| v.as_str()).unwrap_or("audio");
+                let pf = e.get("primary_file").and_then(|v| v.as_str()).unwrap_or("");
+                let st = if !pf.is_empty() && Path::new(pf).is_file() { "present" } else { "missing" };
+                out.push_str(&format!("| {vid} | {title} | {kind} | {st} |\n"));
+            }
+            Ok(out)
+        }
+    }
+}
+
+pub async fn normalize_loudness(
+    archive_json: &Path,
+    target_id: Option<&str>,
+    target_url: Option<&str>,
+    target_path: Option<&str>,
+    dry_run: bool,
+) -> Result<String> {
+    let media_path = if let Some(p) = target_path.map(str::trim).filter(|s| !s.is_empty()) {
+        PathBuf::from(p)
+    } else {
+        let vid = crate::backend::download::resolve_entry_id(
+            archive_json,
+            target_id,
+            target_url,
+            target_path,
+        )?;
+        let doc: Value = serde_json::from_str(&fs::read_to_string(archive_json)?)?;
+        let pf = doc
+            .get("entries")
+            .and_then(|e| e.get(&vid))
+            .and_then(|e| e.get("primary_file"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("No primary_file recorded for {vid}"))?;
+        PathBuf::from(pf)
+    };
+    if !media_path.is_file() {
+        return Err(anyhow!("File does not exist: {}", media_path.display()));
+    }
+    if dry_run {
+        return Ok(format!(
+            "[dry-run] Would normalize loudness (-14 LUFS) for {} (backup in .pyytdl_backups).",
+            media_path.display()
+        ));
+    }
+    let _ = create_timestamped_backup(&media_path, Some("normalize"))?;
+    let cover_art = extract_cover_art_bytes(&media_path, "audio");
+    let ext = media_path.extension().and_then(|e| e.to_str()).unwrap_or("opus");
+    let tmp_out = media_path.with_extension(format!("norm.{ext}"));
+    let out = tokio::process::Command::new("ffmpeg")
+        .args(["-y", "-i"])
+        .arg(&media_path)
+        .args(["-vn", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-map_metadata", "0"])
+        .arg(&tmp_out)
+        .output()
+        .await?;
+    if !out.status.success() || !tmp_out.is_file() {
+        let _ = fs::remove_file(&tmp_out);
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(anyhow!("ffmpeg loudnorm failed: {err}"));
+    }
+    if fs::rename(&tmp_out, &media_path).is_err() {
+        fs::copy(&tmp_out, &media_path)?;
+        let _ = fs::remove_file(&tmp_out);
+    }
+    if let Some(art) = cover_art {
+        let _ = crate::backend::download::embed_cover_art_bytes(&media_path, art);
+    }
+    Ok(format!(
+        "Normalized loudness (-14 LUFS) for {} (backup in .pyytdl_backups).",
+        media_path.display()
+    ))
 }

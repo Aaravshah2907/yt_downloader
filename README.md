@@ -74,6 +74,12 @@ ruytdl --backfill-tags [--dry-run]
 ruytdl --backfill-covers [--force] [--dry-run]
 ruytdl --review-metadata [--dry-run]
 ruytdl --clean-backups [--keep 2] [--dry-run]
+ruytdl --strip-sponsorblock --id <id> [--dry-run]      # cut SponsorBlock segments + sync .lrc
+ruytdl --strip-sponsorblock-all [--dry-run] [--force] # scan all tracked files
+ruytdl --normalize-loudness --id <id> [--dry-run]     # EBU R128 -14 LUFS normalization
+ruytdl --generate-playlists [--dry-run]               # Recent.m3u + genre .m3u playlists
+ruytdl --stats [--json]                               # library & storage breakdown
+ruytdl --export csv|markdown|json                     # export tracked catalog
 ```
 
 ## Interactive TUI (`pyytdl-tui`)
@@ -84,15 +90,17 @@ Five tabs (`[1]`–`[5]`, or `Tab` / `BackTab` / mouse click):
 - **`[2] Library`**: Search (`/`), filter (`f`), multi-mark (`Space`), cover art preview (`a`), redownload (`r`), subtitles (`s`), cover (`c`), multi-field tag editor (`e`), **move file & update history (`m`, with `Tab`/`BackTab` + `Ctrl+Y` `yazi`)**, reveal in Finder (`o`), `mpc` play (`P`), delete (`d`), and deleted audit toggle (`t`).
 - **`[3] Maintenance`**: Dry-run toggle (`Space`) and one-key execution (`Enter`) for repair, prune, track-untracked, optimize, sync-lyrics, backfill-tags, backfill-covers, review-metadata, redownload-all, and batch URLs.
 - **`[4] Doctor`**: Tool availability (`yt-dlp`, `ffmpeg`, `ffprobe`, `deno`, `yazi`), writable directory checks, `.pyytdl_backups` list + single-file restore (`b`) / cleanup (`C`), `yt-dlp -U` (`u`), and live log tail.
-- **`[5] About`**: Stats, theme swatches (`T` anywhere for 14 themes including `Sylphrena` and `Cosmere`), live **Settings** editor (`~/.config/pyytdl-tui/config.json` + `~/.config/pyytdl/env` with `Tab`/`BackTab`/`y` path completion), and scrollable CLI/TUI reference.
+- **`[5] About`**: Stats, theme swatches (`T` anywhere for 20 built-in themes + custom `~/.config/ruytdl-tui/themes/*.toml`), live sectioned **Settings** editor (`~/.config/ruytdl-tui/config.json` + `~/.config/ruytdl/env` with `Tab`/`BackTab`/`y` path completion and hot-reload), and scrollable CLI/TUI reference.
 
 ## Configuration & State Files
 
-- `~/.config/pyytdl/env` (or `$PYYTDL_ENV_FILE`): `YT_DOWNLOAD_DIR`, `YT_VIDEO_DIR`, `MPD_LYRICS_DIR`, `MPD_PLAYLIST_DIR`.
-- `~/.config/pyytdl-tui/config.json`: Saved TUI theme, download form defaults, maintenance dry-run toggle, and library filter.
-- `~/.local/share/ruytdl/` (or `$RUYTDL_DATA_DIR` / `$XDG_DATA_HOME/ruytdl`): `download_history.json` (`schema_version: 2`), `deleted_history.json` (deletion audit log), and `metadata_review.json` (auto-migrated from `YT_DOWNLOAD_DIR`).
+- `~/.config/ruytdl/env` (or `$RUYTDL_ENV_FILE` / `$PYYTDL_ENV_FILE`, auto-migrated from `~/.config/pyytdl/env`): `YT_DOWNLOAD_DIR`, `YT_VIDEO_DIR`, `MPD_LYRICS_DIR`, `MPD_PLAYLIST_DIR`, `YT_CONCURRENT_JOBS`, `YT_COOKIES_*`, `YT_PO_TOKEN`, etc.
+- `~/.config/ruytdl-tui/config.json` (auto-migrated from `~/.config/pyytdl-tui/config.json`): Saved TUI theme, audio/video format & quality defaults, TUI prefs, and library sort/filter.
+- `~/.local/share/ruytdl/` (or `$RUYTDL_DATA_DIR` / `$XDG_DATA_HOME/ruytdl`): `download_history.json` (`schema_version: 2`), `deleted_history.json` (deletion audit log), and `metadata_review.json`.
 - `<YT_DOWNLOAD_DIR>/.pyytdl_backups/`: Timestamped backups created before destructive/mutating operations.
-- `~/.local/state/pyytdl/tui.out.log` & `tui.err.log`: Structured stdout/stderr logs.
+- `~/.local/state/ruytdl/tui.out.log` & `tui.err.log` (or `$RUYTDL_LOG_DIR`, auto-migrated from `~/.local/state/pyytdl/`): Structured stdout/stderr logs.
+
+> **Cross-platform (macOS / Linux / Windows):** Rust binaries resolve home directories via `HOME` / `USERPROFILE` / `HOMEDRIVE`+`HOMEPATH`, detect `.exe`/`.cmd`/`.bat` tools in `PATH`, use `taskkill` / PowerShell notifications on Windows, and handle `~\` paths.
 
 ## Tests, Build & Release
 

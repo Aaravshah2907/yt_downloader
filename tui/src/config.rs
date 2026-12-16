@@ -140,10 +140,24 @@ impl TuiConfig {
     }
 }
 
+/// Cross-platform user home directory (`HOME` on Unix, `USERPROFILE` / `HOMEDRIVE+HOMEPATH` on Windows).
+pub fn user_home_dir() -> PathBuf {
+    if let Some(h) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(h);
+    }
+    if let Some(h) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        return PathBuf::from(h);
+    }
+    if let (Some(drive), Some(path)) = (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH")) {
+        let mut p = PathBuf::from(drive);
+        p.push(path);
+        return p;
+    }
+    PathBuf::from(".")
+}
+
 pub fn default_config_path() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = user_home_dir();
     let target = home.join(".config/ruytdl-tui/config.json");
     let legacy = home.join(".config/pyytdl-tui/config.json");
     migrate_db_file(&legacy, &target);
@@ -161,10 +175,7 @@ pub fn default_data_dir() -> PathBuf {
             return PathBuf::from(xdg).join("ruytdl");
         }
     }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".local/share/ruytdl")
+    user_home_dir().join(".local/share/ruytdl")
 }
 
 /// Move a legacy database file from `legacy_path` to `target_path` if `target_path` does not exist yet.
@@ -340,9 +351,7 @@ pub fn default_env_path() -> PathBuf {
             }
         }
     }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = user_home_dir();
     let target = home.join(".config/ruytdl/env");
     let legacy = home.join(".config/pyytdl/env");
     migrate_db_file(&legacy, &target);

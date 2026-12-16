@@ -92,9 +92,7 @@ fn resolve_dir(env_map: &HashMap<String, String>, key: &str, default_path: PathB
 
 impl NativeRustBackend {
     pub fn from_default_dirs(logger: Arc<TuiLogger>) -> Self {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let home = crate::config::user_home_dir();
         let env_map = load_shared_env_map();
         let audio_dir = resolve_dir(&env_map, "YT_DOWNLOAD_DIR", home.join("Documents/Personal/Yt-Music"));
         let video_dir = resolve_dir(&env_map, "YT_VIDEO_DIR", home.join("Documents/Personal/Yt-Videos"));
@@ -379,6 +377,15 @@ impl BackendClient for NativeRustBackend {
             }
             "backfill" => self.run_backfill(dry_run).await,
             "lyrics" => self.run_sync_lyrics(dry_run, self.logger.clone()).await,
+            "playlists" => {
+                let arch = self.archive_json.clone();
+                let a_dir = self.audio_dir.clone();
+                let p_dir = self.mpd_playlist_dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    ops::generate_playlists(&arch, &a_dir, &p_dir, dry_run)
+                })
+                .await?
+            }
             "optimize" => self.run_optimize(dry_run, self.logger.clone()).await,
             "review" => {
                 review::review_metadata(&crate::config::default_data_dir(), dry_run, false).await
@@ -483,6 +490,12 @@ impl BackendClient for NativeRustBackend {
     async fn cancel_active(&self) -> Result<()> {
         *self.jobs.cancelled.lock().await = true;
         if let Some(pid) = *self.jobs.active_pid.lock().await {
+            #[cfg(windows)]
+            let _ = tokio::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .status()
+                .await;
+            #[cfg(not(windows))]
             let _ = tokio::process::Command::new("kill")
                 .args(["-TERM", &pid.to_string()])
                 .status()
@@ -525,12 +538,7 @@ fn collect_backups_in_dir(dir: &Path, out: &mut Vec<BackupEntry>) {
 }
 
 fn expand_tilde(raw: &str) -> PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    PathBuf::from(raw)
+    download::expand_tilde(raw)
 }
 
 fn find_in_path(bin: &str) -> Option<String> {
@@ -539,6 +547,13 @@ fn find_in_path(bin: &str) -> Option<String> {
         let cand = dir.join(bin);
         if cand.is_file() {
             return Some(cand.display().to_string());
+        }
+        #[cfg(windows)]
+        for ext in [".exe", ".cmd", ".bat"] {
+            let win_cand = dir.join(format!("{bin}{ext}"));
+            if win_cand.is_file() {
+                return Some(win_cand.display().to_string());
+            }
         }
     }
     None
