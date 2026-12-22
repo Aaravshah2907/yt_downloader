@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeId {
+    Active,
     Sylphrena,
     Cosmere,
     Ansi16,
@@ -28,6 +29,7 @@ pub enum ThemeId {
 
 impl ThemeId {
     pub const ALL: &'static [ThemeId] = &[
+        ThemeId::Active,
         ThemeId::Sylphrena,
         ThemeId::Cosmere,
         ThemeId::Ansi16,
@@ -52,6 +54,7 @@ impl ThemeId {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Active => "Active (theme-format)",
             Self::Sylphrena => "Sylphrena & Kaladin",
             Self::Cosmere => "Cosmere (Stormlight/Scadrial)",
             Self::Ansi16 => "Standard 16-Color (ANSI)",
@@ -80,6 +83,7 @@ impl ThemeId {
         Self::ALL.iter().copied().find(|id| {
             let slug = format!("{:?}", id).to_ascii_lowercase();
             let kebab = match id {
+                Self::Active => "active",
                 Self::Sylphrena => "sylphrena",
                 Self::Cosmere => "cosmere",
                 Self::Ansi16 => "ansi16",
@@ -130,35 +134,40 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
 impl Theme {
     pub fn from_id(id: ThemeId) -> Self {
         match id {
+            ThemeId::Active => Self::load_custom("active").unwrap_or_else(|| {
+                let mut t = Self::from_id(ThemeId::Sylphrena);
+                t.id = ThemeId::Active;
+                t
+            }),
             ThemeId::Sylphrena => Self {
                 id,
-                bg_base: rgb(0x09, 0x0D, 0x16),
-                bg_surface: rgb(0x0F, 0x17, 0x2A),
-                bg_highlight: rgb(0x1E, 0x29, 0x3B),
-                border: rgb(0x33, 0x41, 0x55),
-                border_focus: rgb(0x00, 0xE5, 0xFF),
-                text_primary: rgb(0xF0, 0xF8, 0xFF),
-                text_muted: rgb(0x94, 0xA3, 0xB8),
-                accent: rgb(0x00, 0xE5, 0xFF),
-                secondary: rgb(0x1D, 0x4E, 0xD8),
-                success: rgb(0x38, 0xBD, 0xF8),
-                warning: rgb(0xFA, 0xCC, 0x15),
-                danger: rgb(0x99, 0x1B, 0x1B),
+                bg_base: rgb(0x08, 0x11, 0x1D),
+                bg_surface: rgb(0x0E, 0x1B, 0x2B),
+                bg_highlight: rgb(0x16, 0x28, 0x3E),
+                border: rgb(0x2D, 0x4B, 0x6E),
+                border_focus: rgb(0x33, 0xE6, 0xFF),
+                text_primary: rgb(0xEC, 0xF6, 0xFF),
+                text_muted: rgb(0x7E, 0x9B, 0xB8),
+                accent: rgb(0x33, 0xE6, 0xFF),
+                secondary: rgb(0x4F, 0x8C, 0xFF),
+                success: rgb(0x34, 0xD3, 0x99),
+                warning: rgb(0xFC, 0xD3, 0x4D),
+                danger: rgb(0xF0, 0x64, 0x78),
             },
             ThemeId::Cosmere => Self {
                 id,
-                bg_base: rgb(0x00, 0x1A, 0x33),
-                bg_surface: rgb(0x1A, 0x2A, 0x3A),
-                bg_highlight: rgb(0x24, 0x38, 0x4D),
-                border: rgb(0x70, 0x80, 0x90),
-                border_focus: rgb(0xFF, 0xD7, 0x00),
-                text_primary: rgb(0xC8, 0xE8, 0xF5),
-                text_muted: rgb(0x70, 0x80, 0x90),
-                accent: rgb(0x00, 0xBF, 0xFF),
-                secondary: rgb(0xFF, 0xD7, 0x00),
-                success: rgb(0x50, 0xFA, 0x7B),
-                warning: rgb(0xFF, 0xB8, 0x6C),
-                danger: rgb(0xED, 0x87, 0x96),
+                bg_base: rgb(0x04, 0x15, 0x27),
+                bg_surface: rgb(0x09, 0x21, 0x38),
+                bg_highlight: rgb(0x12, 0x30, 0x4D),
+                border: rgb(0x2A, 0x58, 0x82),
+                border_focus: rgb(0x38, 0xBD, 0xF8),
+                text_primary: rgb(0xEA, 0xF4, 0xFA),
+                text_muted: rgb(0x7A, 0x9C, 0xB5),
+                accent: rgb(0x38, 0xBD, 0xF8),
+                secondary: rgb(0xF5, 0xC5, 0x42),
+                success: rgb(0x4A, 0xDE, 0x80),
+                warning: rgb(0xFF, 0xD4, 0x3B),
+                danger: rgb(0xF2, 0x79, 0x8F),
             },
             ThemeId::Ansi16 => Self {
                 id,
@@ -417,33 +426,35 @@ impl Theme {
             },
             ThemeId::Mistborn => Self {
                 id,
-                bg_base: rgb(0x14, 0x16, 0x19),
-                bg_surface: rgb(0x1C, 0x20, 0x26),
-                bg_highlight: rgb(0x28, 0x2E, 0x37),
-                border: rgb(0x46, 0x4F, 0x5C),
-                border_focus: rgb(0xE0, 0x9F, 0x3E),
-                text_primary: rgb(0xE8, 0xEC, 0xF1),
-                text_muted: rgb(0x8D, 0x99, 0xAE),
-                accent: rgb(0xE0, 0x9F, 0x3E),
-                secondary: rgb(0x9A, 0xB3, 0xC8),
-                success: rgb(0x6B, 0xB3, 0x8D),
-                warning: rgb(0xF4, 0xA2, 0x61),
-                danger: rgb(0xD6, 0x45, 0x50),
+                bg_base: rgb(0x11, 0x12, 0x16),
+                bg_surface: rgb(0x18, 0x1A, 0x21),
+                bg_highlight: rgb(0x23, 0x26, 0x30),
+                border: rgb(0x45, 0x4A, 0x5C),
+                border_focus: rgb(0x6C, 0xB4, 0xD8),
+                text_primary: rgb(0xE4, 0xE9, 0xEF),
+                text_muted: rgb(0x85, 0x90, 0x9E),
+                accent: rgb(0x6C, 0xB4, 0xD8),
+                secondary: rgb(0xD9, 0xA7, 0x60),
+                success: rgb(0x7F, 0xA8, 0x7C),
+                warning: rgb(0xE3, 0xC8, 0x78),
+                danger: rgb(0xD9, 0x64, 0x59),
             },
         }
     }
 
-    /// Load a custom theme from `~/.config/ruytdl-tui/themes/<name>.toml` (`key = "#RRGGBB"`).
-    pub fn load_custom(name: &str) -> Option<Self> {
-        let slug = name.trim().to_ascii_lowercase().replace(' ', "-");
-        if slug.is_empty() {
-            return None;
+    pub fn active_theme_path() -> std::path::PathBuf {
+        let home = crate::config::user_home_dir();
+        let link = home.join(".config/ruytdl-tui/themes/active.toml");
+        if link.is_file() {
+            link
+        } else {
+            home.join(".local/share/theme-format/ruytdl.toml")
         }
-        let path = crate::config::user_home_dir()
-            .join(".config/ruytdl-tui/themes")
-            .join(format!("{slug}.toml"));
-        let raw = std::fs::read_to_string(path).ok()?;
-        let mut t = Self::from_id(ThemeId::Cosmere);
+    }
+
+    pub fn parse_toml_str(raw: &str, id: ThemeId) -> Self {
+        let mut t = Self::from_id(ThemeId::Sylphrena);
+        t.id = id;
         for line in raw.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -480,6 +491,56 @@ impl Theme {
                 _ => {}
             }
         }
-        Some(t)
+        t
+    }
+
+    /// Load a custom theme from `~/.config/ruytdl-tui/themes/<name>.toml` (`key = "#RRGGBB"`).
+    /// For `"active"`, falls back to `~/.local/share/theme-format/ruytdl.toml`.
+    pub fn load_custom(name: &str) -> Option<Self> {
+        let slug = name.trim().to_ascii_lowercase().replace(' ', "-");
+        if slug.is_empty() {
+            return None;
+        }
+        let home = crate::config::user_home_dir();
+        let path = home.join(".config/ruytdl-tui/themes").join(format!("{slug}.toml"));
+        let raw = std::fs::read_to_string(&path).or_else(|_| {
+            if slug == "active" {
+                std::fs::read_to_string(home.join(".local/share/theme-format/ruytdl.toml"))
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            }
+        }).ok()?;
+        let id = if slug == "active" { ThemeId::Active } else { ThemeId::Cosmere };
+        Some(Self::parse_toml_str(&raw, id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_toml_handles_comments_invalid_hex_and_missing_keys() {
+        let raw = r##"
+# comment
+bg_base = "#EFF7FC"
+accent = "006A8E"
+danger = "#NOTHEX"
+unknown_key = "#112233"
+text_primary = '#0C2136'
+"##;
+        let t = Theme::parse_toml_str(raw, ThemeId::Active);
+        assert_eq!(t.id, ThemeId::Active);
+        assert_eq!(t.bg_base, rgb(0xEF, 0xF7, 0xFC));
+        assert_eq!(t.accent, rgb(0x00, 0x6A, 0x8E));
+        assert_eq!(t.text_primary, rgb(0x0C, 0x21, 0x36));
+        // Invalid hex falls back to Sylphrena default
+        assert_eq!(t.danger, rgb(0xF0, 0x64, 0x78));
+    }
+
+    #[test]
+    fn active_theme_id_roundtrips() {
+        assert_eq!(ThemeId::from_name("active"), Some(ThemeId::Active));
+        assert_eq!(ThemeId::Active.label(), "Active (theme-format)");
     }
 }

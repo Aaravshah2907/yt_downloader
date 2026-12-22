@@ -248,6 +248,9 @@ async fn run_app(
 
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(450));
+    let mut last_theme_mtime = std::fs::metadata(theme::Theme::active_theme_path())
+        .and_then(|m| m.modified())
+        .ok();
 
     loop {
         terminal.draw(|f| ui::render(f, &mut app))?;
@@ -264,6 +267,15 @@ async fn run_app(
                 });
                 if app.tab == Tab::Doctor {
                     app.log_tail = read_log_tail(&app.log_paths.0, &app.log_paths.1);
+                }
+                if app.theme.id == ThemeId::Active {
+                    let cur_mtime = std::fs::metadata(theme::Theme::active_theme_path())
+                        .and_then(|m| m.modified())
+                        .ok();
+                    if cur_mtime != last_theme_mtime && cur_mtime.is_some() {
+                        last_theme_mtime = cur_mtime;
+                        app.theme = theme::Theme::from_id(ThemeId::Active);
+                    }
                 }
                 if let Some(p) = &mut app.preview_player {
                     if p.child.try_wait().ok().flatten().is_some() {
