@@ -1836,7 +1836,7 @@ class DownloaderTests(unittest.TestCase):
             c_pp = next(pp for pp in c_opts["postprocessors"] if pp.get("key") == "FFmpegExtractAudio")
             self.assertEqual(c_pp["preferredcodec"], "opus")
             self.assertEqual(c_pp["preferredquality"], "128")
-            self.assertIn("scale='min(600,iw)'", c_opts["postprocessor_args"]["EmbedThumbnail+ffmpeg_o"][1])
+            self.assertIn("scale=600:600", c_opts["postprocessor_args"]["EmbedThumbnail+ffmpeg_o"][1])
 
     def test_write_mpd_playlist_and_refresh_mpd_database(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2126,14 +2126,14 @@ class DownloaderTests(unittest.TestCase):
                 d_pp = next(pp for pp in d_opts["postprocessors"] if pp.get("key") == "FFmpegExtractAudio")
                 self.assertEqual(d_pp["preferredcodec"], "opus")
                 self.assertEqual(d_pp["preferredquality"], "128")
-                self.assertIn("scale='min(600,iw)'", d_opts["postprocessor_args"]["EmbedThumbnail+ffmpeg_o"][1])
+                self.assertIn("scale=600:600", d_opts["postprocessor_args"]["EmbedThumbnail+ffmpeg_o"][1])
 
                 SCRIPT.download_youtube("https://example.com/watch?v=123", "2", {"compact": False})
                 n_opts = captured["opts"]
                 n_pp = next(pp for pp in n_opts["postprocessors"] if pp.get("key") == "FFmpegExtractAudio")
                 self.assertEqual(n_pp["preferredcodec"], "mp3")
                 self.assertEqual(n_pp["preferredquality"], "320")
-                self.assertNotIn("scale='min(600,iw)'", n_opts["postprocessor_args"]["EmbedThumbnail+ffmpeg_o"][1])
+                self.assertNotIn("scale=600:600", n_opts["postprocessor_args"]["EmbedThumbnail+ffmpeg_o"][1])
 
     def test_optimizer_reports_progress_when_stdout_is_not_a_terminal(self):
         import contextlib
