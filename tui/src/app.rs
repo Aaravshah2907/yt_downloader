@@ -200,6 +200,12 @@ pub const MAINTENANCE_OPS: &[MaintenanceOp] = &[
         cli_flag: "--batch-file",
         description: "Download multiple URLs sequentially (enter URLs via modal).",
     },
+    MaintenanceOp {
+        id: "refresh-cookies",
+        label: "Refresh Cookies",
+        cli_flag: "YT_COOKIES_FILE",
+        description: "Pull fresh YouTube cookies from browser into YT_COOKIES_FILE (auto-refreshes every 15d).",
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

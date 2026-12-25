@@ -479,6 +479,14 @@ impl BackendClient for NativeRustBackend {
                     "Native batch processed {ok_count}/{total} URL(s) (concurrency={concurrency})."
                 ))
             }
+            "refresh-cookies" => {
+                download::refresh_cookies_now(
+                    &crate::config::default_env_path(),
+                    dry_run,
+                    &self.logger,
+                )
+                .await
+            }
             other => Err(anyhow!("Unsupported maintenance operation: '{other}'")),
         }
     }

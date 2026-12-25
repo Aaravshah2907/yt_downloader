@@ -128,8 +128,132 @@ pub fn build_preview_info_args(
     args
 }
 
+const COOKIES_MAX_AGE_SECS: u64 = 15 * 24 * 60 * 60;
+
+fn is_cookies_file_stale(path: &Path, max_age_secs: u64) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return true;
+    };
+    let Ok(modified) = meta.modified() else {
+        return true;
+    };
+    match std::time::SystemTime::now().duration_since(modified) {
+        Ok(age) => age.as_secs() >= max_age_secs,
+        Err(_) => false,
+    }
+}
+
+fn resolve_cookies_refresh_target(env_path: &Path) -> Option<(PathBuf, String)> {
+    let raw = crate::config::load_shared_env_key(env_path, "YT_COOKIES_FILE");
+    let trimmed = raw.trim();
+    let cookies_path = if trimmed.is_empty() {
+        crate::config::default_data_dir().join("cookies.txt")
+    } else {
+        expand_tilde(trimmed)
+    };
+    let refresh_browser = crate::config::load_shared_env_key(env_path, "YT_COOKIES_REFRESH_BROWSER");
+    let fallback_browser = crate::config::load_shared_env_key(env_path, "YT_COOKIES_FROM_BROWSER");
+    let browser = if !refresh_browser.trim().is_empty() {
+        refresh_browser.trim().to_string()
+    } else if !fallback_browser.trim().is_empty() {
+        fallback_browser.trim().to_string()
+    } else if cfg!(target_os = "macos") {
+        "safari".to_string()
+    } else {
+        return None;
+    };
+    Some((cookies_path, browser))
+}
+
+async fn pull_cookies_from_browser(
+    cookies_path: &Path,
+    browser: &str,
+    logger: &TuiLogger,
+) -> Result<()> {
+    if let Some(parent) = cookies_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp_path = PathBuf::from(format!("{}.tmp", cookies_path.display()));
+    let _ = fs::remove_file(&tmp_path);
+
+    logger.log_out(
+        "yt-dlp:cookies",
+        &format!("Pulling cookies from {browser} into {}...", cookies_path.display()),
+    );
+    let out = Command::new("yt-dlp")
+        .args([
+            "--cookies-from-browser",
+            browser,
+            "--cookies",
+            &tmp_path.display().to_string(),
+            "--skip-download",
+            "--no-warnings",
+            "--no-playlist",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        ])
+        .output()
+        .await
+        .context("Failed to spawn yt-dlp for cookie refresh")?;
+
+    if out.status.success() && fs::metadata(&tmp_path).is_ok_and(|m| m.len() > 0) {
+        fs::rename(&tmp_path, cookies_path)?;
+        logger.log_out(
+            "yt-dlp:cookies",
+            &format!("Refreshed cookies file from {browser}."),
+        );
+        Ok(())
+    } else {
+        let _ = fs::remove_file(&tmp_path);
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(anyhow!("Cookie pull from {browser} failed: {err}"))
+    }
+}
+
+pub async fn refresh_cookies_now(
+    env_path: &Path,
+    dry_run: bool,
+    logger: &TuiLogger,
+) -> Result<String> {
+    let Some((cookies_path, browser)) = resolve_cookies_refresh_target(env_path) else {
+        return Err(anyhow!(
+            "Set YT_COOKIES_REFRESH_BROWSER or YT_COOKIES_FROM_BROWSER in env first."
+        ));
+    };
+    if dry_run {
+        return Ok(format!(
+            "[dry-run] Would pull YouTube cookies from {browser} into {}.",
+            cookies_path.display()
+        ));
+    }
+    pull_cookies_from_browser(&cookies_path, &browser, logger).await?;
+    Ok(format!(
+        "Refreshed cookies from {browser} into {}.",
+        cookies_path.display()
+    ))
+}
+
+async fn refresh_cookies_file_if_stale(env_path: &Path, logger: &TuiLogger) {
+    let raw = crate::config::load_shared_env_key(env_path, "YT_COOKIES_FILE");
+    if raw.trim().is_empty() {
+        return;
+    }
+    let Some((cookies_path, browser)) = resolve_cookies_refresh_target(env_path) else {
+        return;
+    };
+    if !is_cookies_file_stale(&cookies_path, COOKIES_MAX_AGE_SECS) {
+        return;
+    }
+    if let Err(e) = pull_cookies_from_browser(&cookies_path, &browser, logger).await {
+        logger.log_err(
+            "yt-dlp:cookies",
+            &format!("{e} (keeping existing file)"),
+        );
+    }
+}
+
 pub async fn preview_info(url: &str, playlist: bool, logger: &TuiLogger) -> Result<Value> {
     let env_path = crate::config::default_env_path();
+    refresh_cookies_file_if_stale(&env_path, logger).await;
     let args = build_preview_info_args(url, playlist, &env_path, false);
 
     logger.log_out("yt-dlp:info", &format!("Fetching info for {url}"));
@@ -346,7 +470,8 @@ pub async fn run_download_job_ex(
     }
 
     if req.dry_run {
-        let args = build_ytdlp_args_ex(&req, &audio_dir, &video_dir, force_overwrites);
+        refresh_cookies_file_if_stale(&crate::config::default_env_path(), &logger).await;
+    let args = build_ytdlp_args_ex(&req, &audio_dir, &video_dir, force_overwrites);
         let msg = format!("[dry-run] Would run: yt-dlp {}", args.join(" "));
         logger.log_out("yt-dlp:dry-run", &msg);
         let mut st = state.status.lock().await;
@@ -358,6 +483,7 @@ pub async fn run_download_job_ex(
         return;
     }
 
+    refresh_cookies_file_if_stale(&crate::config::default_env_path(), &logger).await;
     let args = build_ytdlp_args_ex(&req, &audio_dir, &video_dir, force_overwrites);
     logger.log_out("yt-dlp:start", &format!("yt-dlp {}", args.join(" ")));
 
@@ -1991,5 +2117,24 @@ mod tests {
             "uploader": null,
             "duration": null
         })));
+    }
+
+    #[test]
+    fn cookies_file_staleness_check() {
+        let missing = std::env::temp_dir().join(format!(
+            "ruytdl_missing_cookies_{}.txt",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&missing);
+        assert!(is_cookies_file_stale(&missing, COOKIES_MAX_AGE_SECS));
+
+        let fresh = std::env::temp_dir().join(format!(
+            "ruytdl_fresh_cookies_{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&fresh, "# Netscape HTTP Cookie File\n").unwrap();
+        assert!(!is_cookies_file_stale(&fresh, COOKIES_MAX_AGE_SECS));
+        assert!(is_cookies_file_stale(&fresh, 0));
+        let _ = std::fs::remove_file(&fresh);
     }
 }
