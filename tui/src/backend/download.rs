@@ -48,31 +48,123 @@ pub fn parse_ytdlp_percent(line: &str) -> Option<f64> {
     token.parse::<f64>().ok().filter(|v| (0.0..=100.0).contains(v))
 }
 
+fn is_bot_or_no_formats_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("sign in to confirm")
+        || lower.contains("not a bot")
+        || lower.contains("no video formats")
+        || lower.contains("requested format is not available")
+}
+
+fn has_real_metadata(val: &Value) -> bool {
+    if val.get("_type").and_then(|v| v.as_str()) == Some("playlist") {
+        return val
+            .get("entries")
+            .and_then(|v| v.as_array())
+            .is_some_and(|e| !e.is_empty());
+    }
+    val.get("uploader")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty())
+        || val.get("duration").is_some_and(|v| !v.is_null())
+}
+
+pub fn append_ytdlp_auth_and_env_args(
+    args: &mut Vec<String>,
+    env_path: &Path,
+    po_token_override: Option<&str>,
+) {
+    let env_po = crate::config::load_shared_env_key(env_path, "YT_PO_TOKEN");
+    let effective_po = po_token_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let t = env_po.trim();
+            if t.is_empty() { None } else { Some(t) }
+        });
+    if let Some(tok) = effective_po {
+        args.extend([
+            "--extractor-args".to_string(),
+            format!("youtube:po_token={tok}"),
+        ]);
+    }
+    let cookies_browser = crate::config::load_shared_env_key(env_path, "YT_COOKIES_FROM_BROWSER");
+    if !cookies_browser.trim().is_empty() {
+        args.extend([
+            "--cookies-from-browser".to_string(),
+            cookies_browser.trim().to_string(),
+        ]);
+    }
+    let cookies_file = crate::config::load_shared_env_key(env_path, "YT_COOKIES_FILE");
+    if !cookies_file.trim().is_empty() {
+        args.extend(["--cookies".to_string(), cookies_file.trim().to_string()]);
+    }
+    let rc = crate::config::load_shared_env_key(env_path, "YT_YTDLP_REMOTE_COMPONENTS");
+    let extra = crate::config::load_shared_env_key(env_path, "YT_YTDLP_EXTRA_ARGS");
+    append_ytdlp_env_args(args, &rc, &extra);
+}
+
+pub fn build_preview_info_args(
+    url: &str,
+    playlist: bool,
+    env_path: &Path,
+    ignore_no_formats: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "--dump-single-json".to_string(),
+        "--skip-download".to_string(),
+        "--no-warnings".to_string(),
+        if playlist {
+            "--flat-playlist".to_string()
+        } else {
+            "--no-playlist".to_string()
+        },
+    ];
+    if ignore_no_formats {
+        args.push("--ignore-no-formats-error".to_string());
+    }
+    append_ytdlp_auth_and_env_args(&mut args, env_path, None);
+    args.push(url.to_string());
+    args
+}
+
 pub async fn preview_info(url: &str, playlist: bool, logger: &TuiLogger) -> Result<Value> {
-    let mut cmd = Command::new("yt-dlp");
-    cmd.args(["--dump-single-json", "--skip-download", "--no-warnings"]);
-    if playlist {
-        cmd.arg("--flat-playlist");
-    } else {
-        cmd.arg("--no-playlist");
-    }
-    cmd.arg(url);
     let env_path = crate::config::default_env_path();
-    let rc = crate::config::load_shared_env_key(&env_path, "YT_YTDLP_REMOTE_COMPONENTS");
-    if !rc.trim().is_empty() {
-        cmd.args(["--remote-components", rc.trim()]);
-    }
+    let args = build_preview_info_args(url, playlist, &env_path, false);
 
     logger.log_out("yt-dlp:info", &format!("Fetching info for {url}"));
-    let out = cmd.output().await.context("Failed to execute yt-dlp")?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).to_string();
-        logger.log_err("yt-dlp:info", &err);
-        return Err(anyhow!("yt-dlp --dump-single-json failed: {err}"));
+    let out = Command::new("yt-dlp")
+        .args(&args)
+        .output()
+        .await
+        .context("Failed to execute yt-dlp")?;
+    if out.status.success() {
+        let parsed: Value = serde_json::from_slice(&out.stdout)
+            .context("Invalid JSON returned by yt-dlp --dump-single-json")?;
+        return Ok(parsed);
     }
-    let parsed: Value = serde_json::from_slice(&out.stdout)
-        .context("Invalid JSON returned by yt-dlp --dump-single-json")?;
-    Ok(parsed)
+
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    // Retry with --ignore-no-formats-error so metadata-only --info still works when YouTube gates formats behind bot checks.
+    if is_bot_or_no_formats_error(&err) {
+        let fallback_args = build_preview_info_args(url, playlist, &env_path, true);
+        if let Ok(fb_out) = Command::new("yt-dlp").args(&fallback_args).output().await {
+            if fb_out.status.success() {
+                if let Ok(parsed) = serde_json::from_slice::<Value>(&fb_out.stdout) {
+                    if has_real_metadata(&parsed) {
+                        logger.log_out(
+                            "yt-dlp:info",
+                            "Fetched metadata with --ignore-no-formats-error (formats unavailable without cookies/PO token)",
+                        );
+                        return Ok(parsed);
+                    }
+                }
+            }
+        }
+    }
+
+    logger.log_err("yt-dlp:info", &err);
+    Err(anyhow!("yt-dlp --dump-single-json failed: {err}"))
 }
 
 pub fn build_ytdlp_args(
@@ -162,36 +254,7 @@ pub fn build_ytdlp_args_ex(
         ]);
     }
     let env_path = crate::config::default_env_path();
-    let env_po = crate::config::load_shared_env_key(&env_path, "YT_PO_TOKEN");
-    let effective_po = req
-        .po_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let t = env_po.trim();
-            if t.is_empty() { None } else { Some(t) }
-        });
-    if let Some(tok) = effective_po {
-        args.extend([
-            "--extractor-args".to_string(),
-            format!("youtube:po_token={tok}"),
-        ]);
-    }
-    let cookies_browser = crate::config::load_shared_env_key(&env_path, "YT_COOKIES_FROM_BROWSER");
-    if !cookies_browser.trim().is_empty() {
-        args.extend([
-            "--cookies-from-browser".to_string(),
-            cookies_browser.trim().to_string(),
-        ]);
-    }
-    let cookies_file = crate::config::load_shared_env_key(&env_path, "YT_COOKIES_FILE");
-    if !cookies_file.trim().is_empty() {
-        args.extend(["--cookies".to_string(), cookies_file.trim().to_string()]);
-    }
-    let rc = crate::config::load_shared_env_key(&env_path, "YT_YTDLP_REMOTE_COMPONENTS");
-    let extra = crate::config::load_shared_env_key(&env_path, "YT_YTDLP_EXTRA_ARGS");
-    append_ytdlp_env_args(&mut args, &rc, &extra);
+    append_ytdlp_auth_and_env_args(&mut args, &env_path, req.po_token.as_deref());
     if req.sponsorblock {
         let cats = crate::config::load_shared_env_key(
             &env_path,
@@ -1882,4 +1945,51 @@ pub async fn strip_sponsorblock_all(
     Ok(format!(
         "SponsorBlock scan complete ({total} tracked): stripped/would-strip={changed}, no-segments={clean}, skipped-lrc={skipped}, errors={errors}."
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn preview_info_args_include_auth_env_and_optional_ignore_no_formats() {
+        let env_path = std::env::temp_dir().join(format!(
+            "ruytdl_preview_info_test_{}.env",
+            std::process::id()
+        ));
+        std::fs::write(
+            &env_path,
+            "YT_COOKIES_FROM_BROWSER=firefox\nYT_PO_TOKEN=tok123\nYT_YTDLP_EXTRA_ARGS=--sleep-interval 2\n",
+        )
+        .unwrap();
+
+        let args = build_preview_info_args("https://youtu.be/AtgCcMjtqF0", false, &env_path, true);
+        let _ = std::fs::remove_file(&env_path);
+        assert!(args.contains(&"--no-playlist".to_string()));
+        assert!(args.contains(&"--ignore-no-formats-error".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--cookies-from-browser", "firefox"]));
+        assert!(args.windows(2).any(|w| w == ["--extractor-args", "youtube:po_token=tok123"]));
+        assert!(args.windows(2).any(|w| w == ["--sleep-interval", "2"]));
+        assert_eq!(args.last().map(String::as_str), Some("https://youtu.be/AtgCcMjtqF0"));
+    }
+
+    #[test]
+    fn bot_or_no_formats_and_real_metadata_detection() {
+        assert!(is_bot_or_no_formats_error(
+            "ERROR: [youtube] AtgCcMjtqF0: Sign in to confirm you’re not a bot."
+        ));
+        assert!(!is_bot_or_no_formats_error("ERROR: Video unavailable"));
+
+        assert!(has_real_metadata(&json!({
+            "title": "I Spent a Year Replacing My Subscriptions",
+            "uploader": "Dammit Jeff",
+            "duration": null
+        })));
+        assert!(!has_real_metadata(&json!({
+            "title": "youtube video #INVALID_ID_",
+            "uploader": null,
+            "duration": null
+        })));
+    }
 }
