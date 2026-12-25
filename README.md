@@ -88,13 +88,14 @@ Five tabs (`[1]`–`[5]`, or `Tab` / `BackTab` / mouse click):
 
 - **`[1] Download`**: Form with URL paste (`v`), `--info` preview (`i`), start (`s`), and `Output Dir (-o)` with **`Tab` / `BackTab`** directory cycling and **`y`** / **`Ctrl+Y`** `yazi` directory picker.
 - **`[2] Library`**: Search (`/`), filter (`f`), multi-mark (`Space`), cover art preview (`a`), redownload (`r`), subtitles (`s`), cover (`c`), multi-field tag editor (`e`), **move file & update history (`m`, with `Tab`/`BackTab` + `Ctrl+Y` `yazi`)**, reveal in Finder (`o`), `mpc` play (`P`), delete (`d`), and deleted audit toggle (`t`).
-- **`[3] Maintenance`**: Dry-run toggle (`Space`) and one-key execution (`Enter`) for repair, prune, track-untracked, optimize, sync-lyrics, backfill-tags, backfill-covers, review-metadata, redownload-all, and batch URLs.
+- **`[3] Maintenance`**: Dry-run toggle (`Space`) and one-key execution (`Enter`) for repair, prune, track-untracked, optimize, sync-lyrics, backfill-tags, backfill-covers, review-metadata, redownload-all, batch URLs, and refresh-cookies.
 - **`[4] Doctor`**: Tool availability (`yt-dlp`, `ffmpeg`, `ffprobe`, `deno`, `yazi`), writable directory checks, `.pyytdl_backups` list + single-file restore (`b`) / cleanup (`C`), `yt-dlp -U` (`u`), and live log tail.
 - **`[5] About`**: Stats, theme swatches (`T` anywhere for 20 built-in themes + custom `~/.config/ruytdl-tui/themes/*.toml`), live sectioned **Settings** editor (`~/.config/ruytdl-tui/config.json` + `~/.config/ruytdl/env` with `Tab`/`BackTab`/`y` path completion and hot-reload), and scrollable CLI/TUI reference.
 
 ## Configuration & State Files
 
-- `~/.config/ruytdl/env` (or `$RUYTDL_ENV_FILE` / `$PYYTDL_ENV_FILE`, auto-migrated from `~/.config/pyytdl/env`): `YT_DOWNLOAD_DIR`, `YT_VIDEO_DIR`, `MPD_LYRICS_DIR`, `MPD_PLAYLIST_DIR`, `YT_CONCURRENT_JOBS`, `YT_COOKIES_*`, `YT_PO_TOKEN`, etc.
+- `~/.config/ruytdl/env` (or `$RUYTDL_ENV_FILE` / `$PYYTDL_ENV_FILE`, auto-migrated from `~/.config/pyytdl/env`): `YT_DOWNLOAD_DIR`, `YT_VIDEO_DIR`, `MPD_LYRICS_DIR`, `MPD_PLAYLIST_DIR`, `YT_CONCURRENT_JOBS`, `YT_COOKIES_FROM_BROWSER`, `YT_COOKIES_FILE`, `YT_COOKIES_REFRESH_BROWSER`, `YT_YTDLP_REMOTE_COMPONENTS` (set `"ejs:github"` with `deno` for YouTube JS `n`-challenge solving), `YT_PO_TOKEN`, etc.
+- **YouTube Cookies & Auto-Refresh**: When `YT_COOKIES_FILE` (e.g. `~/.local/share/ruytdl/cookies.txt`) is configured, `ruytdl` / `pyytdl-tui` automatically refreshes it every 15 days (or on demand via **Maintenance → Refresh Cookies**) using `YT_COOKIES_REFRESH_BROWSER` / `YT_COOKIES_FROM_BROWSER` (defaults to `safari` on macOS; Safari cookie extraction requires Full Disk Access for your terminal). `--info` also falls back to `--ignore-no-formats-error` if YouTube gates formats behind a bot check.
 - `~/.config/ruytdl-tui/config.json` (auto-migrated from `~/.config/pyytdl-tui/config.json`): Saved TUI theme, audio/video format & quality defaults, TUI prefs, and library sort/filter.
 - `~/.local/share/ruytdl/` (or `$RUYTDL_DATA_DIR` / `$XDG_DATA_HOME/ruytdl`): `download_history.json` (`schema_version: 2`), `deleted_history.json` (deletion audit log), and `metadata_review.json`.
 - `<YT_DOWNLOAD_DIR>/.pyytdl_backups/`: Timestamped backups created before destructive/mutating operations.
